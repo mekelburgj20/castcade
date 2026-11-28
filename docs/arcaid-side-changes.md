@@ -799,15 +799,20 @@ today):**
    `player<N>Slot`, `player<N>Name`, `player<N>Playing` (`"1"` / `"0"`); `GET /api/witness/play-as?device&token&slot=<slot>`
    switches (`400 {code: 'NO_SUCH_PLAYER'}` for a slot not on the device). Switch between games: a game already
    under way stays with whoever was playing when it began.
-4. **`player=<slot>` on `/witness/attempt`, `/witness/score` and `/witness/attempt-start`**: the slot the
-   companion held when the game STARTED. It wins over every other rule. Without it, ArcAid uses the game's own
-   attempt (`attempt=<key>`, already sent by the companion, decided by the session open when the start call
-   arrived), then the session open at the game's start on the server clock (needs `clock_offset`), then the session
-   open when the score arrived.
+4. **`player=<slot>`: optional, and only for a switch made IN the companion.** Changed 2026-11-28 (ArcAid W131.5):
+   ArcAid lets a device's `player=` win over every other rule, including its own sessions, so a slot learned from a
+   heartbeat answer is up to one heartbeat late after a switch made on arcaid.app, and a game started in that gap would
+   go to the previous player. The cabinet (Arcaid Witness 1.3.0) therefore sends no `player=` at all. Castcade may
+   skip it too: without it, ArcAid uses the game's own attempt (`attempt=<key>`, already sent by the companion,
+   decided by the session open when the start call arrived), then the session open at the game's start on the server
+   clock (needs `clock_offset`), then the session open when the score arrived. If Castcade sends it, send only a
+   slot the companion itself switched to (its own play-as call) since the last answer it read, never one read back
+   from an answer.
 
 **Why the companion is the easy case.** Its game-start attempt call is live, so ArcAid already knows who was
 playing when each game began; `clock_offset` matters mostly as the switch in point 1 and for a score whose start
-call never arrived. The cabinet (Arcaid Witness, ArcAid W131.5) reports after the fact and needs all four.
+call never arrived. The cabinet (Arcaid Witness 1.3.0, ArcAid W131.5) reports after the fact, so it relies on `clock_offset` and sends no
+`player=`.
 
 ## Not asked of ArcAid
 
