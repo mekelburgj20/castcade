@@ -777,6 +777,38 @@ touches play. The tournament form picks an entry, which sets the required table,
 **Not known yet (Castcade B29.2).** What the 19 patches do; whether `tableChecksum` is of the download or of the
 `.vpx` inside an archive; whether the cabinet's VPX fork and desktop 10.8.0 play the same physics for one file.
 
+## 27. Several players on one PC: Playing as (ArcAid W131, ADR 0045; Castcade B34)
+
+**Built in ArcAid, server side (2.286.0 to 2.291.0); nothing more is asked of ArcAid.** A family can now put
+several Arcaid accounts on one paired device. Each game is credited to whoever was "Playing as" when the game
+STARTED, and a game credited to the wrong person can be moved to the right one when both agree (Account Settings →
+Arcaid Witness devices). Design: ArcAid `docs/shared-device-plan.md` (§4, §5, §8).
+
+**The companion's part (asked of Castcade, all optional and additive; a companion that sends none of it behaves as
+today):**
+
+1. **`clock_offset=<seconds>` on every call** (pair, heartbeat, check-in, attempt, score, logs): integer seconds to
+   ADD to the PC's clock to get the server's. The pair, heartbeat, check-in, players and play-as answers carry `now`
+   (server unix seconds) to work it out from; recompute it on each of them. Malformed or more than 10 days is ignored, never a 400. **This is the switch:**
+   ArcAid refuses a second player on a device (`DEVICE_NOT_READY` on Add a player) until one of its calls has carried
+   a valid `clock_offset` (ruling 5), so a companion that never sends it can never be shared.
+2. **Show who is playing.** On a SHARED device only, the heartbeat, check-in, players and play-as answers carry `playingAs`
+   (a display label) and `playerSlot` (8 lowercase hex). Neither field = not shared: show nothing. A switch made on
+   arcaid.app reaches the companion in its next answer.
+3. **A Playing as picker in the companion.** `GET /api/witness/players?device&token` answers `playerCount`,
+   `player<N>Slot`, `player<N>Name`, `player<N>Playing` (`"1"` / `"0"`); `GET /api/witness/play-as?device&token&slot=<slot>`
+   switches (`400 {code: 'NO_SUCH_PLAYER'}` for a slot not on the device). Switch between games: a game already
+   under way stays with whoever was playing when it began.
+4. **`player=<slot>` on `/witness/attempt`, `/witness/score` and `/witness/attempt-start`**: the slot the
+   companion held when the game STARTED. It wins over every other rule. Without it, ArcAid uses the game's own
+   attempt (`attempt=<key>`, already sent by the companion, decided by the session open when the start call
+   arrived), then the session open at the game's start on the server clock (needs `clock_offset`), then the session
+   open when the score arrived.
+
+**Why the companion is the easy case.** Its game-start attempt call is live, so ArcAid already knows who was
+playing when each game began; `clock_offset` matters mostly as the switch in point 1 and for a score whose start
+call never arrived. The cabinet (Arcaid Witness, ArcAid W131.5) reports after the fact and needs all four.
+
 ## Not asked of ArcAid
 
 - No media, TURN or SFU on the ArcAid server (peer-hosted by ruling).
