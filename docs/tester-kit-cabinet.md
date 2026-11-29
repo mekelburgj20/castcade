@@ -53,7 +53,10 @@ needs no administrator rights and sends nothing anywhere.
 
 1. Download
    [`castcade-probe.zip`](https://github.com/mekelburgj20/castcade/releases/download/v0.2.47/castcade-probe.zip)
-   and unzip it into any folder on the PC that runs VPX. `README.md` inside says what it reads.
+   and unzip it into any folder on the PC that runs VPX: right-click the zip, **Extract All…**, then
+   **Extract** (with 7-Zip or WinRAR: right-click the zip, **Extract to "castcade-probe\"**). Do not run
+   the probe from inside the zip window: only that one file comes out, and it stops with an error.
+   `README.md` inside says what it reads.
 2. Double-click **Castcade Probe.cmd**. If Windows says *Windows protected your PC*, click
    **More info → Run anyway**. A window lists what it found; lines that start with `PROBLEM` or `CHECK` are
    the ones that matter.

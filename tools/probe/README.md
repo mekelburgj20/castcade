@@ -22,7 +22,8 @@ folder cannot be written to).
 
 ## How to run it
 
-1. Unzip the folder anywhere.
+1. Unzip the whole folder anywhere. Running the `.cmd` from inside the zip (double-clicking it in
+   7-Zip or WinRAR) does not work: only that one file comes out, and it says so and stops.
 2. Double-click `Castcade Probe.cmd`. It takes a few seconds (up to a minute with a large table
    collection) and prints a short summary: lines starting `OK`, `CHECK` or `PROBLEM`.
 3. Press a key to close the window.
