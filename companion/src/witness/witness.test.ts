@@ -2262,6 +2262,72 @@ describe('createWitness: live mode (a table with a Castcade sidecar posts every 
     };
   };
 
+  it('B28: a table opened and closed with only the boot\'s false start sends no attempt and no score', async () => {
+    const h = liveHarness();
+    const games: GameEvent[] = [];
+    h.witness.on('event', (ev) => games.push(ev));
+    await h.witness.start();
+    await h.launch(TFTC_CMD, 31);
+    const j = congo(h.clock.now(), { count: 3, setting: 1 });
+    const line = (o: object): string => JSON.stringify(o) + '\n';
+    const settle = async (): Promise<void> => {
+      await h.poll();
+      for (let i = 0; i < 6; i++) await h.flush();
+    };
+    // The last game's score is still in the NVRAM; then the boot of 2026-11-30T18:19:38, line for line.
+    let text = j.head + line({ event: 'nvram_delta', t: 0.6, n: 1, d: [[5794, 0x86, 0]] });
+    text += line({ event: 'nvram_delta', t: 2.953, n: 1, d: [[135, 85, 1]] });
+    text += line({ event: 'nvram_delta', t: 3.008, n: 5, d: [[946, 85, 1], [947, 85, 1], [948, 85, 0], [949, 85, 0], [135, 170, 85]] });
+    text += line({ event: 'nvram_delta', t: 3.078, n: 5, d: [[946, 0, 85], [947, 0, 85], [948, 0, 85], [949, 0, 85], [135, 0, 170]] });
+    h.fs.put(TFTC_JOURNAL, text);
+    await settle();
+    // The line that takes it back is late. The wait runs out, and the start is still not believed: no ball is up.
+    for (let i = 0; i < 16; i++) await settle();
+    text += line({ event: 'nvram_delta', t: 3.375, n: 3, d: [[135, 1, 0], [946, 1, 0], [947, 1, 0]] });
+    h.fs.put(TFTC_JOURNAL, text);
+    await settle();
+    text += line({ event: 'table_exit', t: 13.422, lines: 9, nvram_callbacks: 1175, blocked_keys: 0 });
+    h.fs.put(TFTC_JOURNAL, text);
+    await settle();
+    await h.exit();
+    await h.settle(8000);
+    expect(games.filter((e) => e.kind !== 'current_scores')).toEqual([]);
+    expect(h.paths('/attempt')).toEqual([]);
+    expect(h.paths('/score')).toEqual([]);
+    expect(h.errors).toEqual([]);
+  });
+
+  it('B28: a game slow to score is reported without another line, once, with the key and the time of its own start', async () => {
+    const h = liveHarness();
+    const games: GameEvent[] = [];
+    h.witness.on('event', (ev) => games.push(ev));
+    await h.witness.start();
+    await h.launch(TFTC_CMD, 31);
+    const loadedAt = h.clock.now();
+    const j = congo(loadedAt, { count: 3, setting: 1 });
+    const settle = async (): Promise<void> => {
+      await h.poll();
+      for (let i = 0; i < 6; i++) await h.flush();
+    };
+    // No score to reset (the first game ever on this table): the machine writes nothing more until the first points.
+    let text = j.head + JSON.stringify({ event: 'nvram_delta', t: 5, n: 3, d: [[135, 0, 1], [946, 1, 0], [947, 1, 0]] }) + '\n';
+    h.fs.put(TFTC_JOURNAL, text);
+    await settle();
+    expect(h.paths('/attempt')).toEqual([]);
+    for (let i = 0; i < 16 && h.paths('/attempt').length === 0; i++) await settle();
+    expect(h.paths('/attempt')).toHaveLength(1);
+    expect(h.paths('/attempt')[0]?.params['key']).toBe(`${hookStamp(loadedAt)}#5000`);
+    expect(h.paths('/attempt')[0]?.params['started']).toBe(String(Math.floor((Date.parse(hookStamp(loadedAt)) + 5000) / 1000)));
+    // The first points do not report it a second time.
+    text += JSON.stringify({ event: 'nvram_delta', t: 20, n: 1, d: [[5794, 0x10, 0]] }) + '\n';
+    h.fs.put(TFTC_JOURNAL, text);
+    await settle();
+    expect(games.map((e) => e.kind)).toEqual(['game_start', 'current_scores']);
+    expect(h.paths('/attempt')).toHaveLength(1);
+    expect(h.errors).toEqual([]);
+    await h.witness.stop();
+  });
+
   it("B26.4: live mode on a ROM with the audit: the setting is read from the journal's NVRAM, a game in which the count goes up is flagged as a fact (log, capture detail, the midnightMadness event), a game without is not; nothing new on the wire", async () => {
     const logs: string[] = [];
     const h = harness({}, { journalDir: '/journal', journalPollMs: 250, log: (l) => logs.push(l) });

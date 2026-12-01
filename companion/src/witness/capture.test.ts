@@ -45,6 +45,16 @@ describe('decideCapture', () => {
     expect(decideCapture({ ...base, after: state([100, 0, 0, 0], { playerCount: 3 }) })).toMatchObject({ kind: 'skip', players: 3 });
   });
 
+  it('B28: skips the score a quit game left in the .nv, though the boot moved its ball and game-over flag', () => {
+    // The owner's Congo: quit on ball 3 on 2026-11-24, opened for 26 s and closed on 2026-11-30.
+    const before = state([86984000, 0, 0, 0], { playerCount: 1, currentPlayer: 1, currentBall: 3, gameOver: false });
+    const after = state([86984000, 0, 0, 0], { playerCount: 1, currentPlayer: 1, currentBall: 1, gameOver: true });
+    expect(decideCapture({ ...base, before, after })).toMatchObject({ kind: 'skip', score: 86984000, detail: expect.stringMatching(/no new game: the scores are the ones/) });
+    // Any other score is a new game, and with nothing to compare against the score still posts.
+    expect(decideCapture({ ...base, before, after: state([86984010, 0, 0, 0], { playerCount: 1, currentBall: 1 }) })).toMatchObject({ kind: 'score', score: 86984010 });
+    expect(decideCapture({ ...base, before: null, after })).toMatchObject({ kind: 'score', score: 86984000 });
+  });
+
   it('skips when nothing changed, when no game was played, and when the session is too short', () => {
     const after = state([1089510, 0, 0, 0], { playerCount: 1, currentBall: 3, currentPlayer: 1 });
     expect(decideCapture({ ...base, before: state([1089510, 0, 0, 0], { playerCount: 1, currentBall: 3, currentPlayer: 1 }), after })).toMatchObject({

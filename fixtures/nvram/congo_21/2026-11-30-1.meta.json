@@ -1,0 +1,20 @@
+{
+  "vpx_version": "10.8.0 (VPinballX_GL64.exe, build 10.8.0.2078.Panasony, the owner's VR community build)",
+  "vpinmame_version": "3.7.0.222 (nightly build)",
+  "recorded": "2026-11-21 and 2026-11-30",
+  "rig": "owner's rig, Windows 11, played in a VR headset via Virtual Desktop (OpenXR)",
+  "companion_version": "0.2.47 (2026-11-21), 0.2.51 (2026-11-30)",
+  "lib_version": "0.6.0",
+  "recipe": "A",
+  "recipe_version": "0.3.2",
+  "rom": "congo_21",
+  "platform": "wpc-dcs",
+  "table_file": "Congo (Williams 1995)_VPW_V1.0.vpx",
+  "table_id": "Congo (Williams 1995)_VPW_V1.0",
+  "journal_file": "2026-11-30-1.jsonl.gz",
+  "played_by": "the owner by hand, four table loads cut whole from one journal (sessions 2026-11-21T23:36:42, 2026-11-30T18:18:36, 18:19:38 and 18:20:44 local, UTC-8)",
+  "games": 6,
+  "oracle": false,
+  "expected": "Session 1: no start before t=313.227 (seven false ones), a two-player game (193124680, 362488930), a one-player game (244896290), a third game open when VPinMAME crashed (no table_exit). Sessions 2 and 3: no game. Session 4: no start at t=3.391, then 172816610, 899807970 and 2743391000.",
+  "notes": "WORK B28. A WPC machine turns the game-over byte (135) off and on again with no game played: in the boot's RAM test (0x55, 0xAA, 0x00, then 1; player and ball 0 meanwhile) and around the operator's menu (game over off with ball 1 and player 1 still up, both 0 55 ms later, all back after about 0.33 s). The scores do not change. In sessions 3 and 4 the boot's start used an attempt on a Limited-attempts board, and session 3's table_exit posted the old 86984000 as an abandoned game."
+}

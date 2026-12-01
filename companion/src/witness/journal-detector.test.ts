@@ -26,7 +26,7 @@ const FIXTURES = [
 
 async function mapLookup(): Promise<(rom: string) => CompiledMap | null> {
   const maps = new Map<string, CompiledMap | null>();
-  for (const rom of ['mm_109c', 'tftc_400', 'mb_106b', 'cueball']) maps.set(rom, await corpus.mapFor(rom));
+  for (const rom of ['mm_109c', 'tftc_400', 'mb_106b', 'cueball', 'congo_21']) maps.set(rom, await corpus.mapFor(rom));
   return (rom) => maps.get(rom) ?? null;
 }
 
@@ -947,5 +947,106 @@ describe('A16.2: the high-score list (the initials hold of a match)', () => {
     original.feed(JSON.stringify({ event: 'table_loaded', t: 0, table: 'x', recipe: 'B', rom: null, lib: '0.5.1', session: 's', locked: false }));
     original.feed(JSON.stringify({ event: 'game_end', t: 5, scores: [900_000], players: 1 }));
     expect(original.highScoreCheck(999_999)).toBeNull();
+  });
+});
+
+describe('B28: a start with no game played (congo_21, the owner\'s rig, 2026-11-21 and 2026-11-30)', () => {
+  it('four table loads: the boot, the operator\'s menu and nothing played start no game; every game played does', async () => {
+    const { lines } = loadFixture('fixtures/nvram/congo_21/2026-11-30-1');
+    const seen: Record<string, string[]> = {};
+    let session = '';
+    for (const ev of replayDetector(lines, { mapFor: await mapLookup() }).events) {
+      if (ev.kind === 'table_loaded') seen[(session = ev.session ?? '')] = [];
+      else if (ev.kind === 'game_start') seen[session]!.push(`start ${ev.t}`);
+      else if (ev.kind === 'game_end') seen[session]!.push(`end ${ev.scores.slice(0, 2).join(' ')}`);
+      else if (ev.kind === 'game_abandoned') seen[session]!.push('abandoned');
+    }
+    expect(seen).toEqual({
+      // Seven false starts (one in the boot, six around the menu), four of them ended at once at the old 50,968,020.
+      // Then a two-player game, a one-player game, and one VPinMAME crashed out of.
+      '2026-11-21T23:36:42': ['start 313.227', 'end 193124680 362488930', 'start 831.516', 'end 244896290 0', 'start 971.898'],
+      // Opened and closed. The second posted 86,984,000 (quit on 2026-11-24) as an abandoned game and used an attempt.
+      '2026-11-30T18:18:36': [],
+      '2026-11-30T18:19:38': [],
+      // The boot's start at 3.391 used an attempt too, so the third game was over the limit of five.
+      '2026-11-30T18:20:44': ['start 14.359', 'end 172816610 0', 'start 127.398', 'end 899807970 0', 'start 830.766', 'end 2743391000 0'],
+    });
+  });
+
+  const GAME_OVER = 135;
+  const PLAYER = 946;
+  const BALL = 947;
+  const P1 = 5794;
+  /** A Congo at game over on ball 1 with `old` as the third byte of the last score. */
+  async function table(old: number) {
+    const map = await corpus.mapFor('congo_21');
+    const d = new JournalDetector({ mapFor: () => map });
+    const bytes = new Array<number>(0x3000).fill(0);
+    bytes[GAME_OVER] = bytes[PLAYER] = bytes[BALL] = 1;
+    bytes[P1] = old;
+    d.feed(JSON.stringify({ event: 'table_loaded', t: 0, table: 'Congo', recipe: 'A', rom: 'congo_21', session: 's' }));
+    d.feed(JSON.stringify({ event: 'nvram_full', t: 0.3, bytes }));
+    const delta = (t: number, ...w: [number, number][]) => games(d.feed(JSON.stringify({ event: 'nvram_delta', t, d: w.map(([o, v]) => [o, v, 0]) })));
+    const exit = (t: number) => games(d.feed(JSON.stringify({ event: 'table_exit', t })));
+    return { d, delta, exit };
+  }
+  const kinds = (ev: GameEvent[]) => ev.map((e) => e.kind);
+
+  it('the menu\'s false start looks like a real one for 55 ms (ball 1, player 1), and is dropped at game over', async () => {
+    const { d, delta, exit } = await table(0x50);
+    expect(delta(34.551, [GAME_OVER, 0])).toEqual([]);
+    expect(d.pendingStart).toBe(34.551);
+    expect(delta(34.605, [PLAYER, 0], [BALL, 0])).toEqual([]);
+    expect(delta(34.887, [GAME_OVER, 1], [PLAYER, 1], [BALL, 1])).toEqual([]);
+    expect(d.pendingStart).toBeNull();
+    expect(exit(60)).toEqual([]);
+    expect(d.summary()).toMatchObject({ inGame: false, counts: { game_start: 0, ball_end: 0, game_end: 0, game_abandoned: 0 } });
+  });
+
+  it('a slow machine: the boot\'s start is not believed however long it stands, because no ball is up', async () => {
+    const { d, delta, exit } = await table(0x50);
+    expect(delta(3, [GAME_OVER, 0x55], [PLAYER, 0x55], [BALL, 0x55])).toEqual([]);
+    expect(delta(3.1, [GAME_OVER, 0], [PLAYER, 0], [BALL, 0])).toEqual([]);
+    expect(d.pendingStart).toBe(3.1);
+    expect(d.settlePendingStart()).toEqual([]);
+    expect(delta(9, [7450, 3])).toEqual([]); // a credit, 6 s later
+    expect(delta(9.5, [GAME_OVER, 1], [PLAYER, 1], [BALL, 1])).toEqual([]);
+    expect(exit(20)).toEqual([]);
+  });
+
+  it('a real start is told as soon as its scores reset, with its own time, before its scores', async () => {
+    const { delta } = await table(0x50);
+    expect(delta(14.359, [GAME_OVER, 0])).toEqual([]);
+    const ev = delta(14.508, [P1, 0]);
+    expect(kinds(ev)).toEqual(['game_start', 'current_scores']);
+    expect(ev[0]).toMatchObject({ t: 14.359 });
+  });
+
+  it('a start with no score to reset counts once it has stood for a second: at the next line, or when the caller settles it', async () => {
+    const next = await table(0);
+    expect(next.delta(10, [GAME_OVER, 0])).toEqual([]);
+    expect(next.delta(10.5, [7450, 3])).toEqual([]);
+    expect(next.delta(15, [P1, 0x10])).toMatchObject([{ kind: 'game_start', t: 10 }, { kind: 'current_scores' }]);
+
+    const live = await table(0);
+    live.delta(10, [GAME_OVER, 0]);
+    expect(live.d.settlePendingStart()).toMatchObject([{ kind: 'game_start', t: 10 }]);
+    expect(live.d.settlePendingStart()).toEqual([]);
+    expect(live.d.summary()).toMatchObject({ inGame: true, counts: { game_start: 1 } });
+  });
+
+  it('a game quit before it scored still counts: the table closed, or game over, more than a second after the start', async () => {
+    const closed = await table(0);
+    closed.delta(10, [GAME_OVER, 0]);
+    expect(kinds(closed.exit(13))).toEqual(['game_start', 'game_abandoned']);
+
+    const over = await table(0);
+    over.delta(10, [GAME_OVER, 0]);
+    expect(kinds(over.delta(40, [GAME_OVER, 1]))).toEqual(['game_start', 'ball_end', 'game_end']);
+
+    const atOnce = await table(0);
+    atOnce.delta(10, [GAME_OVER, 0]);
+    expect(atOnce.exit(10.4)).toEqual([]);
+    expect(atOnce.d.pendingStart).toBeNull();
   });
 });

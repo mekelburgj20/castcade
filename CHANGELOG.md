@@ -7,6 +7,21 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Opening a table no longer uses an attempt (B28).** On Williams / Bally machines of the 1990s the game-over byte goes
+  off and on again with no game played: during the boot's memory test, about 3 s after the table loads, and around the
+  operator's menu. Each was reported to ArcAid as a game start, so on a Limited-attempts board it used an attempt, and
+  some posted the previous game's score again. A start is now believed only when the machine shows a game: the scores
+  change with a ball in play, or the start has stood for a second with a ball up (2.5 s when the machine writes nothing
+  more). It keeps its own time, so its attempt and its place against Start attempts and Practice mode do not move. A
+  game quit before it scored still counts. Over the recorded journals of two PCs and the fixtures (69 files) the new
+  rule drops 31 starts, every one back at game over within 0.4 s with no score change (Congo 22, NBA Fastbreak 5,
+  Monster Bash 2, Medieval Madness 1, No Fear 1), and changes nothing else about a game.
+- **A score left by an earlier game is not posted when a table closes (B28).** The close-time read took a quit game's
+  score for a new one, because the next boot moves its ball and game-over flag. The same scores as before the table
+  opened are now no new game.
+
 ## [0.2.51] — 2026-11-25
 
 **Protocol 7: everyone updates together.** A PC on this version and a 0.2.46 to 0.2.50 PC no longer meet: the one that

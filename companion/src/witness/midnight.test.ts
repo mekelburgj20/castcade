@@ -228,6 +228,7 @@ describe('the journal detector (B26.4): the counter going up during a game, and 
       this.watch = new Set(opts.watch ?? watchOffsets(CONGO, midnightWatchOffsets(CONGO, rom)));
       this.detector = new JournalDetector({ mapFor: () => CONGO });
       this.buf[GAME_OVER] = 1;
+      this.buf[SCORE + 2] = 0x50; // the last game's score, on show until a start resets it
       this.setCount(opts.count ?? 3);
       this.buf[SETTING + 1] = opts.setting ?? 1;
       this.feed({ event: 'table_loaded', t: 0, table: 'Congo', recipe: 'A', rom, lib: '0.5.1', session: 's', locked: false });
@@ -255,16 +256,18 @@ describe('the journal detector (B26.4): the counter going up during a game, and 
       this.last = Uint8Array.from(this.buf);
       return this.feed({ event: 'nvram_full', t: this.t++, bytes: [...this.buf] });
     }
+    /** The score events are left out of what `start` and `end` return: these tests are not about them. */
     start(): JournalEvent[] {
       this.buf[GAME_OVER] = 0;
       this.buf[PLAYER] = 1;
       this.buf[BALL] = 1;
       this.buf.fill(0, SCORE, SCORE + 6);
-      return this.step();
+      return this.step().filter((e) => e.kind !== 'current_scores');
     }
     end(): JournalEvent[] {
       this.buf[GAME_OVER] = 1;
-      return this.step();
+      this.buf[SCORE + 2] = 0x50;
+      return this.step().filter((e) => e.kind !== 'current_scores');
     }
   }
   const kinds = (ev: JournalEvent[]): string[] => ev.map((e) => e.kind);
@@ -365,6 +368,7 @@ describe('the journal detector (B26.4): the counter going up during a game, and 
     late.feed(JSON.stringify({ event: 'table_loaded', t: 0, table: 'Congo', recipe: 'A', rom: 'congo_21', lib: '0.5.1', session: 's', locked: false }));
     const buf = new Uint8Array(0x3000);
     buf[GAME_OVER] = 1;
+    buf[SCORE + 2] = 0x50;
     buf[COUNT + 2] = 7;
     buf[SETTING + 1] = 1;
     expect(late.feed(JSON.stringify({ event: 'nvram_full', t: 0.5, bytes: [...buf] }))).toEqual([]);
@@ -373,7 +377,7 @@ describe('the journal detector (B26.4): the counter going up during a game, and 
     expect(late.midnightSetting).toEqual({ enabled: true, adjustment: 'A.2 14 Special Mode' });
     // In play, 7 again is the baseline, 8 is one.
     const d = (...t: [number, number][]) => late.feed(JSON.stringify({ event: 'nvram_delta', t: 2, n: t.length, d: t.map(([i, v]) => [i, v, 0]) }));
-    expect(kinds(d([GAME_OVER, 0], [PLAYER, 1], [BALL, 1]))).toEqual(['game_start', 'midnight_setting']);
+    expect(kinds(d([GAME_OVER, 0], [PLAYER, 1], [BALL, 1], [SCORE + 2, 0]))).toEqual(['game_start', 'current_scores', 'midnight_setting']);
     expect(midnights(d([COUNT + 2, 8]))).toMatchObject([{ from: 7, to: 8, ball: 1 }]);
   });
 
