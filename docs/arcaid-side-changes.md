@@ -667,7 +667,9 @@ settings file (VPinballX.ini), its log and its last crash report. ADR 0040's ame
 
 ## 25. Midnight Madness: a tournament option, refuse or flag (Castcade B26.6 / F29, owner ruling 2026-11-22)
 
-**Not built in ArcAid.** The companion sends its half from 0.2.49; today's server ignores both params.
+**In review in ArcAid, not live (2026-12-01).** PR #571 (W123.1) stores both params and marks the score; PR #572
+(W123.2, with ArcAid ADR 0050) is the tournament's box. The companion sends its half from 0.2.49; until #571 is
+live the server ignores both params.
 
 **The ruling.** "I want for both Cabinet witness and desktop witness to have the option in the tournament config to
 refuse or flag (check box to refuse, not checked means flag only) Midnight Madness scores. This will be based on
@@ -732,9 +734,10 @@ catalogue game the score resolved to, with the ROM family as the fallback (`cong
 **The counter in the rule (proposed 2026-11-22, when the owner asked for the mode itself to be detected on both
 producers; confirmed by the owner 2026-11-24).** `midnight.ran` `true` makes a game a midnight game whatever the clock says: it
 covers a cabinet whose time zone is wrong and a score with no `utc_offset`. `ran_span` and an absent `ran` decide
-nothing: the clock rule above stands. `ran` `false` does NOT clear a game the clock rule caught until the counter is
-confirmed on a rig (B26.1): that the audit counts Midnight Madness is read from its name, not yet seen to go up.
-Once it is confirmed, `ran` `false` clears the game, which is the owner's end state by a second road.
+nothing: the clock rule above stands. `ran` `false` clears a game the clock rule caught (owner 2026-11-25), on all
+five titles that send `midnight`; Junk Yard sends none, so the clock alone decides there. The counter has been seen
+going up with the mode on `congo_21` only (B26.1). The clock rule reads the device's own times, with no
+`clock_offset` correction (§27): a changed PC clock is what it is there to catch.
 
 **Later, the owner's end state.** `midnight.setting` `off` permits a midnight game. The companion sends it now so the
 switch is one line when the owner wants it. Store `midnight` whole and show it on the Integrity panel.
