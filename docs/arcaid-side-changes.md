@@ -685,8 +685,8 @@ clock passes midnight during a game. PinMAME takes that clock from the device (`
 **What arrives on `GET /api/witness/score`.**
 
 - `utc_offset`: an integer, the device's offset from UTC in minutes EAST (Los Angeles in winter `-480`), read at the
-  game's start. Sent with every score by companion ≥ 0.2.49, in both modes. The cabinet app does not send it yet
-  (F32): the launcher's timestamps carry the offset and the app drops it when it parses them.
+  game's start. Sent with every score by companion ≥ 0.2.49, in both modes. The cabinet app sends it, when
+  known, from 1.2.0 (F32): the launcher's timestamps carry the offset. Not yet seen on a real cabinet (F32.1).
 - `midnight`: compact JSON, only from a rig that knows something: `{ "setting": "on" | "off", "adjustment":
   "A.2 14 Special Mode", "ran": true | false, "ran_span": true }`, each part present only when known. `setting` is
   the operator adjustment as it reads in the NVRAM bytes the score came from (today `congo_21` and Johnny Mnemonic;
@@ -724,7 +724,7 @@ minutes; the game is a *midnight game* when a local 00:00:00 lies in [`started`,
 The option is its own switch on the tournament, usable in Open play and in Sanctioned play (confirmed by the owner
 2026-11-24: not a Sanctioned rule, since Sanctioned play refuses every score without evidence, a cabinet's among
 them). No `utc_offset` (an older
-companion, a cabinet before F32): the game cannot be checked; say so on the trail, refuse nothing.
+companion, a cabinet app before 1.2.0): the game cannot be checked; say so on the trail, refuse nothing.
 
 **Which titles.** Congo, Dirty Harry, Johnny Mnemonic, Junk Yard, NBA Fastbreak and WHO dunnit (a players' list;
 no official one was found; the maps corpus has the mode's audit for five of them, not Junk Yard). Match on the
