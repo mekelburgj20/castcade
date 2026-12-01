@@ -100,3 +100,55 @@ describe('identity resolver', () => {
     expect((await resolver.hash(id)).notes.join(' ')).toMatch(/hash failed/);
   });
 });
+
+describe('games that share a name and have no ROM (saecrow, pulp_fiction, 2026-12-01)', () => {
+  const PATH = 'C:\\VPX\\tables\\pulp_fiction.vpx';
+  const table = (id: string, authors: string[], version: string) => ({ id, authors, version, features: [], format: 'VPX', comment: null, updatedAt: 1 });
+  const game = (id: string, year: number, t: ReturnType<typeof table>) => ({ id, name: 'Pulp Fiction', manufacturer: 'Original', year, type: 'SS', roms: [], tables: [t] });
+  const GAMES = [
+    game('A5ui4Fdlml', 2023, table('HImsGBv3v1', ['Marty02', 'JPSalas'], '3.1')),
+    game('HAi1nc-F', 2020, table('n4dRBXo3', ['John22'], '1.1')),
+  ];
+
+  async function resolve(info: { author: string; version: string }) {
+    const fs = new MemoryFs(() => 1_760_000_000_000);
+    fs.put('/vps/index.json', new TextEncoder().encode(JSON.stringify({ games: GAMES })), 1);
+    fs.put(PATH, buildOwnerStyleVpx({ tableName: 'Pulp Fiction', ...info }), 1);
+    const store = createIdentityStore(fs, '/data');
+    const resolver = createIdentityResolver({ fs, index: createVpsIndex('/vps', fs), store, now: () => 0 });
+    return { store, resolver, id: await resolver.fromFile(PATH, 'pulp_fiction') };
+  }
+
+  it('the author the file names picks the game, as likely, and the other game stays on offer', async () => {
+    const { id } = await resolve({ author: 'Marty02, JPSalas', version: '3.1' });
+    expect(id).toMatchObject({ vpsGame: { id: 'A5ui4Fdlml', year: 2023 }, gameConfidence: 'likely', vpsTable: { id: 'HImsGBv3v1' }, tableConfidence: 'likely', confirmed: false });
+    expect(id.tableChoices.map((t) => t.id)).toEqual(['HImsGBv3v1', 'n4dRBXo3']);
+  });
+
+  it('a version alone, or only a second author, never picks a game', async () => {
+    for (const info of [{ author: '', version: '1.1' }, { author: 'JPSalas', version: '' }, { author: '', version: '' }]) {
+      const { id } = await resolve(info);
+      expect(id).toMatchObject({ vpsGame: null, gameConfidence: 'ambiguous', vpsTable: null, tableConfidence: 'ambiguous' });
+      expect(id.tableChoices).toHaveLength(2);
+    }
+  });
+
+  it('the player picks a table once: that sets the game, lasts, and can be forgotten', async () => {
+    const { id, store, resolver } = await resolve({ author: '', version: '' });
+    expect(id.tableChoices.find((t) => t.id === 'n4dRBXo3')?.label).toMatch(/^Pulp Fiction \(Original 2020\): John22 1\.1/);
+
+    await store.confirm(PATH, { vpsGameId: 'HAi1nc-F', vpsTableId: 'n4dRBXo3' });
+    const picked = resolver.applyConfirmation(id);
+    expect(picked).toMatchObject({ vpsGame: { id: 'HAi1nc-F' }, gameConfidence: 'exact', vpsTable: { id: 'n4dRBXo3' }, confirmed: true });
+    expect((await resolver.fromFile(PATH, 'pulp_fiction')).vpsGame?.id).toBe('HAi1nc-F');
+
+    await store.confirm(PATH, null);
+    expect(resolver.applyConfirmation(picked)).toMatchObject({ vpsGame: null, gameConfidence: 'ambiguous', vpsTable: null, confirmed: false });
+  });
+
+  it('a pick against the automatic choice wins', async () => {
+    const { store, resolver } = await resolve({ author: 'Marty02', version: '3.1' });
+    await store.confirm(PATH, { vpsGameId: 'HAi1nc-F', vpsTableId: 'n4dRBXo3' });
+    expect(await resolver.fromFile(PATH, 'pulp_fiction')).toMatchObject({ vpsGame: { id: 'HAi1nc-F' }, vpsTable: { id: 'n4dRBXo3' }, confirmed: true });
+  });
+});

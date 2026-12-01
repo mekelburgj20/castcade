@@ -82,7 +82,7 @@ import { describeIni, readIniAttestation } from './ini-attestation.js';
 import type { TableIdentity, VpsIndex } from './identity-types.js';
 import { PostQueue, type PostResult, type QueuedPost } from './queue.js';
 import { findTableFile, tableBaseName, tableRootsFor } from './table-locator.js';
-import { catalogueTableName } from './table-name.js';
+import { postedTableName } from './table-name.js';
 import { createVpsIndex } from './vps-index.js';
 import { createVpsRefresh, shortVersion, vpsRefreshDir, type VpsRefresh } from './vps-refresh.js';
 import { createRomMapStore, fetchRomMap, withServedRoms, type CachedRomMap, type RomMap } from './rom-map.js';
@@ -492,8 +492,8 @@ export function resolveTableName(launch: Pick<VpxLaunch, 'table' | 'tableSource'
 function wireTableNames(launch: Pick<VpxLaunch, 'table' | 'tableSource'>, romName: string | null, rom: string | null): { table: string; slug: string | null } | null {
   const resolved = resolveTableName(launch, romName, rom);
   if (!resolved) return null;
-  const table = catalogueTableName(resolved.table);
-  return { table, slug: romName && catalogueTableName(romName) !== table ? catalogueTableName(romName) : null };
+  const table = postedTableName(resolved.table);
+  return { table, slug: romName && postedTableName(romName) !== table ? postedTableName(romName) : null };
 }
 
 const SOURCE_TEXT: Record<TableSource, string> = {
@@ -1063,7 +1063,7 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
   /** The report key the capture for this player session will use (same table name, same launch second). */
   const sessionKey = (session: OpenSession): { table: string; launch: number } | null => {
     if (!session.launch.table) return null;
-    return { table: catalogueTableName(session.launch.table), launch: sec(Math.max(session.startedAt, session.lastCaptureAt ?? 0)) };
+    return { table: postedTableName(session.launch.table), launch: sec(Math.max(session.startedAt, session.lastCaptureAt ?? 0)) };
   };
 
   /**
@@ -1159,8 +1159,8 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     const resolved = resolveTableName(session.launch, romName, rom);
     const table = resolved?.table ?? UNKNOWN_TABLE;
     // What ArcAid sees: the catalogue-grade name, plus the ROM's own name as the `slug` fallback key.
-    const wireTable = resolved ? catalogueTableName(resolved.table) : UNKNOWN_TABLE;
-    const wireSlug = romName && catalogueTableName(romName) !== wireTable ? catalogueTableName(romName) : null;
+    const wireTable = resolved ? postedTableName(resolved.table) : UNKNOWN_TABLE;
+    const wireSlug = romName && postedTableName(romName) !== wireTable ? postedTableName(romName) : null;
     if (resolved) details.push(SOURCE_TEXT[resolved.source]);
     if (wireTable !== table) details.push(`sent to ArcAid as "${wireTable}"${wireSlug ? ` (or "${wireSlug}")` : ''}`);
     // B26: some WPC ROMs start a bonus multiball when the machine's clock (the PC's, through VPinMAME) passes midnight
@@ -2294,7 +2294,8 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     async confirmTable(filePath, vpsTableId) {
       const same = (i: TableIdentity | null | undefined): i is TableIdentity => !!i && i.filePath !== null && i.filePath.toLowerCase() === filePath.toLowerCase();
       const current = [...sessions.values()].map((s) => s.identity).find(same) ?? (same(status.lastCapture?.identity) ? status.lastCapture!.identity! : null);
-      await identityStore.confirm(filePath, vpsTableId === null ? null : { vpsGameId: current?.vpsGame?.id ?? null, vpsTableId });
+      const pickedGame = current?.tableChoices.find((t) => t.id === vpsTableId)?.game;
+      await identityStore.confirm(filePath, vpsTableId === null ? null : { vpsGameId: pickedGame?.id ?? current?.vpsGame?.id ?? null, vpsTableId });
       for (const s of sessions.values()) if (same(s.identity)) s.identity = resolver.applyConfirmation(s.identity);
       if (status.lastCapture && same(status.lastCapture.identity)) {
         status.lastCapture = { ...status.lastCapture, identity: resolver.applyConfirmation(status.lastCapture.identity) };
