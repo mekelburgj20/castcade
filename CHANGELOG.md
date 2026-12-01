@@ -7,6 +7,13 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+- **Tables whose game shares its name with another game are matched, or you can pick** (B35). VPS lists two originals
+  called "Pulp Fiction", neither with a ROM; Castcade could not tell them apart, said "not matched" and offered no
+  choice. It now picks the game when the file names that table's author; otherwise Status lists the tables of every
+  game with that name, and confirming one sets the game for that file. A version number alone never picks a game.
+- **A file name with underscores is sent to ArcAid with spaces** (B35): `pulp_fiction` goes as `pulp fiction`. ROM ids
+  are unchanged. Castcade does not post an earlier skipped score again.
+
 ## [0.2.52] — 2026-11-30
 
 Protocol 7 is unchanged: this build plays a match with 0.2.51. It is a companion-only release, for both editions: the

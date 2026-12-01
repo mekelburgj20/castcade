@@ -53,7 +53,7 @@ export function Identity({ state, identity, compact = false }: { state: Castcade
     <dl className="cc-facts cc-facts--sub">
       <dt>VPS game</dt>
       <dd>
-        {game ? <span className="cc-display">{`${game.name}${game.manufacturer || game.year ? ` (${[game.manufacturer, game.year].filter(Boolean).join(' ')})` : ''}`}</span> : 'not matched'}
+        {game ? <span className="cc-display">{`${game.name}${game.manufacturer || game.year ? ` (${[game.manufacturer, game.year].filter(Boolean).join(' ')})` : ''}`}</span> : askNow && canPick ? 'several games have this name: pick your table below' : 'not matched'}
         {game && <span className="cc-quiet"> · {game.id}{CONFIDENCE_LABEL[identity.gameConfidence]}</span>}
       </dd>
       <dt>VPS table</dt>

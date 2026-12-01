@@ -363,6 +363,10 @@ float32 values widened to double (0.20000000298023224, not 0.2); ArcAid-side com
 compare as float32. Table matching scores authors (+4 lead author, +2 other), version equality (+3,
 near +1.5), feature words in the file name (+1 each) and VPS comment words (+0.5); `exact` needs a
 lead of 3 with author or version evidence, `likely` a lead of 1, else `ambiguous` and the picker.
+When several games share the name and no ROM separates them (two originals called "Pulp Fiction", B35),
+their tables are scored together: a named author and a lead of 3 over every other game's tables pick the
+game as `likely`; a version alone never does. Otherwise the picker lists every tied game's tables, and
+the player's pick sets the game too.
 The ROM wins over the file name whenever it is known, and it is known at `table_loaded` in live mode:
 from B19 (2026-10-30) the identity is pinned by the ROM there, before the game-start report goes to
 ArcAid, so the start and the score name the same VPS game. A file name alone never resolves to the

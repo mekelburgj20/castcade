@@ -15,7 +15,7 @@
 import type { WitnessFs } from './fs.js';
 import type { IdentityStore } from './identity-store.js';
 import type { GameMatch, MatchConfidence, TableIdentity, TableMatch, VpsGameEntry, VpsIndex, VpsTableEntry, VpxFileFacts } from './identity-types.js';
-import { matchGame, matchTable } from './table-match.js';
+import { matchGame, matchTable, matchTiedGames } from './table-match.js';
 import { tableLabel } from './vps-index.js';
 import { readVpxFacts, sha256File } from './vpx-file.js';
 import { readPlayfieldFingerprint } from './playfield-fingerprint.js';
@@ -63,6 +63,12 @@ function tableRef(t: VpsTableEntry) {
   return { id: t.id, label: tableLabel(t) };
 }
 
+/** A picker choice while several games share the name: the label says which game, the ref carries it. */
+function tiedTableRef(g: VpsGameEntry, t: VpsTableEntry) {
+  const made = [g.manufacturer, g.year].filter(Boolean).join(' ');
+  return { id: t.id, label: `${g.name}${made ? ` (${made})` : ''}: ${tableLabel(t)}`, game: gameRef(g) };
+}
+
 const RANK: Record<MatchConfidence, number> = { none: 0, ambiguous: 1, likely: 2, exact: 3 };
 
 export function createIdentityResolver(deps: IdentityResolverDeps): IdentityResolver {
@@ -74,14 +80,14 @@ export function createIdentityResolver(deps: IdentityResolverDeps): IdentityReso
   const applyGame = (identity: TableIdentity, match: GameMatch, fileName: string | null): TableIdentity => {
     const next: TableIdentity = { ...identity, notes: [...identity.notes] };
     if (!match.game) {
-      if (match.candidates.length > 1) next.notes.push(`${match.candidates.length} VPS games could match; not guessing`);
-      return next;
+      return match.candidates.length > 1 ? applyTie(next, match, fileName) : next;
     }
     const changed = next.vpsGame?.id !== match.game.id;
     next.vpsGame = gameRef(match.game);
     next.gameConfidence = match.confidence;
     next.gameSource = match.source;
-    if (changed || next.tableChoices.length === 0) {
+    // Choices left from a tie name other games' tables: the game is settled now, so they are replaced.
+    if (changed || next.tableChoices.length === 0 || next.tableChoices.some((t) => t.game)) {
       const tm: TableMatch = matchTable(match.game, { fileName, tableInfo: next.tableInfo });
       next.tableChoices = tm.candidates.map((c) => tableRef(c.table));
       next.vpsTable = tm.table ? tableRef(tm.table) : null;
@@ -93,10 +99,42 @@ export function createIdentityResolver(deps: IdentityResolverDeps): IdentityReso
     return applyConfirmation(next);
   };
 
+  /**
+   * Several games share the name and nothing about the game tells them apart. Their tables may (the
+   * author the file names); otherwise the player picks one of them once, which also picks the game.
+   */
+  const applyTie = (identity: TableIdentity, match: GameMatch, fileName: string | null): TableIdentity => {
+    const evidence = { fileName, tableInfo: identity.tableInfo };
+    const tied = matchTiedGames(match.candidates, evidence);
+    const next: TableIdentity = {
+      ...identity,
+      gameConfidence: 'ambiguous',
+      gameSource: match.source,
+      tableChoices: tied.choices.map((c) => tiedTableRef(c.game, c.candidate.table)),
+      tableConfidence: tied.choices.length > 0 ? 'ambiguous' : 'none',
+    };
+    if (tied.game) {
+      const tm = matchTable(tied.game, evidence);
+      next.vpsGame = gameRef(tied.game);
+      next.gameConfidence = 'likely';
+      next.vpsTable = tm.table ? tableRef(tm.table) : null;
+      // The table cannot be surer than the game it belongs to.
+      next.tableConfidence = tm.confidence === 'exact' ? 'likely' : tm.confidence;
+      next.notes.push(`${match.candidates.length} VPS games share this name; picked on ${tied.choices[0]?.candidate.reasons.join(', ')}`);
+    } else {
+      next.notes.push(`${match.candidates.length} VPS games could match; not guessing${tied.choices.length > 0 ? ', please pick the table in Status' : ''}`);
+    }
+    return applyConfirmation(next);
+  };
+
   const applyConfirmation = (identity: TableIdentity): TableIdentity => {
     if (!identity.filePath) return identity;
     const c = store.confirmation(identity.filePath);
     if (!c || !c.vpsTableId) {
+      if (identity.confirmed && identity.tableChoices.some((t) => t.game)) {
+        // The pick had settled which game it is too, so both are open again.
+        return { ...identity, confirmed: false, vpsGame: null, gameConfidence: 'ambiguous', vpsTable: null, tableConfidence: 'ambiguous' };
+      }
       if (identity.confirmed) {
         // The confirmation was forgotten: fall back to the matcher's own answer.
         return { ...identity, confirmed: false, vpsTable: identity.tableChoices[0] ?? null, tableConfidence: identity.tableChoices.length === 1 ? 'exact' : identity.tableChoices.length > 1 ? 'ambiguous' : 'none' };
@@ -105,7 +143,8 @@ export function createIdentityResolver(deps: IdentityResolverDeps): IdentityReso
     }
     const chosen = identity.tableChoices.find((t) => t.id === c.vpsTableId);
     if (!chosen) return identity; // confirmed for a different game than the one resolved now
-    return { ...identity, vpsTable: chosen, tableConfidence: 'exact', confirmed: true };
+    const game = chosen.game ? { vpsGame: chosen.game, gameConfidence: 'exact' as const } : {};
+    return { ...identity, ...game, vpsTable: chosen, tableConfidence: 'exact', confirmed: true };
   };
 
   return {

@@ -208,7 +208,7 @@ interface TableIdentity {
   vpsTable: { id: string; label: string } | null;
   tableConfidence: MatchConfidence;
   confirmed: boolean;
-  tableChoices: Array<{ id: string; label: string }>;
+  tableChoices: Array<{ id: string; label: string; game?: { id: string; name: string; manufacturer: string | null; year: number | null } }>;
   sha256: string | null;
   fingerprint: string | null;
   saveRev: number | null;

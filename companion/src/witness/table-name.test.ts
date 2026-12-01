@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { catalogueTableName } from './table-name.js';
+import { catalogueTableName, postedTableName } from './table-name.js';
 
 describe('catalogueTableName', () => {
   it('cuts after the manufacturer/year parenthetical', () => {
@@ -13,5 +13,19 @@ describe('catalogueTableName', () => {
     expect(catalogueTableName('Monster Bash')).toBe('Monster Bash');
     expect(catalogueTableName('mb_106b')).toBe('mb_106b');
     expect(catalogueTableName('  Attack from Mars v1.2b ')).toBe('Attack from Mars');
+  });
+});
+
+describe('postedTableName', () => {
+  it('sends underscores as spaces, which is how ArcAid keys a catalogue name', () => {
+    expect(postedTableName('pulp_fiction')).toBe('pulp fiction');
+    expect(postedTableName('Attack_from_Mars v1.2')).toBe('Attack from Mars');
+    expect(postedTableName('Monster Bash (Williams 1998) VPWmod_v1.0')).toBe('Monster Bash (Williams 1998)');
+  });
+  it('leaves a ROM id alone, and never cuts a sequel number the fold exposed', () => {
+    expect(postedTableName('mb_106b')).toBe('mb_106b');
+    expect(postedTableName('taf_l7')).toBe('taf_l7');
+    expect(postedTableName('Iron_Man_2')).toBe('Iron Man 2');
+    expect(postedTableName('Terminator_2')).toBe('Terminator_2');
   });
 });

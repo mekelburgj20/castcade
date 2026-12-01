@@ -346,7 +346,12 @@ function authorNamed(author: string, tokens: string[], joined: string): boolean 
   );
 }
 
-function scoreTable(table: VpsTableEntry, game: VpsGameEntry, file: ParsedTableFileName | null, evidence: TableMatchEvidence): TableMatchCandidate & { strong: boolean } {
+function scoreTable(
+  table: VpsTableEntry,
+  game: VpsGameEntry,
+  file: ParsedTableFileName | null,
+  evidence: TableMatchEvidence,
+): TableMatchCandidate & { strong: boolean; byAuthor: boolean } {
   const tokens = evidenceTokens(game, file, evidence);
   const joined = tokens.join(' ');
   const reasons: string[] = [];
@@ -405,7 +410,39 @@ function scoreTable(table: VpsTableEntry, game: VpsGameEntry, file: ParsedTableF
     }
   }
 
-  return { table, score, reasons, strong };
+  return { table, score, reasons, strong, byAuthor: authorScore > 0 };
+}
+
+/** A game's `VPX` (and format-less) tables, scored and best first. */
+function scoreTables(game: VpsGameEntry, evidence: TableMatchEvidence) {
+  const file = evidence.fileName ? parseTableFileName(evidence.fileName) : null;
+  return game.tables
+    .filter((t) => t.format === null || t.format.toUpperCase() === 'VPX')
+    .map((t) => scoreTable(t, game, file, evidence))
+    .sort((a, b) => b.score - a.score || (b.table.updatedAt ?? 0) - (a.table.updatedAt ?? 0) || a.table.id.localeCompare(b.table.id));
+}
+
+export interface TiedGames {
+  /** The one game whose table the evidence names, or null: the player picks. */
+  game: VpsGameEntry | null;
+  /** Every tied game's VPX tables, best first. */
+  choices: { game: VpsGameEntry; candidate: TableMatchCandidate }[];
+}
+
+/**
+ * Games `matchGame` could not tell apart (VPS has two originals called "Pulp Fiction", neither with a
+ * ROM), separated by their tables. A game is picked only when the evidence names an author of its best
+ * table and that table leads every other game's by `TABLE_MARGIN.strong`. A version alone never picks a
+ * game: "1.0" says nothing about which game it is.
+ */
+export function matchTiedGames(games: VpsGameEntry[], evidence: TableMatchEvidence): TiedGames {
+  const scored = games.flatMap((game) => scoreTables(game, evidence).map((s) => ({ game, s }))).sort((a, b) => b.s.score - a.s.score);
+  const choices = scored.map(({ game, s }) => ({ game, candidate: { table: s.table, score: s.score, reasons: s.reasons } }));
+  const best = scored[0];
+  if (!best?.s.byAuthor) return { game: null, choices };
+  const rival = scored.find((x) => x.game.id !== best.game.id);
+  const lead = best.s.score - (rival?.s.score ?? 0);
+  return { game: lead >= TABLE_MARGIN.strong ? best.game : null, choices };
 }
 
 /**
@@ -416,11 +453,7 @@ function scoreTable(table: VpsTableEntry, game: VpsGameEntry, file: ParsedTableF
  * by `TABLE_MARGIN.weak` for `likely`, and anything closer is `ambiguous` with no pick.
  */
 export function matchTable(game: VpsGameEntry, evidence: TableMatchEvidence): TableMatch {
-  const file = evidence.fileName ? parseTableFileName(evidence.fileName) : null;
-  const scored = game.tables
-    .filter((t) => t.format === null || t.format.toUpperCase() === 'VPX')
-    .map((t) => scoreTable(t, game, file, evidence))
-    .sort((a, b) => b.score - a.score || (b.table.updatedAt ?? 0) - (a.table.updatedAt ?? 0) || a.table.id.localeCompare(b.table.id));
+  const scored = scoreTables(game, evidence);
   const candidates: TableMatchCandidate[] = scored.map(({ table, score, reasons }) => ({ table, score, reasons }));
 
   if (scored.length === 0) return { table: null, confidence: 'none', candidates };

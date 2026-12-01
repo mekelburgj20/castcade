@@ -181,6 +181,8 @@ export interface GameMatch {
 export interface VpsTableRef {
   id: string;
   label: string;
+  /** Set on the picker's choices when several games share the name: picking the table picks this game. */
+  game?: VpsGameRef;
 }
 
 export interface VpsGameRef {

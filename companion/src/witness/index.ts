@@ -81,7 +81,7 @@ export {
   type TableSource,
 } from './process-watch.js';
 export { PostQueue, QUEUE_FILE, type QueuedPost, type PostInput, type PostResult } from './queue.js';
-export { catalogueTableName } from './table-name.js';
+export { catalogueTableName, postedTableName } from './table-name.js';
 export * from './identity-types.js';
 export { createIdentityResolver, type IdentityResolver, type IdentityResolverDeps } from './identity-resolver.js';
 export { createIdentityStore, IDENTITY_FILE, type IdentityStore, type CachedFacts, type Confirmation } from './identity-store.js';
@@ -92,7 +92,7 @@ export { buildIndex, gameEntry, tableEntry, countTables, type BuildIndexOptions 
 export { createVpsRefresh, versionFromEtag, shortVersion, vpsRefreshDir, VPS_DB_URL, VPS_STATE_FILE, VPS_MAX_BODY_BYTES, DEFAULT_VPS_REFRESH_MS, DEFAULT_VPS_REFRESH_DELAY_MS, type VpsRefresh, type VpsRefreshDeps, type VpsRefreshState, type VpsRefreshResult, type VpsDbFetch } from './vps-refresh.js';
 export { buildSupportList, preloadMaps, romSupport, NO_MAP_REASON, NO_ROM_REASON, NO_PLATFORM, type SupportList, type GameSupport, type RomSupport, type SupportStatus, type SupportListInput } from './support-list.js';
 export { parseRomMap, createRomMapStore, fetchRomMap, withServedRoms, ROM_MAP_FILE, DEFAULT_ROM_MAP_REFRESH_MS, type RomMap, type RomMapEntry, type RomMapGame, type CachedRomMap, type RomMapStore, type RomMapFetchResult } from './rom-map.js';
-export { matchGame, matchTable, parseTableFileName, namePrefixes, versionFromName, versionForms, TABLE_SCORES, TABLE_MARGIN, type ParsedTableFileName } from './table-match.js';
+export { matchGame, matchTable, matchTiedGames, parseTableFileName, namePrefixes, versionFromName, versionForms, TABLE_SCORES, TABLE_MARGIN, type ParsedTableFileName } from './table-match.js';
 export { readVpxFacts, sha256File, parseTableInfo, parseGameDataPhysics, EMPTY_TABLE_INFO, DEFAULT_SHA256_CHUNK_BYTES, type Sha256Options } from './vpx-file.js';
 export * from './attestation-types.js';
 export { parseIni, iniGet, iniEntries, iniNumber, iniBool, locateMainIni, defaultTableIni, readIniAttestation, describeIni, physicsSetFrom, flipperSetFrom, MAIN_INI_NAME, type IniData, type IniAttestationInput } from './ini-attestation.js';
