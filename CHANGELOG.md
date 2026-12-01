@@ -7,6 +7,17 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+## [0.2.52] — 2026-11-30
+
+Protocol 7 is unchanged: this build plays a match with 0.2.51. It is a companion-only release, for both editions: the
+OpenXR layer (0.8.1), the native helpers and the hook library (0.6.0) are as in 0.2.51, so nothing in VPX has to be
+restarted for it and no table is patched again. One fix (PR #151), for Limited-attempts boards. Released on the owner's
+word. **Not tried in a running VPX**: it is held by tests and by replays of recorded journals (the check on a rig is
+B28.1). It does nothing about the VPinMAME sound crash (C17.2, reported as vpinball/pinmame #847).
+
+Wire / journal: no change. An attempt keeps the key and start time it would have had; it is sent up to about 2.5 s later
+(`fixtures/nvram/congo_21/2026-11-30-1`).
+
 ### Fixed
 
 - **Opening a table no longer uses an attempt (B28).** On Williams / Bally machines of the 1990s the game-over byte goes
