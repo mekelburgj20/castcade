@@ -194,6 +194,20 @@ export function plausible(st: GameState | null): st is GameState {
   return true;
 }
 
+/**
+ * B28: how long the game-over byte must stay off before a start with no other sign of a game is believed. A WPC
+ * machine turns it off and on again with no game played, in the boot's RAM test (0x55, 0xAA, 0x00, then the real
+ * value) and around the operator's menu: 31 of the 218 starts in the recorded journals of two PCs (Congo, Monster
+ * Bash, Medieval Madness, No Fear, NBA Fastbreak), each back at game over 0.20 to 0.39 s later with no score change;
+ * none of the other 187 went back inside 5 s.
+ */
+export const START_SETTLE_SEC = 1;
+
+/** B28: the machine says a game is being played: not game over, and a ball and a player up wherever the map has them. */
+function inPlay(st: GameState): boolean {
+  return st.gameOver === false && (st.currentBall === null || st.currentBall >= 1) && (st.currentPlayer === null || st.currentPlayer >= 1);
+}
+
 function sameScores(a: (number | null)[], b: (number | null)[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
@@ -418,8 +432,18 @@ export interface JournalDetectorOptions {
   mapFor?: (rom: string) => CompiledMap | null;
 }
 
+/** B28: a start not believed yet. `held`: the score events since it; they follow it, or go out alone when it is dropped. */
+interface PendingStart {
+  start: Extract<GameEvent, { kind: 'game_start' }>;
+  /** The scores before the start; on a real one the machine resets them, usually within 0.2 s. */
+  scores: (number | null)[];
+  held: GameEvent[];
+}
+
 export class JournalDetector {
   private session: Session | null = null;
+  /** B28: recipe A only, and never on the families with their own start rules (Stern SAM, Bally / Stern M100). */
+  private pending: PendingStart | null = null;
   private tornBeforeSession = 0;
 
   constructor(private readonly opts: JournalDetectorOptions = {}) {}
@@ -501,6 +525,22 @@ export class JournalDetector {
     return this.session ? { ...this.session.summary, counts: { ...this.session.summary.counts }, lines: { ...this.session.summary.lines }, ballsSeen: [...this.session.balls].sort((a, b) => a - b) } : null;
   }
 
+  /** B28: the journal time of a start that is not believed yet, or null. */
+  get pendingStart(): number | null {
+    return this.pending?.start.t ?? null;
+  }
+
+  /**
+   * B28: believe the pending start now if the machine is in play. For a live caller that has read the journal to its
+   * end at least `START_SETTLE_SEC` after the start's line: a game whose first points are slow in coming writes no
+   * line for a while. A replay needs no call, the next line settles it. Returns the start and what it held back.
+   */
+  settlePendingStart(): GameEvent[] {
+    const s = this.session;
+    if (!s || !this.pending || !s.state || !inPlay(s.state)) return [];
+    return this.believeStart(s, s.state);
+  }
+
   /** One journal line in, the events it implies out. Blank and torn lines yield nothing. */
   feed(raw: string): JournalEvent[] {
     const line = raw.trim();
@@ -521,6 +561,14 @@ export class JournalDetector {
     if (!s || !event) return [];
     s.summary.lines[event] = (s.summary.lines[event] ?? 0) + 1;
 
+    // B28: the state before this line stood until now, so a start it left in play long enough is real even when this
+    // very line ends the game or closes the table.
+    const settled = this.pending && t - this.pending.start.t >= START_SETTLE_SEC ? this.settlePendingStart() : [];
+    const events = this.onLine(s, event, e, t);
+    return settled.length > 0 ? [...settled, ...events] : events;
+  }
+
+  private onLine(s: Session, event: string, e: RawLine, t: number): JournalEvent[] {
     switch (event) {
       case 'nvram_hook':
         return [{ kind: 'nvram_hook', t, chained: bool(e.chained), useNvram: e.use_nvram === undefined ? null : String(e.use_nvram) }];
@@ -590,6 +638,7 @@ export class JournalDetector {
       orphanDeltas: 0,
     };
     this.tornBeforeSession = 0;
+    this.pending = null;
     const recipeA = recipe === 'A';
     const map = recipeA && summary.rom && this.opts.mapFor ? this.opts.mapFor(summary.rom) : null;
     this.session = { summary, recipeA, shadow: null, map, state: null, lastPlayer: null, lastBall: null, balls: new Set(), started: false, samCounter: map ? samEndCounter(map) : null, samCount: null, bally: map ? ballyLiveInputs(map) !== null : false, finals: [], finalsAtStart: null, lastInPlay: null, highScoreBytes: new Set(map ? highScoreOffsets(map) : []), finished: [], midnight: map ? midnightEvidence(map, summary.rom) : null, midnightCount: null, midnightOn: null };
@@ -619,8 +668,7 @@ export class JournalDetector {
     // snapshot is ground truth and goes through the same transition as a delta would, so a change
     // that a dropped delta hid is still seen.
     const wasInGame = s.summary.inGame;
-    const game = this.observed(s, s.state ? this.transition(s, s.state, cur, t) : []);
-    for (const ev of game) this.record(s, ev);
+    const game = this.settleStart(s, s.state, cur, s.state ? this.transition(s, s.state, cur, t) : []);
     const events: JournalEvent[] = [...game];
     // A16.2: a later snapshot that differs in the high-score block (never the first one: that is the baseline).
     if (before) {
@@ -660,8 +708,7 @@ export class JournalDetector {
     if (!s.map) return [];
     const cur = decodeGameState(s.map, s.shadow);
     const wasInGame = s.summary.inGame;
-    const game = this.observed(s, s.state ? this.transition(s, s.state, cur, t) : []);
-    for (const ev of game) this.record(s, ev);
+    const game = this.settleStart(s, s.state, cur, s.state ? this.transition(s, s.state, cur, t) : []);
     const events: JournalEvent[] = [...game];
     // A16.2: after the game events of the same line, so a game end that comes with the write is heard first.
     if (highScores) events.push(this.highScoresChanged(s, t));
@@ -750,6 +797,45 @@ export class JournalDetector {
     return s.bally && s.map && s.shadow ? (decodeFinalScores(s.map, s.shadow) ?? []) : [];
   }
 
+  /**
+   * B28: hold a recipe-A start until the machine shows a game; record and return what goes out for this line. It is
+   * believed at once when the scores change with a ball in play (the reset at a real start, or the first points), else
+   * once it has stood for `START_SETTLE_SEC` (`feed`, `settlePendingStart`), and dropped when the machine is back at
+   * game over first. It keeps its own time, so the attempt's key and its start do not move.
+   */
+  private settleStart(s: Session, prev: GameState | null, cur: GameState, events: GameEvent[]): GameEvent[] {
+    if (s.bally || s.samCounter !== null) return this.recorded(s, this.observed(s, events));
+    const start = events.find((ev): ev is PendingStart['start'] => ev.kind === 'game_start');
+    // A start needs game over before it, which drops a pending one: there is never a second.
+    if (start && prev) this.pending = { start, scores: prev.scores, held: [] };
+    const p = this.pending;
+    if (!p) return this.recorded(s, this.observed(s, events));
+    // Nothing but score events can be real here: a ball or a game end needs a believed start.
+    p.held.push(...events.filter((ev) => ev.kind === 'current_scores'));
+    // An implausible state (the RAM test's fill) says nothing either way.
+    if (!plausible(cur)) return [];
+    if (cur.gameOver === true) {
+      this.pending = null;
+      return this.recorded(s, p.held);
+    }
+    return inPlay(cur) && !sameScores(p.scores, cur.scores) ? this.believeStart(s, cur) : [];
+  }
+
+  /** B28: the pending start is a game: the start, then the score events held since, recorded in that order. */
+  private believeStart(s: Session, st: GameState): GameEvent[] {
+    const p = this.pending;
+    if (!p) return [];
+    this.pending = null;
+    const out = this.recorded(s, this.observed(s, [p.start, ...p.held]));
+    this.noteInPlay(s, st);
+    return out;
+  }
+
+  private recorded(s: Session, events: GameEvent[]): GameEvent[] {
+    for (const ev of events) this.record(s, ev);
+    return events;
+  }
+
   /** Recipe A: drop a ball or game end from a game whose start this session never saw (see `Session.started`). */
   private observed(s: Session, events: GameEvent[]): GameEvent[] {
     const out: GameEvent[] = [];
@@ -792,6 +878,8 @@ export class JournalDetector {
 
   private onExit(s: Session, e: RawLine, t: number): JournalEvent[] {
     const out: JournalEvent[] = [];
+    // B28: one old enough to be believed was settled by `feed` just before this; what is left was never a game.
+    this.pending = null;
     if (s.summary.inGame) {
       const abandoned: GameEvent = s.recipeA
         ? { kind: 'game_abandoned', t, scores: s.state?.scores ?? [], player: s.state?.currentPlayer ?? null, ball: s.state?.currentBall ?? null }

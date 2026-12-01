@@ -44,6 +44,10 @@ export function countPlayers(state: GameState): number {
   return Math.max(nonzero, pc);
 }
 
+function sameScoreList(a: GameState, b: GameState): boolean {
+  return a.scores.length === b.scores.length && a.scores.every((s, i) => s === b.scores[i]);
+}
+
 export function decideCapture(input: CaptureInput): CaptureDecision {
   const skip = (detail: string, players = 0, score: number | null = null): CaptureDecision => ({ kind: 'skip', players, score, detail });
 
@@ -57,6 +61,11 @@ export function decideCapture(input: CaptureInput): CaptureDecision {
   const score = after.scores[0] ?? null;
 
   if (input.before && sameGame(input.before, after)) return skip('no new game: the .nv was rewritten but the game state is unchanged', players, score);
+  // B28: a boot alone resets the ball and the game-over flag a quit game left in the .nv (ball 3 to ball 1), never the
+  // scores. The same scores, with points on them, are that earlier game and not a new one.
+  if (input.before && after.scores.some((s) => s !== null && s > 0) && sameScoreList(input.before, after)) {
+    return skip('no new game: the scores are the ones the .nv held before the table opened', players, score);
+  }
   if (players > 1) return skip(`multi-player game (${players} players): not attributable to one account`, players, score);
   if (players === 0 || score === null || score <= 0) return skip('no game played (player 1 score is 0)', players, score);
 

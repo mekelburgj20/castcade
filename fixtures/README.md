@@ -21,6 +21,9 @@ handoff design proposed a `rommaps/` folder of hand-written RAM maps; that is re
 `tomlogic/pinmame-nvram-maps` corpus as a dependency, and by **these recordings** as the test input.
 Nothing here is authored by hand except the expected-outcome sidecar files.
 
+`nvram/congo_21/2026-11-30-1` (the owner's rig, four table loads) is the one with starts and no game (B28): the boot's and
+the operator's menu's, beside five games played to the end and one VPinMAME crashed out of.
+
 ## Layout and naming
 
 ```

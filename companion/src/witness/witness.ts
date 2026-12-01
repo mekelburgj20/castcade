@@ -45,7 +45,7 @@ import type { EngineAttestation } from './attestation-types.js';
 import { Emitter } from '../match/events.js';
 import { ArcaidClient, ArcaidError, type AttemptStartAnswer, type AttemptStartParams, type FetchLike } from './arcaid-client.js';
 import { decideCapture } from './capture.js';
-import { JournalDetector, type GameEvent, type JournalEvent, type EngineSample } from './journal-detector.js';
+import { JournalDetector, START_SETTLE_SEC, type GameEvent, type JournalEvent, type EngineSample } from './journal-detector.js';
 import { JournalTail, journalDir, journalFileName } from './journal-tail.js';
 import { newestJournalSince, parseSessionStamp } from './journal-scan.js';
 import { RECIPE_VERSION, disableSidecar, manifestPathFor, readManifest, type Manifest, classifyScript, decodeScript, isOurSidecar, recipeFor, sidecarPathFor, stalePathFor, unpatchRecipeA } from '../patcher/index.js';
@@ -257,6 +257,8 @@ export function quitWire(decision: { gameOver: boolean | null; ball?: number | n
 const SIDECAR_MARKER = 'Castcade_Init';
 /** A `table_loaded` whose session stamp predates the VPX process by more than this is an earlier session's residue. */
 const SESSION_STAMP_SLACK_MS = 15 * 60_000;
+/** B28: from reading a start to believing it with no further line: `START_SETTLE_SEC` and room for the journal's lag. */
+const START_SETTLE_WAIT_MS = START_SETTLE_SEC * 1000 + 1500;
 
 export { parseSessionStamp };
 
@@ -302,6 +304,13 @@ interface LiveSession {
   loadedEnd: number;
   /** A15: the line being pumped was in the file before this witness read it (`JournalTail.backlog`). */
   lineBacklog: boolean;
+  /** B28: the detector's `pendingStart` after the last line, and the end of the line that start is on. */
+  pendingStart: number | null;
+  pendingStartEnd: number | null;
+  /** B28: running while a start waits to be believed. */
+  settleTimer: TimerHandle | null;
+  /** B28: the table closed (or the witness stopped): a start still waiting is not believed any more. */
+  stopped: boolean;
   /** A15: game events of lines ending at or before this were delivered by the witness this one replaced (`WitnessDeps.resume`). */
   quietUntil: number | null;
   /** The current `table_loaded` belongs to this VPX process (not an earlier session in the same file). */
@@ -1523,6 +1532,10 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
       lineEnd: 0,
       loadedEnd: 0,
       lineBacklog: false,
+      pendingStart: null,
+      pendingStartEnd: null,
+      settleTimer: null,
+      stopped: false,
       quietUntil: null,
       accepted: false,
       recipe: null,
@@ -1640,8 +1653,47 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
       const line = live.lines.shift()!;
       live.lineEnd = line.end;
       live.lineBacklog = line.backlog;
-      for (const ev of live.detector.feed(line.text)) await onJournalEvent(session, live, ev);
+      const events = live.detector.feed(line.text);
+      for (const ev of events) await onJournalEvent(session, live, ev);
+      // After the events: they may carry the start that was pending until this line.
+      const pending = live.detector.pendingStart;
+      if (pending !== live.pendingStart) {
+        live.pendingStart = pending;
+        live.pendingStartEnd = pending === null ? null : line.end;
+      }
     }
+    armStartSettle(session, live);
+  };
+
+  /**
+   * B28: the detector holds a start until the machine shows a game, and on a machine that is slow to score no line
+   * comes to show it. After the wait the journal is read to its end first, so a line that takes the start back is
+   * always heard before the start is believed.
+   */
+  const armStartSettle = (session: OpenSession, live: LiveSession): void => {
+    const pending = live.detector.pendingStart;
+    if (pending === null || live.settleTimer !== null || live.stopped || session.live !== live) return;
+    live.settleTimer = clock.setTimeout(() => {
+      live.settleTimer = null;
+      serial(async () => {
+        if (!status.running || live.stopped || session.live !== live) return;
+        if (live.detector.pendingStart !== pending) return armStartSettle(session, live);
+        if (deps.journalDrain) await deps.journalDrain(live.path).catch(() => undefined);
+        await live.tail.poll().catch(() => {});
+        await pumpLive(session, live);
+        if (live.stopped || session.live !== live || live.detector.pendingStart !== pending) return;
+        for (const ev of live.detector.settlePendingStart()) await onJournalEvent(session, live, ev);
+        if (live.detector.pendingStart === null) {
+          live.pendingStart = null;
+          live.pendingStartEnd = null;
+        }
+      });
+    }, START_SETTLE_WAIT_MS);
+  };
+
+  const clearStartSettle = (live: LiveSession): void => {
+    if (live.settleTimer !== null) clock.clearTimeout(live.settleTimer);
+    live.settleTimer = null;
   };
 
   /**
@@ -1656,7 +1708,10 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
    * game on screen, the attempt, the game count).
    */
   const deliver = (live: LiveSession, ev: GameEvent): void => {
-    if (live.quietUntil !== null && live.lineEnd <= live.quietUntil) return;
+    // B28: a start is news by the line it happened on, not by the later line (or the timer) that settled it, which the
+    // replaced witness may have reached sooner. Nothing else is delivered between the two.
+    const end = ev.kind === 'game_start' && live.pendingStartEnd !== null ? live.pendingStartEnd : live.lineEnd;
+    if (live.quietUntil !== null && end <= live.quietUntil) return;
     mark = { path: live.path, session: live.sessionStamp, loaded: live.loadedEnd, offset: live.lineEnd };
     delivering = live.lineBacklog;
     try {
@@ -1948,6 +2003,8 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
   const stopLive = async (session: OpenSession, drained = false): Promise<void> => {
     const live = session.live;
     if (!live) return;
+    live.stopped = true;
+    clearStartSettle(live);
     await readToEnd(session, live, !drained);
     live.tail.stop();
     await pumpLive(session, live);
@@ -2192,6 +2249,8 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
       // journal beside its replacement and posted the game in progress a second time when it ended.
       for (const s of sessions.values()) {
         if (!s.live) continue;
+        // B28: `start()` picks the journal up again, and its next line settles a start that is still waiting.
+        clearStartSettle(s.live);
         s.live.tail.stop();
         await s.live.tail.idle();
       }
