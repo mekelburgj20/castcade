@@ -667,9 +667,9 @@ settings file (VPinballX.ini), its log and its last crash report. ADR 0040's ame
 
 ## 25. Midnight Madness: a tournament option, refuse or flag (Castcade B26.6 / F29, owner ruling 2026-11-22)
 
-**In review in ArcAid, not live (2026-12-01).** PR #571 (W123.1) stores both params and marks the score; PR #572
-(W123.2, with ArcAid ADR 0050) is the tournament's box. The companion sends its half from 0.2.49; until #571 is
-live the server ignores both params.
+**Live in ArcAid 2.300.0 (2026-12-02).** PR #571 (W123.1) stores both params and marks the score; PR #572
+(W123.2, with ArcAid ADR 0050) is the tournament's box, off by default. The companion sends its half from 0.2.49;
+scores ArcAid took before #571 was live kept neither param and cannot be flagged.
 
 **The ruling.** "I want for both Cabinet witness and desktop witness to have the option in the tournament config to
 refuse or flag (check box to refuse, not checked means flag only) Midnight Madness scores. This will be based on
