@@ -617,6 +617,12 @@ device-name match. A name match that finds several rows must not override an ear
 catalogue rows share one `vps_id` the admin UI should show them as a duplicate to merge. Answer the miss with the
 reason, as today. Badge, never gate: this widens matching, it refuses nothing.
 
+**Shipped in ArcAid 2.301.1 (W137, #569, 2026-12-02).** A unique approved catalogue row whose `vps_id` equals
+`vps_game` is the Global landing. Inside one tournament, when several open games match, the one linked to that row
+breaks the tie. A desktop table name is also read with `_` as a space, never for a ROM id (F42). **Still open (F22):**
+two approved rows that share one `vps_id` fall back to the name match. The admin UI should show them as a duplicate
+to merge.
+
 ## 24. Log pull for desktop devices (Castcade E8 / F27; ArcAid W99, ADR 0040)
 
 ArcAid's log pull (branch `feature/witness-logs-and-self-update`, 2.246.0, not merged on 2026-11-13) is for cabinets:
