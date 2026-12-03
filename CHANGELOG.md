@@ -7,12 +7,30 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+## [0.2.53] — 2026-12-03
+
+Protocol 7 is unchanged: this build plays a match with 0.2.51 and 0.2.52. It is a companion-only release, for both
+editions: the OpenXR layer (0.8.1), the native helpers and the hook library (0.6.0) are as in 0.2.51, so nothing in VPX
+has to be restarted for it and no table is patched again. One fix (PR #152), for saecrow's Pulp Fiction scores, which
+were skipped on 2026-12-01 and again on 2026-12-03. Released on the owner's word. Held by unit tests; the check on a rig
+is B35.1 (saecrow's next Pulp Fiction score lands). ArcAid's catalogue was read before the release: each of the two VPS
+games is on exactly one approved row, so a score that carries its VPS id lands there.
+
+Wire / journal: no new field and no journal change. The score's table name now has spaces for underscores (below;
+`companion/src/witness/table-name.test.ts`), and a table whose game was tied now sends that game's `vps_game`, which
+ArcAid lands on the one catalogue row holding that id since ArcAid 2.301.1 (F22, F42).
+
+### Fixed
+
 - **Tables whose game shares its name with another game are matched, or you can pick** (B35). VPS lists two originals
   called "Pulp Fiction", neither with a ROM; Castcade could not tell them apart, said "not matched" and offered no
-  choice. It now picks the game when the file names that table's author; otherwise Status lists the tables of every
-  game with that name, and confirming one sets the game for that file. A version number alone never picks a game.
+  choice. It now picks the game when the file name, or the author saved in the table file, names that table's author;
+  otherwise Status lists the tables of every game with that name, and confirming one sets the game for that file. A
+  version number alone never picks a game. `witness/table-match.ts` (`matchTiedGames`), `witness/identity-resolver.ts`
+  (`applyTie`), `renderer/src/views/Identity.tsx`.
 - **A file name with underscores is sent to ArcAid with spaces** (B35): `pulp_fiction` goes as `pulp fiction`. ROM ids
-  are unchanged. Castcade does not post an earlier skipped score again.
+  are unchanged, and a version in the name keeps its digits (`Iron_Man_2`). Castcade does not post an earlier skipped
+  score again. `witness/table-name.ts` (`postedTableName`), `witness/witness.ts`.
 
 ## [0.2.52] — 2026-11-30
 
