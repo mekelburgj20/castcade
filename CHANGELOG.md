@@ -7,6 +7,15 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+- **A table loaded from the editor of a VPX whose window title names no table is followed from its load** (B36).
+  The companion's journal pipe says when a patched table's hook connects; with one VPX open and its table not named,
+  Castcade names the table from that journal, so live mode starts before the first ball and the game start reaches
+  ArcAid on time. Before, such a game was posted only when the player closed, with no game start, and posted again
+  minutes later when the editor's title named the table, its start then reported late (saecrow, Congo, 2026-12-04).
+  `witness/witness.ts` (`onJournalOpened`), `witness/journal-pipe.ts` (`onOpened`).
+- **A game the close-time read already posted is never posted again** (B36): when live mode starts after that read, the
+  games of the journal that started before it are followed without a post and without a game-start report.
+
 ## [0.2.53] — 2026-12-03
 
 Protocol 7 is unchanged: this build plays a match with 0.2.51 and 0.2.52. It is a companion-only release, for both

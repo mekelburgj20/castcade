@@ -52,6 +52,11 @@ export interface JournalPipe {
    * (false, logged). At once when the pipe is not running or the path is not in the journal folder.
    */
   drain(journalPath: string, boundMs?: number): Promise<boolean>;
+  /**
+   * B36: `listener` hears the full path of a journal file each time a hook opens a connection for it (a table was just
+   * loaded in VPX; its `table_loaded` line follows on the same connection). Returns the unsubscribe.
+   */
+  onOpened(listener: (journalPath: string) => void): () => void;
   /** Stop listening, write what is queued (within `timeoutMs`), end the worker. A hook still connected then writes its file. */
   stop(timeoutMs?: number): Promise<void>;
 }
@@ -91,6 +96,7 @@ export function startJournalPipe(opts: JournalPipeOptions): JournalPipe {
   let nextReq = 0;
   const pending = new Map<number, (m: DrainResult | null) => void>();
   let stoppedWaiter: (() => void) | null = null;
+  const openedListeners = new Set<(journalPath: string) => void>();
 
   const settleReady = (ok: boolean): void => {
     const waiters = readyWaiters;
@@ -114,9 +120,18 @@ export function startJournalPipe(opts: JournalPipeOptions): JournalPipe {
         worker = null;
         void w.terminate();
         break;
-      case 'opened':
+      case 'opened': {
         log.info(`journal pipe: ${m.name}: connection ${m.id} opened`);
+        const path = join(opts.journalDir, m.name);
+        for (const l of [...openedListeners]) {
+          try {
+            l(path);
+          } catch (err) {
+            log.error(`journal pipe: a listener of opened connections failed: ${errText(err)}`);
+          }
+        }
         break;
+      }
       case 'closed': {
         const extra = [m.dropped > 0 ? `${m.dropped} dropped (memory cap)` : '', m.partialBytes > 0 ? `an unfinished last line of ${m.partialBytes} bytes dropped` : ''].filter((s) => s !== '');
         log.info(`journal pipe: ${m.name}: connection ${m.id} closed, ${m.lines} lines written${extra.length > 0 ? `; ${extra.join('; ')}` : ''}`);
@@ -225,6 +240,12 @@ export function startJournalPipe(opts: JournalPipeOptions): JournalPipe {
         });
         w.postMessage({ type: 'drain', req, name } satisfies JournalPipeCommand);
       });
+    },
+    onOpened(listener) {
+      openedListeners.add(listener);
+      return () => {
+        openedListeners.delete(listener);
+      };
     },
     async stop(timeoutMs = 3_000) {
       if (stopping) return;

@@ -47,7 +47,7 @@ import { ArcaidClient, ArcaidError, type AttemptStartAnswer, type AttemptStartPa
 import { decideCapture } from './capture.js';
 import { JournalDetector, START_SETTLE_SEC, type GameEvent, type JournalEvent, type EngineSample } from './journal-detector.js';
 import { JournalTail, journalDir, journalFileName } from './journal-tail.js';
-import { newestJournalSince, parseSessionStamp } from './journal-scan.js';
+import { journalLoadedSince, newestJournalSince, parseSessionStamp, type JournalCandidate } from './journal-scan.js';
 import { RECIPE_VERSION, disableSidecar, manifestPathFor, readManifest, type Manifest, classifyScript, decodeScript, isOurSidecar, recipeFor, sidecarPathFor, stalePathFor, unpatchRecipeA } from '../patcher/index.js';
 import { describeScriptDiff, scriptDiffReport, scriptDiffWire, type ScriptDiffReport } from './script-diff.js';
 import { exitRungFor, type ExitRung, type LiveFacts, type UnpatchedFacts } from './exit-rung.js';
@@ -123,6 +123,12 @@ export interface WitnessDeps {
    * through the pipe, VPX can be gone while its last lines are still on their way to the disk. Omitted: nothing to wait for.
    */
   journalDrain?: (journalPath: string) => Promise<unknown>;
+  /**
+   * B36: subscribe to the journal pipe's opened connections (`JournalPipe.onOpened`): a hook opens one as its table
+   * loads, so a VPX whose window title names no table is named from it before the first ball. Returns the
+   * unsubscribe. Omitted: tables are named from the command line, the window title and B18's journal look only.
+   */
+  journalOpened?: (listener: (journalPath: string) => void) => () => void;
   /** How long a changed `.nv` must stay unchanged before it is read (VPinMAME's write is done). */
   nvSettleMs?: number;
   /** Poll step while waiting for the rewrite after a process exit. */
@@ -236,6 +242,12 @@ interface OpenSession {
   journalLooked: boolean;
   /** B18: the table file the journal's manifest named, while `launch.tablePath` still holds it. */
   journalPath: string | null;
+  /**
+   * B36: the end of the latest close-time (basic) read that sent a score for this VPX process. A journal game that
+   * started before it was over when that read was made, and the read stood for it: live mode armed later never posts
+   * it again or reports its start.
+   */
+  closePostedUntil: number | null;
 }
 
 type CaptureTrigger = 'player' | 'exit';
@@ -257,6 +269,9 @@ export function quitWire(decision: { gameOver: boolean | null; ball?: number | n
 const SIDECAR_MARKER = 'Castcade_Init';
 /** A `table_loaded` whose session stamp predates the VPX process by more than this is an earlier session's residue. */
 const SESSION_STAMP_SLACK_MS = 15 * 60_000;
+/** B36: a journal the pipe just opened is read for its `table_loaded` this many times, this far apart (10 s in all). */
+const PIPE_LOOKS = 20;
+const PIPE_LOOK_STEP_MS = 500;
 /** B28: from reading a start to believing it with no further line: `START_SETTLE_SEC` and room for the journal's lag. */
 const START_SETTLE_WAIT_MS = START_SETTLE_SEC * 1000 + 1500;
 
@@ -1268,6 +1283,7 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     result.detail = details.join('; ');
     if (!live) {
       session.lastCaptureAt = ended;
+      if (decision.kind === 'score' && token) session.closePostedUntil = Math.max(session.closePostedUntil ?? 0, ended);
       await refreshBaseline();
     }
     session.captures++;
@@ -1624,18 +1640,72 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
         if (playerUp) log(`witness: pid ${launch.pid}: the player is up with no table name and no journal of this process; waiting for play to end`);
         return;
       }
-      const manifest = await readManifest(fs, manifestPathFor(manifestDir, c.tableId)).catch(() => null);
-      const tablePath = manifest?.vpxPath ?? null;
-      const table = tablePath ? tableBaseName(tablePath) : (c.table ?? c.tableId);
-      // In place, not a copy: the watch keeps this object and updates it from later titles (an editor title
-      // naming a table still wins over the journal), and its exit event hands the same object back.
-      launch.table = table;
-      launch.tablePath = tablePath;
-      launch.tableSource = 'journal';
-      session.journalPath = tablePath;
-      log(`witness: pid ${launch.pid}: table ${table} from the hook's journal (${c.path}, session ${c.sessionStamp ?? '?'})`);
+      await nameFromJournal(session, c, "the hook's journal");
     } catch (err) {
       fail(`pid ${launch.pid}: could not read the hook's journals: ${errText(err)}`);
+    }
+  };
+
+  /** B18, B36: the session's table is the one of this journal of its process; its import manifest gives the `.vpx`. */
+  const nameFromJournal = async (session: OpenSession, c: JournalCandidate, from: string): Promise<void> => {
+    const { launch } = session;
+    const manifest = await readManifest(fs, manifestPathFor(manifestDir, c.tableId)).catch(() => null);
+    const tablePath = manifest?.vpxPath ?? null;
+    const table = tablePath ? tableBaseName(tablePath) : (c.table ?? c.tableId);
+    // In place, not a copy: the watch keeps this object and updates it from later titles (an editor title
+    // naming a table still wins over the journal), and its exit event hands the same object back.
+    launch.table = table;
+    launch.tablePath = tablePath;
+    launch.tableSource = 'journal';
+    session.journalPath = tablePath;
+    log(`witness: pid ${launch.pid}: table ${table} from ${from} (${c.path}, session ${c.sessionStamp ?? '?'})`);
+  };
+
+  /**
+   * B36: a hook opened the companion's journal pipe for `journalPath`: a table was just loaded in VPX. A VPX process
+   * whose window title names no table (the editor of some VPX builds says nothing until play ends: saecrow 2026-12-04,
+   * a whole game posted at close, then again 4.5 minutes later with its start reported late) is named from that
+   * journal now, so live mode arms before the first ball. Only when one VPX process is open and none is hidden: the
+   * pipe does not say which process connected. A table the command line or an editor title named is left to them (the
+   * title's word wins, B18); a table named by an earlier journal is renamed (another table loaded in that VPX). The
+   * `table_loaded` follows the connection's header, so the file is looked at again until it is there. Never throws.
+   */
+  const onJournalOpened = async (journalPath: string, look = 1): Promise<void> => {
+    if (!status.running || journalRoot === null) return;
+    const name = journalPath.split(/[\\/]/).pop() ?? '';
+    if (!/\.jsonl$/i.test(name)) return;
+    try {
+      const open = [...sessions.values()];
+      // Already followed: its tail reads the new load itself (`table_loaded`).
+      if (open.some((s) => s.live && !s.live.stopped && (s.live.path.split(/[\\/]/).pop() ?? '').toLowerCase() === name.toLowerCase())) return;
+      const again = (why: string): void => {
+        if (look >= PIPE_LOOKS) {
+          log(`witness: ${name} opened through the journal pipe, but ${why}; no table named from it`);
+          return;
+        }
+        clock.setTimeout(() => serial(() => onJournalOpened(journalPath, look + 1)), PIPE_LOOK_STEP_MS);
+      };
+      if (open.length === 0) return again('no VPX process was seen');
+      if (open.length > 1 || watch.hidesAny()) {
+        if (open.some((s) => s.launch.table === null || s.launch.tableSource === 'journal')) {
+          log(`witness: ${name} opened through the journal pipe with ${open.length > 1 ? `${open.length} VPX processes` : 'a hidden VPX process'} open; the pipe does not say which loaded it, so no table is named from it`);
+        }
+        return;
+      }
+      const session = open[0]!;
+      const { launch } = session;
+      if (launch.table !== null && launch.tableSource !== 'journal') return;
+      const slack = launch.startedAt !== null ? 90_000 : SESSION_STAMP_SLACK_MS;
+      const c = await journalLoadedSince(fs, journalRoot, name, session.startedAt - slack);
+      if (!c) return again(`no table_loaded of pid ${launch.pid}'s lifetime reached it`);
+      await nameFromJournal(session, c, 'the journal its hook opened through the pipe');
+      session.journalLooked = true;
+      refreshTableStatus();
+      emitStatus();
+      await reportLaunch(session);
+      await resolveIdentity(session);
+    } catch (err) {
+      fail(`journal pipe: could not name a table from ${name}: ${errText(err)}`);
     }
   };
 
@@ -1864,6 +1934,15 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
         if (postedGames.has(live.gameKey)) {
           live.skipGame = true;
           log(`witness: journal ${live.tableId}: game ${live.gameKey} was posted by an earlier run; not posting it again`);
+          break;
+        }
+        if (session.closePostedUntil !== null && at < session.closePostedUntil) {
+          // B36: live mode armed after a close-time read of this process had already sent this sitting's score (the
+          // `.nv` read as the player closed). That read stood for every game the journal had by then: following one
+          // again posted the same score twice and reported its start late, which used an attempt (saecrow 2026-12-04).
+          live.skipGame = true;
+          log(`witness: journal ${live.tableId}: game ${live.gameKey} started before the close-time read of ${iso(session.closePostedUntil)}, which already sent this sitting's score; not posting it or reporting its start`);
+          await postedGames.add(live.gameKey).catch((err: unknown) => fail(`posted games: ${err instanceof Error ? err.message : String(err)}`));
           break;
         }
         deliver(live, ev);
@@ -2106,6 +2185,7 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
       scriptDiff: null,
       journalLooked: false,
       journalPath: null,
+      closePostedUntil: null,
     };
     sessions.set(launch.pid, session);
     // B18: Castcade started with the player already up; name the table before the launch line goes out.
@@ -2198,6 +2278,8 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
   watch.on('title', (t) => serial(() => onTitle(t)));
   watch.on('exit', (e) => serial(() => onExit(e)));
   watch.on('error', (err) => fail(`process watch: ${err.message}`));
+  /** B36: the journal pipe's subscription while running. */
+  let offJournalOpened: (() => void) | null = null;
   // Behind the launches and exits of the same poll: from here "no VPX" is something this witness knows.
   watch.on('polled', () =>
     serial(async () => {
@@ -2227,6 +2309,7 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
       startHeartbeat();
       await startRomMap();
       void checkVrSetup(store.get().vpxExe ?? null, null, true);
+      offJournalOpened = deps.journalOpened?.((path) => serial(() => onJournalOpened(path))) ?? null;
       watch.start();
       // A table that was being followed when `stop()` paused the watching: its journal continues where it stopped.
       for (const s of sessions.values()) s.live?.tail.start();
@@ -2239,6 +2322,8 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
       // Not watching from here: what the status names is what was open now, and no game on it is seen any more.
       looked = false;
       refreshTableStatus();
+      offJournalOpened?.();
+      offJournalOpened = null;
       watch.stop();
       stopHeartbeat();
       stopRomMap();

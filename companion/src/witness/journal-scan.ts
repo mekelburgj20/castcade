@@ -65,20 +65,30 @@ export async function newestJournalSince(fs: WitnessFs, dir: string, sinceMs: nu
   let best: JournalCandidate | null = null;
   for (const name of names) {
     if (!/\.jsonl$/i.test(name)) continue;
-    const path = joinPath(dir, name);
-    const st = await fs.stat(path).catch(() => null);
-    if (!st || st.mtimeMs < sinceMs) continue;
-    // The whole file: since hook 0.3.0 a session is a few lines per score change, hundreds of KB at most.
-    const text = await fs.readFile(path).then((b) => new TextDecoder().decode(b)).catch(() => null);
-    if (text === null) continue;
-    const loaded = lastTableLoaded(text);
-    if (!loaded) continue;
-    const stampMs = parseSessionStamp(loaded.session);
-    if (stampMs !== null && stampMs < sinceMs) continue;
-    const c: JournalCandidate = { tableId: name.replace(/\.jsonl$/i, ''), table: loaded.table, path, sessionStamp: loaded.session, stampMs, mtimeMs: st.mtimeMs };
-    if (!best || newer(c, best)) best = c;
+    const c = await journalLoadedSince(fs, dir, name, sinceMs);
+    if (c && (!best || newer(c, best))) best = c;
   }
   return best;
+}
+
+/**
+ * One journal file (`name` in `dir`) as `newestJournalSince` judges it: a candidate when its last `table_loaded` is at
+ * or after `sinceMs`. B36: the file the companion's journal pipe just opened. Null when it is missing, unreadable, last
+ * written before `sinceMs`, or holds no such `table_loaded` (yet).
+ */
+export async function journalLoadedSince(fs: WitnessFs, dir: string, name: string, sinceMs: number): Promise<JournalCandidate | null> {
+  if (!/\.jsonl$/i.test(name)) return null;
+  const path = joinPath(dir, name);
+  const st = await fs.stat(path).catch(() => null);
+  if (!st || st.mtimeMs < sinceMs) return null;
+  // The whole file: since hook 0.3.0 a session is a few lines per score change, hundreds of KB at most.
+  const text = await fs.readFile(path).then((b) => new TextDecoder().decode(b)).catch(() => null);
+  if (text === null) return null;
+  const loaded = lastTableLoaded(text);
+  if (!loaded) return null;
+  const stampMs = parseSessionStamp(loaded.session);
+  if (stampMs !== null && stampMs < sinceMs) return null;
+  return { tableId: name.replace(/\.jsonl$/i, ''), table: loaded.table, path, sessionStamp: loaded.session, stampMs, mtimeMs: st.mtimeMs };
 }
 
 /** Greater session stamp wins; a tie, or a missing stamp on either side, goes to the later write. */
