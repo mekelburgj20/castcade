@@ -855,6 +855,14 @@ input[type="range"].cc-range {
   font-weight: 600;
   color: var(--aw-ice);
 }
+/* B37: Status's tables that limit attempts (at most 12 from ArcAid): shown whole, never scrolled inside the panel. */
+.cc-list.cc-list--whole {
+  max-height: none;
+  overflow: visible;
+}
+.cc-list > li > .cc-note {
+  margin-top: 6px;
+}
 /* Import tables' list: the tables that will be patched stand out; the rest are quieter. */
 .cc-list > li[class^="act-"]:not(.act-patch):not(.act-repatch) > .cc-list__name {
   font-weight: 500;

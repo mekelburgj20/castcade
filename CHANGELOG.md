@@ -7,6 +7,24 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+### Added
+
+- **Start attempts, Pause to practice and Resume attempts per table on Status** (B37, ArcAid W126.3, 2.296.0). Status
+  lists the open tables that limit attempts (ArcAid's tile read, `GET /api/witness/tile`, at every heartbeat and after
+  every press), each with its state (not started, N of M attempts left, paused for practice) and the presses ArcAid
+  allows there, in ArcAid's own words; the answer, a refusal's reason included, shows under the table. An ArcAid that
+  cannot name its tables one by one keeps the one Start attempts button of 0.2.22. `witness/attempt-tables.ts`,
+  `witness/arcaid-client.ts` (`tile`, `attemptPractice`, `attemptStart` with `game`), `Witness.pressAttempts`,
+  `renderer/src/views/Status.tsx` (`AttemptTables`).
+- **A practice game says so** (B31, ArcAid 2.266.0, ADR 0043): a game started while the player's attempts are paused
+  reads "Practice game N of X: not counting" ("Practice game: not counting" when unlimited) on Status for the whole
+  game, from the attempt answer's `practice`; an ArcAid that sends none changes nothing.
+
+### Changed
+
+- **Castcade's own Pause is "Stop watching" / "Start watching"** on Status and in the tray, and the chip reads "Not
+  watching", so it is not confused with ArcAid's Pause to practice (C21). The words only: what it does is unchanged.
+
 ## [0.2.53] — 2026-12-03
 
 Protocol 7 is unchanged: this build plays a match with 0.2.51 and 0.2.52. It is a companion-only release, for both

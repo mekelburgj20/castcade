@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ArcaidClient, ArcaidError, buildUrl, type FetchLike } from './arcaid-client.js';
+import { ArcaidClient, ArcaidError, buildUrl, parseTile, type FetchLike } from './arcaid-client.js';
 
 interface Recorded {
   url: URL;
@@ -186,6 +186,96 @@ describe('ArcaidClient', () => {
     const revoked = new ArcaidClient({ baseUrl: 'https://a', fetch: fakeFetch(() => ({ status: 401, body: { ok: false } })).fetch });
     await expect(revoked.attemptStart('t', { device: 'd' })).rejects.toMatchObject({ kind: 'auth', status: 401, message: 'unpaired by ArcAid', retryable: false });
     await expect(revoked.attempt('t', { device: 'd', table: 'x', rom: null, started: 1, key: 'k' })).rejects.toMatchObject({ kind: 'auth', status: 401, message: 'unpaired by ArcAid' });
+  });
+
+  it('B31: attempt reads the practice count of a practice game, unlimited included, and nothing when absent or malformed', async () => {
+    const answer = (practice: unknown) =>
+      new ArcaidClient({ baseUrl: 'https://a', fetch: fakeFetch(() => ({ status: 200, body: { ok: true, status: 'no_match', game: 'Congo', attempt: null, of: null, remaining: null, late: false, reason: 'practice mode is on for this table', ...(practice === undefined ? {} : { practice }) } })).fetch }).attempt('t', { device: 'd', table: 'Congo', rom: 'congo_21', started: 1, key: 'k' });
+    expect((await answer({ n: 2, of: 3, remaining: 1 })).practice).toEqual({ n: 2, of: 3, remaining: 1 });
+    expect((await answer({ n: 4, of: 0, remaining: null })).practice).toEqual({ n: 4, of: 0, remaining: null });
+    const none = await answer(undefined);
+    expect('practice' in none).toBe(false);
+    expect(none).toMatchObject({ status: 'no_match', game: 'Congo', reason: 'practice mode is on for this table' });
+    expect('practice' in (await answer({ of: 3 }))).toBe(false);
+    expect('practice' in (await answer('yes'))).toBe(false);
+  });
+
+  it('B37: tile reads the open limited-attempts tables with what may be pressed, and drops unlimited cards', async () => {
+    const { fetch, calls } = fakeFetch(() => ({
+      status: 200,
+      body: {
+        ok: true,
+        now: '1764800000',
+        account: 'Owner',
+        openCount: '4',
+        open1Name: 'Fear Fest / Limited', open1Table: 'Tales from the Crypt', open1Attempts: 'press start', open1Game: 'g-1', open1Can: 'start',
+        open2Name: 'Fear Fest / Limited', open2Table: 'Monster Bash', open2Closes: '1764900000', open2Attempts: '3 of 5 left', open2Game: 'g-2', open2Can: 'pause',
+        open3Name: 'Fear Fest / Limited', open3Table: 'Congo', open3Attempts: 'practice', open3Game: 'g-3', open3Can: 'resume,bogus',
+        open4Name: 'Weekly', open4Table: 'Medieval Madness', open4Game: 'g-4',
+        needsStart: '1',
+      },
+    }));
+    const tile = await new ArcaidClient({ baseUrl: 'https://a', fetch }).tile('tok', 'dev-1');
+    expect(calls[0]?.url.pathname).toBe('/api/witness/tile');
+    expect(Object.fromEntries(calls[0]?.url.searchParams ?? [])).toEqual({ device: 'dev-1' });
+    expect(calls[0]?.headers['x-witness-token']).toBe('tok');
+    expect(tile).toEqual({
+      perTable: true,
+      openCount: 4,
+      needsStart: true,
+      tables: [
+        { gameId: 'g-1', board: 'Fear Fest / Limited', table: 'Tales from the Crypt', closes: null, state: 'not_started', left: null, of: null, attempts: 'press start', can: ['start'] },
+        { gameId: 'g-2', board: 'Fear Fest / Limited', table: 'Monster Bash', closes: 1764900000, state: 'counting', left: 3, of: 5, attempts: '3 of 5 left', can: ['pause'] },
+        { gameId: 'g-3', board: 'Fear Fest / Limited', table: 'Congo', closes: null, state: 'practice', left: null, of: null, attempts: 'practice', can: ['resume'] },
+      ],
+    });
+  });
+
+  it('B37: an ArcAid that names no card (before 2.296.0) or sends no open block is not per-table; no open card at all is', () => {
+    expect(parseTile({ openCount: '1', open1Name: 'Fear Fest', open1Table: 'Congo', open1Attempts: '2 of 3 left' })).toMatchObject({ perTable: false, tables: [] });
+    expect(parseTile({ now: '1', account: 'Owner' })).toEqual({ perTable: false, openCount: null, tables: [], needsStart: false });
+    expect(parseTile({ openCount: '0' })).toEqual({ perTable: true, openCount: 0, tables: [], needsStart: false });
+    expect(parseTile({ openCount: '1', open1Game: 'g', open1Attempts: 'something new' }).tables[0]).toMatchObject({ state: 'unknown', attempts: 'something new', can: [] });
+  });
+
+  it('B37: tile maps a 404 (an ArcAid without the route) to a client failure and a 401 to unpaired', async () => {
+    const old = new ArcaidClient({ baseUrl: 'https://a', fetch: fakeFetch(() => ({ status: 404 })).fetch });
+    await expect(old.tile('t', 'd')).rejects.toMatchObject({ kind: 'client', status: 404, retryable: false });
+    const revoked = new ArcaidClient({ baseUrl: 'https://a', fetch: fakeFetch(() => ({ status: 401, body: { ok: false } })).fetch });
+    await expect(revoked.tile('t', 'd')).rejects.toMatchObject({ kind: 'auth', status: 401, message: 'unpaired by ArcAid' });
+  });
+
+  it('B37: attemptPractice sends pause / resume with the game, and parses paused, resumed and refused', async () => {
+    const { fetch, calls } = fakeFetch((url) =>
+      url.pathname.endsWith('/attempt-pause')
+        ? { status: 200, body: { ok: true, status: 'paused', practiceLeft: '2' } }
+        : url.searchParams.get('game') === 'g-x'
+          ? { status: 200, body: { ok: true, status: 'refused', code: 'NOT_FOUND', reason: 'That table is not one you can pause here' } }
+          : { status: 200, body: { ok: true, status: 'resumed' } },
+    );
+    const client = new ArcaidClient({ baseUrl: 'https://a', fetch });
+    expect(await client.attemptPractice('tok', 'pause', { device: 'd', game: 'g-2' })).toEqual({ status: 'paused', code: null, reason: null, practiceLeft: 2 });
+    expect(calls[0]?.url.pathname).toBe('/api/witness/attempt-pause');
+    expect(Object.fromEntries(calls[0]?.url.searchParams ?? [])).toEqual({ device: 'd', game: 'g-2' });
+    expect(calls[0]?.headers['x-witness-token']).toBe('tok');
+    expect(await client.attemptPractice('tok', 'resume', { device: 'd', game: 'g-2' })).toEqual({ status: 'resumed', code: null, reason: null, practiceLeft: null });
+    expect(calls[1]?.url.pathname).toBe('/api/witness/attempt-resume');
+    expect(await client.attemptPractice('tok', 'resume', { device: 'd', game: 'g-x' })).toEqual({ status: 'refused', code: 'NOT_FOUND', reason: 'That table is not one you can pause here', practiceLeft: null });
+  });
+
+  it('B37: attemptPractice maps 401 to unpaired, 400 to a client failure, a 404 (an ArcAid before 2.296.0) likewise', async () => {
+    const revoked = new ArcaidClient({ baseUrl: 'https://a', fetch: fakeFetch(() => ({ status: 401, body: { ok: false } })).fetch });
+    await expect(revoked.attemptPractice('t', 'pause', { device: 'd', game: 'g' })).rejects.toMatchObject({ kind: 'auth', status: 401, message: 'unpaired by ArcAid' });
+    const bad = new ArcaidClient({ baseUrl: 'https://a', fetch: fakeFetch(() => ({ status: 400, body: { ok: false } })).fetch });
+    await expect(bad.attemptPractice('t', 'resume', { device: 'd', game: 'g' })).rejects.toMatchObject({ kind: 'client', status: 400 });
+    const old = new ArcaidClient({ baseUrl: 'https://a', fetch: fakeFetch(() => ({ status: 404 })).fetch });
+    await expect(old.attemptPractice('t', 'pause', { device: 'd', game: 'g' })).rejects.toMatchObject({ kind: 'client', status: 404 });
+  });
+
+  it('B37: attemptStart names one table by game id', async () => {
+    const { fetch, calls } = fakeFetch(() => ({ status: 200, body: { ok: true, status: 'started', started: [{ game: 'Congo', gameId: 'g-3', tournamentId: 't', startedTs: 1, alreadyStarted: false }], sendingTo: 'x' } }));
+    await new ArcaidClient({ baseUrl: 'https://a', fetch }).attemptStart('tok', { device: 'd', game: 'g-3' });
+    expect(Object.fromEntries(calls[0]?.url.searchParams ?? [])).toEqual({ device: 'd', game: 'g-3' });
   });
 
   it('times out a hanging request as a network failure', async () => {

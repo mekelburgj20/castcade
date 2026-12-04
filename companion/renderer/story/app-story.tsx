@@ -57,6 +57,7 @@ if (fixture) {
       unpair: answer('unpair', STATUS_UNPAIRED),
       setPaused: ok(fixture.status),
       startAttempts: ok(fixture.status),
+      pressAttempts: answer('pressAttempts', fixture.status),
       confirmTable: ok(fixture.status),
       sendLogs: answer('sendLogs', { ok: true, text: '' }),
     }),

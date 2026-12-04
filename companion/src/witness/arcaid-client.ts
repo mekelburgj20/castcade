@@ -111,6 +111,130 @@ export interface AttemptWireAnswer {
    * player has not pressed Start attempts). Present only when the server sent one (B21).
    */
   reason?: string;
+  /**
+   * B31 (ArcAid 2.266.0, W126, ADR 0043 "The wire"): the start was a practice game (the player's attempts on the table
+   * are paused): `no_match`, no attempt used, the score goes to the Global Scoreboard. `n` = this practice game, `of` =
+   * the cap (0 = unlimited), `remaining` = practice games left (null when unlimited). Present only when the server sent it.
+   */
+  practice?: PracticeCount;
+}
+
+/** B31: ArcAid's `PracticeCount` on the attempt answer. */
+export interface PracticeCount {
+  n: number;
+  /** The cap on practice games on this table; 0 = unlimited. */
+  of: number;
+  /** Practice games left after this one; null when unlimited. */
+  remaining: number | null;
+}
+
+/** B37 (ArcAid W126.3): what a player may press on one table from a device, as the tile's `open<N>Can` lists it. */
+export type AttemptAction = 'start' | 'pause' | 'resume';
+
+/**
+ * B37: one open card of `GET /api/witness/tile` (ArcAid W105, `WitnessTileService.openBlock`) on a limited-attempts
+ * board (a card with `open<N>Attempts`; an unlimited card carries none and is not kept). The text is ArcAid's
+ * cabinet-safe text (`cabinetText`: ASCII, at most 48 / 60 characters).
+ */
+export interface TileTable {
+  /** `open<N>Game`: the game id the per-table presses name (`game=`). */
+  gameId: string;
+  /** `open<N>Name`: `<room> / <tournament>`. */
+  board: string | null;
+  /** `open<N>Table`: the table (game) name. */
+  table: string | null;
+  /** `open<N>Closes`: epoch seconds the table closes (a round's end, a scheduled rotation), else null. */
+  closes: number | null;
+  /**
+   * From `open<N>Attempts`: `not_started` ("press start": the tournament requires Start attempts and it is not pressed),
+   * `practice` (the player's attempts are paused: the next game is a practice game), `counting` ("<left> of <limit>
+   * left"), `unknown` (words this build does not know; `attempts` has them).
+   */
+  state: 'not_started' | 'practice' | 'counting' | 'unknown';
+  left: number | null;
+  of: number | null;
+  /** `open<N>Attempts` as ArcAid sent it. */
+  attempts: string;
+  /** `open<N>Can`: what the player may press here now, in ArcAid's order. */
+  can: AttemptAction[];
+}
+
+/** B37: the part of `GET /api/witness/tile` the attempt controls read. */
+export interface TileAnswer {
+  /**
+   * ArcAid names each card's game (`open<N>Game`, W126.3, ArcAid 2.296.0), so a table can be pressed on its own; also
+   * true when ArcAid lists no open card at all (nothing to press either way). False for an ArcAid before it, and when
+   * the answer has no open cards block (`openCount` absent: the server's step failed).
+   */
+  perTable: boolean;
+  /** `openCount`: every open card, unlimited ones included; null when absent. */
+  openCount: number | null;
+  /** The limited-attempts cards, in ArcAid's order (grouped by tournament, soonest close first). */
+  tables: TileTable[];
+  /** `needsStart`: some table would be pressed by `/witness/attempt-start` now. */
+  needsStart: boolean;
+}
+
+/**
+ * B37: the answer to `GET /api/witness/attempt-pause|attempt-resume?game=` (ArcAid W126.3, 2.296.0): `paused` |
+ * `resumed` | `refused` (`code`, e.g. `NOT_OFFERED`, `NO_PRACTICE_LEFT`, `NOT_STARTED`, and `reason`, ArcAid's
+ * words). `practiceLeft`: practice games left after a pause on a table with a cap; null otherwise.
+ */
+export interface PracticePressAnswer {
+  status: 'paused' | 'resumed' | 'refused' | string | null;
+  code: string | null;
+  reason: string | null;
+  practiceLeft: number | null;
+}
+
+/** The most `open<N>` cards read from one tile answer (ArcAid sends at most 12, `TILE_MAX_OPEN_CARDS`). */
+const TILE_MAX_CARDS = 50;
+
+/** B37: `open<N>Attempts` → the card's state. */
+function tileAttemptState(words: string): Pick<TileTable, 'state' | 'left' | 'of'> {
+  const w = words.trim().toLowerCase();
+  if (w === 'press start') return { state: 'not_started', left: null, of: null };
+  if (w === 'practice') return { state: 'practice', left: null, of: null };
+  const m = /^(\d+) of (\d+) left$/.exec(w);
+  if (m) return { state: 'counting', left: Number(m[1]), of: Number(m[2]) };
+  return { state: 'unknown', left: null, of: null };
+}
+
+/** B37: read the tile's flat `open<N>*` fields (every value a string; a field that does not apply is absent). */
+export function parseTile(body: Record<string, unknown>): TileAnswer {
+  const text = (k: string): string | null => {
+    const v = body[k];
+    return typeof v === 'string' && v.trim() !== '' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v) : null;
+  };
+  const openCount = num(body['openCount']);
+  const shown = openCount === null ? 0 : Math.min(Math.max(0, Math.floor(openCount)), TILE_MAX_CARDS);
+  const tables: TileTable[] = [];
+  let named = false;
+  for (let n = 1; n <= shown; n++) {
+    const gameId = text(`open${n}Game`);
+    if (gameId) named = true;
+    const attempts = text(`open${n}Attempts`);
+    if (!gameId || attempts === null) continue; // an unlimited card, or one ArcAid could not name
+    const can = (text(`open${n}Can`) ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s): s is AttemptAction => s === 'start' || s === 'pause' || s === 'resume');
+    tables.push({
+      gameId,
+      board: text(`open${n}Name`),
+      table: text(`open${n}Table`),
+      closes: num(body[`open${n}Closes`]),
+      ...tileAttemptState(attempts),
+      attempts,
+      can: [...new Set(can)],
+    });
+  }
+  return {
+    perTable: openCount !== null && (openCount === 0 || named),
+    openCount,
+    tables,
+    needsStart: body['needsStart'] === '1' || body['needsStart'] === 1 || body['needsStart'] === true,
+  };
 }
 
 export type AttemptParams = {
@@ -140,6 +264,8 @@ export type AttemptStartParams = {
   slug?: string | null;
   vps_game?: string | null;
   play_device?: 'pc' | 'vr_headset';
+  /** B37 (ArcAid W126.3): one table by its game id (the tile's `open<N>Game`); the identity fields are then not sent. */
+  game?: string | null;
 };
 
 export interface AttemptStartRow {
@@ -369,6 +495,10 @@ export class ArcaidClient {
    */
   async attempt(token: string, params: AttemptParams): Promise<AttemptWireAnswer> {
     const { body } = await this.get('api/witness/attempt', params, token);
+    const p = body['practice'];
+    const po = typeof p === 'object' && p !== null && !Array.isArray(p) ? (p as Record<string, unknown>) : null;
+    const pn = po ? num(po['n']) : null;
+    const practice: PracticeCount | null = po && pn !== null ? { n: pn, of: num(po['of']) ?? 0, remaining: num(po['remaining']) } : null;
     return {
       status: typeof body['status'] === 'string' ? body['status'] : null,
       game: typeof body['game'] === 'string' ? body['game'] : null,
@@ -377,10 +507,39 @@ export class ArcaidClient {
       remaining: num(body['remaining']),
       late: body['late'] === true || body['late'] === 1,
       ...(typeof body['reason'] === 'string' && body['reason'].trim() ? { reason: body['reason'] } : {}),
+      ...(practice ? { practice } : {}),
     };
   }
 
-  /** `GET /api/witness/attempt-start` — press "Start attempts" (B21); the same auth, timeout and failures as `attempt()`. */
+  /**
+   * B37: `GET /api/witness/tile?device` (ArcAid W105, read-only: it checks nobody in), for its open cards and what the
+   * player may press on each (`parseTile`). An ArcAid without the route answers 404 (`client`).
+   */
+  async tile(token: string, device: string): Promise<TileAnswer> {
+    const { body } = await this.get('api/witness/tile', { device }, token);
+    return parseTile(body);
+  }
+
+  /**
+   * B37: `GET /api/witness/attempt-pause|attempt-resume?device&game` (ArcAid W126.3, 2.296.0): Pause to practice or
+   * Resume attempts on one table, for whoever is playing on this device now. Every answer to a good token is a 200;
+   * a refusal is `status: 'refused'` with ArcAid's `code` and `reason`. 401 = unpaired, 400 = no valid `game`.
+   */
+  async attemptPractice(token: string, action: 'pause' | 'resume', params: { device: string; game: string }): Promise<PracticePressAnswer> {
+    const { body } = await this.get(`api/witness/attempt-${action}`, params, token);
+    const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
+    return {
+      status: str(body['status']),
+      code: str(body['code']),
+      reason: str(body['reason']),
+      practiceLeft: num(body['practiceLeft']),
+    };
+  }
+
+  /**
+   * `GET /api/witness/attempt-start` — press "Start attempts" (B21); the same auth, timeout and failures as `attempt()`.
+   * B37: with `game` one table by id (ArcAid W126.3; an ArcAid before it ignores `game` and presses what the rest names).
+   */
   async attemptStart(token: string, params: AttemptStartParams): Promise<AttemptStartAnswer> {
     const { body } = await this.get('api/witness/attempt-start', params, token);
     const idText = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');

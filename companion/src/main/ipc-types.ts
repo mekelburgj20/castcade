@@ -4,7 +4,7 @@
  * mirrors the same shapes by hand because the renderer is a separate tsconfig.
  */
 import type { RedactedSettings, SettingsPatch } from './settings.js';
-import type { SendLogsResult, WitnessStatus } from '../witness/types.js';
+import type { AttemptAction, SendLogsResult, WitnessStatus } from '../witness/types.js';
 import type { EngineStatus } from '../media/stream-engine.js';
 import type { StreamSettings } from '../media/stream-settings.js';
 import type { PreviewStatus, StreamSettingsView } from './stream-host.js';
@@ -26,6 +26,8 @@ export const IPC = {
   witnessSetPaused: 'witness:setPaused',
   witnessConfirmTable: 'witness:confirmTable',
   witnessStartAttempts: 'witness:startAttempts',
+  /** B37: one table's Start attempts / Pause to practice / Resume attempts. */
+  witnessPressAttempts: 'witness:pressAttempts',
   /** E8.3: Settings' Send logs to Arcaid support. */
   witnessSendLogs: 'witness:sendLogs',
   settingsGet: 'settings:get',
@@ -226,6 +228,8 @@ export interface CastcadeApi {
     confirmTable(filePath: string, vpsTableId: string | null): Promise<WitnessStatus>;
     /** B21: press "Start attempts" on ArcAid (W45); the answer lands on `WitnessStatus.attemptStart`. */
     startAttempts(): Promise<WitnessStatus>;
+    /** B37: press Start attempts, Pause to practice or Resume attempts on one table; the answer lands on that table's `press`. */
+    pressAttempts(gameId: string, action: AttemptAction): Promise<WitnessStatus>;
     /** E8.3: this PC's logs to Arcaid support (the Super Admin's list), in one press; never rejects, the answer is a sentence. */
     sendLogs(): Promise<SendLogsResult>;
     onStatus(cb: (status: WitnessStatus) => void): () => void;

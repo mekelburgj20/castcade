@@ -18,6 +18,7 @@ const CH = {
   witnessSetPaused: 'witness:setPaused',
   witnessConfirmTable: 'witness:confirmTable',
   witnessStartAttempts: 'witness:startAttempts',
+  witnessPressAttempts: 'witness:pressAttempts',
   witnessSendLogs: 'witness:sendLogs',
   settingsGet: 'settings:get',
   settingsSet: 'settings:set',
@@ -126,6 +127,7 @@ const castcade: CastcadeApi = {
     setPaused: (paused) => ipcRenderer.invoke(CH.witnessSetPaused, paused),
     confirmTable: (filePath, vpsTableId) => ipcRenderer.invoke(CH.witnessConfirmTable, filePath, vpsTableId),
     startAttempts: () => ipcRenderer.invoke(CH.witnessStartAttempts),
+    pressAttempts: (gameId, action) => ipcRenderer.invoke(CH.witnessPressAttempts, gameId, action),
     sendLogs: () => ipcRenderer.invoke(CH.witnessSendLogs),
     onStatus(cb) {
       const listener = (_e: Electron.IpcRendererEvent, status: WitnessStatus): void => cb(status);

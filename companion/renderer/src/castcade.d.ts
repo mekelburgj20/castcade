@@ -32,6 +32,26 @@ interface AttemptStatus {
   text: string;
   /** B21: the start used no attempt because Start attempts was not pressed for this table. */
   needsStart: boolean;
+  /** B31: a practice game (attempts paused on ArcAid): no attempt used; `of` 0 = unlimited, `remaining` then null. */
+  practice?: { n: number; of: number; remaining: number | null } | null;
+}
+
+/** B37: what may be pressed on one table (ArcAid's tile `open<N>Can`). */
+type AttemptAction = 'start' | 'pause' | 'resume';
+
+/** B37: one open limited-attempts table, its state and its presses (witness/types.ts `AttemptTableStatus`). */
+interface AttemptTableStatus {
+  gameId: string;
+  board: string | null;
+  table: string | null;
+  closes: number | null;
+  state: 'not_started' | 'counting' | 'practice' | 'unknown';
+  left: number | null;
+  of: number | null;
+  practiceLeft: number | null;
+  text: string;
+  actions: AttemptAction[];
+  press: { at: string; action: AttemptAction; ok: boolean; text: string } | null;
 }
 
 interface PhysicsSetValues {
@@ -247,6 +267,8 @@ interface WitnessStatus {
   attempt: AttemptStatus | null;
   /** B21: the last Start attempts press and ArcAid's answer, as one line. */
   attemptStart: { at: string; status: string; text: string } | null;
+  /** B37: the open limited-attempts tables; null = ArcAid cannot name them one by one (B21's one button stays). */
+  attemptTables?: AttemptTableStatus[] | null;
   /** C11: the open table is in basic mode and the import would patch it (Patch now). */
   patchNow?: { table: string; vpxPath: string } | null;
   /** C11: why the last closed table's score was read only at close; `vpxPath` set when Patch now fixes it. */
@@ -770,6 +792,7 @@ interface CastcadeBridge {
     setPaused(paused: boolean): Promise<WitnessStatus>;
     confirmTable(filePath: string, vpsTableId: string | null): Promise<WitnessStatus>;
     startAttempts(): Promise<WitnessStatus>;
+    pressAttempts(gameId: string, action: AttemptAction): Promise<WitnessStatus>;
     sendLogs(): Promise<SendLogsResult>;
     onStatus(cb: (status: WitnessStatus) => void): () => void;
   };

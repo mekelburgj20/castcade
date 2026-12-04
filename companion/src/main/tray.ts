@@ -1,5 +1,5 @@
 /**
- * Tray icon + menu. The menu is rebuilt whenever status or an update changes, so the Pause/Resume
+ * Tray icon + menu. The menu is rebuilt whenever status or an update changes, so the Stop/Start watching
  * and Start-with-Windows items always reflect reality. The tooltip is the "proof of life" line.
  */
 import { Menu, Tray, nativeImage } from 'electron';
@@ -33,7 +33,8 @@ export interface TrayHandle {
 export function proofOfLife(status: WitnessStatus, paused: boolean): string {
   const parts = ['Castcade'];
   parts.push(status.paired ? 'paired' : 'not paired');
-  parts.push(paused ? 'paused' : status.running ? 'watching' : 'stopped');
+  // C21 / B37: "not watching", the words of Status and of this menu; never "paused" (ArcAid's Pause to practice is another thing).
+  parts.push(paused || !status.running ? 'not watching' : 'watching');
   if (status.currentTable) parts.push(`playing ${status.currentTable}`);
   else if (status.lastCapture) {
     const c = status.lastCapture;
@@ -66,7 +67,7 @@ export function createTray(iconPath: string, actions: TrayActions, initial: Witn
     const template: Electron.MenuItemConstructorOptions[] = [
       { label: 'Open Castcade', click: () => actions.open() },
       { type: 'separator' },
-      { label: paused ? 'Resume watching' : 'Pause watching', click: () => actions.setPaused(!paused) },
+      { label: paused ? 'Start watching' : 'Stop watching', click: () => actions.setPaused(!paused) },
       {
         label: 'Start with Windows',
         type: 'checkbox',

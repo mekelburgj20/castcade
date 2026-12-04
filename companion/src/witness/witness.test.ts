@@ -404,8 +404,9 @@ describe('createWitness: -Play sessions (capture at exit)', () => {
     await h.flush();
     expect(h.witness.status()).toMatchObject({ running: true, paired: true, nvramDir: '/nv', mapsVersion: 'f0c422099f0b50b69bfdf6d071a6653a8b25a6fd', lastError: null });
     expect(h.witness.status().vpsVersion).toMatch(/^[0-9a-f]{7,40}$/);
-    // Idle at start: a heartbeat, then a check-in ("no table open here"), whose reply says where scores go.
-    expect(h.calls.map((c) => c.path)).toEqual(['/api/witness/heartbeat', '/api/witness/checkin']);
+    // Idle at start: a heartbeat, then a check-in ("no table open here"), whose reply says where scores go; then the
+    // open tables for the attempt controls (B37, read-only).
+    expect(h.calls.map((c) => c.path)).toEqual(['/api/witness/heartbeat', '/api/witness/checkin', '/api/witness/tile']);
     expect(h.calls[0]?.token).toBe('tok');
     expect(h.calls[1]).toMatchObject({ token: 'tok', params: { device: 'dev-1' } });
     expect(h.witness.status().lastHeartbeatAt).toBe(new Date(h.clock.now()).toISOString());
@@ -471,7 +472,7 @@ describe('createWitness: -Play sessions (capture at exit)', () => {
     expect(h.captures[0]?.detail).toMatch(/captured at VPX exit/);
     expect(h.witness.status()).toMatchObject({ currentTable: null, lastCapture: h.captures[0], queued: 0, lastError: null, note: null });
 
-    const posts = h.calls.filter((c) => !c.path.endsWith('/heartbeat') && !c.path.endsWith('/checkin'));
+    const posts = h.calls.filter((c) => !c.path.endsWith('/heartbeat') && !c.path.endsWith('/checkin') && !c.path.endsWith('/tile'));
     expect(posts.map((c) => c.path)).toEqual(['/api/witness/report', '/api/witness/report', '/api/witness/score']);
     for (const p of posts) expect(p.token).toBe('tok');
     // The launch report opens the session (no exit); the exit report closes it on the same key.
@@ -1428,7 +1429,7 @@ describe('createWitness: live mode (a table with a Castcade sidecar posts every 
         h.fs.put(TFTC_JOURNAL, loaded('A', 'tftc_400', h.clock.now()));
         await h.poll();
         await h.until(() => h.witness.status().gamesSeen === true);
-        // "Pause watching": the table is still named, and nothing says a game on it would be seen.
+        // "Stop watching": the table is still named, and nothing says a game on it would be seen.
         const said: Array<boolean | null | undefined> = [];
         h.witness.on('status', (s) => said.push(s.gamesSeen));
         await h.witness.stop();

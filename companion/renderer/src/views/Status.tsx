@@ -26,10 +26,60 @@ function describeVpsIndex(v: WitnessStatus['vpsIndex']): string {
   return `${games} · refreshed ${formatTime(v.builtAt)}${checked}`;
 }
 
+/** B37: ArcAid's own button words (the web card and the cabinet's ATTEMPTS AND PRACTICE). */
+export const ATTEMPT_BUTTON: Record<AttemptAction, string> = { start: 'Start attempts', pause: 'Pause to practice', resume: 'Resume attempts' };
+
+/** B37: the table's state line in the kit's colours: not started and practice want the player's eye, none left is a problem. */
+function tableTone(t: AttemptTableStatus): string {
+  if (t.state === 'not_started' || t.state === 'practice') return 'cc-attention';
+  if (t.state === 'counting') return t.left === 0 ? 'cc-problem' : 'cc-ok';
+  return '';
+}
+
+/**
+ * B37: the open limited-attempts tables, one row each: the table, its tournament, its state, and the presses ArcAid
+ * allows there now (Start attempts, Pause to practice, Resume attempts); the answer to this PC's last press under it.
+ */
+export function AttemptTables({ tables, disabled, pressing, onPress }: { tables: AttemptTableStatus[]; disabled: boolean; pressing: string | null; onPress: (gameId: string, action: AttemptAction) => void }) {
+  if (tables.length === 0) return <p className="cc-help">No open table of yours limits attempts right now.</p>;
+  return (
+    <ul className="cc-list cc-list--whole" aria-label="Tables that limit attempts">
+      {tables.map((t) => (
+        <li key={t.gameId}>
+          <div className="cc-line">
+            <div>
+              <span className="cc-list__name">{t.table ?? 'A table'}</span>
+              {t.board && <span className="cc-quiet"> · {t.board}</span>}
+              <br />
+              <span className={tableTone(t)}>{t.text}</span>
+            </div>
+            {t.actions.length > 0 && (
+              <div className="cc-row">
+                {t.actions.map((a) => (
+                  <Button key={a} size="sm" variant={a === 'pause' ? 'secondary' : 'primary'} onClick={() => onPress(t.gameId, a)} disabled={disabled || pressing !== null}>
+                    {ATTEMPT_BUTTON[a]}
+                  </Button>
+                ))}
+              </div>
+            )}
+          </div>
+          {t.press && (
+            <Note state={t.press.ok ? 'ok' : 'problem'}>
+              {t.press.text} · {formatTime(t.press.at)}
+            </Note>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function Status({ state }: { state: CastcadeState }) {
   const { bridge, status } = state;
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
+  /** B37: the table whose press is in flight (one at a time). */
+  const [pressing, setPressing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** C11: Patch now in flight, and its answer per table file. */
   const [patching, setPatching] = useState(false);
@@ -88,6 +138,20 @@ export function Status({ state }: { state: CastcadeState }) {
     }
   }
 
+  /** B37: one table's Start attempts / Pause to practice / Resume attempts; ArcAid's answer comes back on that table's row. */
+  async function pressAttempts(gameId: string, action: AttemptAction) {
+    if (!bridge) return;
+    setPressing(gameId);
+    setError(null);
+    try {
+      state.applyStatus(await bridge.witness.pressAttempts(gameId, action));
+    } catch (e) {
+      setError(describe(e));
+    } finally {
+      setPressing(null);
+    }
+  }
+
   if (!status) {
     // Loading: the tab's own shape (the two chips and the button, the facts), not a spinner.
     return (
@@ -110,16 +174,16 @@ export function Status({ state }: { state: CastcadeState }) {
   }
 
   const c = status.lastCapture;
-  const attemptState = (a: AttemptStatus): string => (a.state === 'counted' && !a.late ? 'cc-ok' : a.needsStart ? 'cc-attention' : 'cc-problem');
+  const attemptState = (a: AttemptStatus): string => (a.state === 'counted' && !a.late ? 'cc-ok' : a.needsStart || a.practice ? 'cc-attention' : 'cc-problem');
   return (
     <>
       <PanelGroup id="status" title="Status">
         <Panel>
           <div className="cc-row">
-            <Chip state={status.running ? 'ok' : 'problem'}>{status.running ? 'Watching' : 'Paused'}</Chip>
+            <Chip state={status.running ? 'ok' : 'problem'}>{status.running ? 'Watching' : 'Not watching'}</Chip>
             <Chip state={status.paired ? 'ok' : 'problem'}>{status.paired ? 'Paired' : 'Not paired'}</Chip>
             <Button variant={status.running ? 'secondary' : 'primary'} size="sm" className="cc-row__push" onClick={() => void togglePaused()} disabled={!bridge || busy}>
-              {status.running ? 'Pause' : 'Resume'}
+              {status.running ? 'Stop watching' : 'Start watching'}
             </Button>
           </div>
 
@@ -163,7 +227,7 @@ export function Status({ state }: { state: CastcadeState }) {
             {status.attempt && status.attempt.text && (
               <>
                 <dt>Attempt</dt>
-                <dd className={attemptState(status.attempt)} title="This tournament limits attempts per table; every game start counts (ArcAid ADR 0029)">
+                <dd className={attemptState(status.attempt)} title={status.attempt.practice ? 'Your attempts on this table are paused for practice on ArcAid: this game uses no attempt and goes to the Global Scoreboard (ArcAid ADR 0043)' : 'This tournament limits attempts per table; every game start counts (ArcAid ADR 0029)'}>
                   {status.attempt.text}
                   {status.attempt.game ? ` · ${status.attempt.game}` : ''}
                 </dd>
@@ -199,16 +263,26 @@ export function Status({ state }: { state: CastcadeState }) {
         </Panel>
 
         <Panel>
-          <div className="cc-row">
-            <Button size="sm" onClick={() => void startAttempts()} disabled={!bridge || !status.paired || starting}>
-              Start attempts
-            </Button>
-          </div>
-          <p className="cc-help">For tournaments that require Start attempts: press once, then play; every game from then on counts.</p>
-          {status.attemptStart && (
-            <Note state={status.attemptStart.status === 'started' ? 'ok' : undefined}>
-              {status.attemptStart.text} · {formatTime(status.attemptStart.at)}
-            </Note>
+          {status.attemptTables && status.paired ? (
+            // B37: ArcAid names its tables one by one (2.296.0): a row and its own presses per table.
+            <div className="cc-stack">
+              <AttemptTables tables={status.attemptTables} disabled={!bridge} pressing={pressing} onPress={(id, a) => void pressAttempts(id, a)} />
+              <p className="cc-help">Start attempts once per table, then play: every game you start counts. Pause to practice: games you start use no attempt and go to the Global Scoreboard, until Resume attempts.</p>
+            </div>
+          ) : (
+            <>
+              <div className="cc-row">
+                <Button size="sm" onClick={() => void startAttempts()} disabled={!bridge || !status.paired || starting}>
+                  Start attempts
+                </Button>
+              </div>
+              <p className="cc-help">For tournaments that require Start attempts: press once, then play; every game from then on counts.</p>
+              {status.attemptStart && (
+                <Note state={status.attemptStart.status === 'started' ? 'ok' : undefined}>
+                  {status.attemptStart.text} · {formatTime(status.attemptStart.at)}
+                </Note>
+              )}
+            </>
           )}
         </Panel>
 

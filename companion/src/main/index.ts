@@ -622,6 +622,11 @@ function registerIpc(
     return host.confirmTable(filePath, vpsTableId);
   });
   ipcMain.handle(IPC.witnessStartAttempts, () => host.startAttempts());
+  ipcMain.handle(IPC.witnessPressAttempts, (_e, gameId: unknown, action: unknown) => {
+    if (typeof gameId !== 'string' || !/^[A-Za-z0-9-]{1,64}$/.test(gameId)) throw new Error('gameId must be an ArcAid game id');
+    if (action !== 'start' && action !== 'pause' && action !== 'resume') throw new Error('action must be start, pause or resume');
+    return host.pressAttempts(gameId, action);
+  });
   ipcMain.handle(IPC.witnessSendLogs, () => host.sendLogsToSupport());
   ipcMain.handle(IPC.settingsGet, () => redactSettings(store.get()));
   ipcMain.handle(IPC.settingsSet, async (_e, patch: unknown) => {
