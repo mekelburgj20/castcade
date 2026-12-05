@@ -7,8 +7,16 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
-OpenXR layer **0.9.0** (pipe protocol 6): VPX must be restarted once after the update for the pointer. The match
-protocol is unchanged.
+## [0.2.56] — 2026-12-05
+
+Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.55. The OpenXR layer goes to **0.9.0** (pipe
+protocol 6), built by the release tag, so **VPX must be restarted once** after the update for the controller pointer;
+the native helpers and the hook library (0.6.0) are as in 0.2.51, and no table is patched again. Released on the
+owner's word ("Release the new version"). Three changes in the headset (D8.10.3, D8.10.4, D8.10.5; PR #168) and one fix
+to the lobby (A17.14, PR #167). Held by unit tests and the layer's CI build; the checks in the headset are D8.10.3.1.
+
+Wire / journal: no score parameter, protocol message or journal change. The layer's panel pipe is protocol 6 (the
+companion and the layer of this release speak it; a layer from before sees no pointer and draws the panel as before).
 
 ### Added
 
