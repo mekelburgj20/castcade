@@ -2595,6 +2595,111 @@ describe('match host: the in-game menu and the quiet lobby (D8.9 / D8.10, 2026-1
     await C.mh.leave().catch(() => undefined);
   }, 15_000);
 
+  it('D8.10.3 / D8.10.4: the controllers point at the panel: the menu button opens the menu, the clicks on the page choose (Change table, Start match)', async () => {
+    type Menu = { items: Array<{ label: string; value: string | null; off: boolean; adjust?: boolean }>; index: number; note: string | null; hint: string; title?: string | null } | null;
+    const menus: Menu[] = [];
+    const pointed: unknown[] = [];
+    let pagePoint: ((p: unknown) => void) | null = null;
+    const m = fakeMedia();
+    const media = {
+      ...m.media,
+      setMenu: (v: Menu) => void menus.push(v),
+      pointPanel: (p: unknown) => void pointed.push(p),
+      onMenuPoint: (cb: (p: unknown) => void) => ((pagePoint = cb), () => undefined),
+    };
+    const layer = fakeOverlay();
+    let protocol: number | null = 6;
+    const pointerOn: boolean[] = [];
+    let layerPoint: ((e: unknown) => void) | null = null;
+    Object.assign(layer.overlay as unknown as Record<string, unknown>, {
+      layerProtocol: () => protocol,
+      setPointer: (on: boolean) => {
+        if (pointerOn.at(-1) !== on) pointerOn.push(on);
+      },
+      onPointer: (cb: (e: unknown) => void) => ((layerPoint = cb), () => undefined),
+    });
+    const picked: Array<[string, string | null]> = [];
+    let opened = 0;
+    const tablePicker = () => ({
+      openOffered: async () => void opened++,
+      tables: async () => [
+        { path: 'C:/t/Monster Bash.vpx', name: 'Monster Bash' },
+        { path: 'C:/t/Medieval Madness.vpx', name: 'Medieval Madness' },
+      ],
+      pick: async (path: string, about: string | null) => void picked.push([path, about]),
+    });
+    const held = new Map<string, () => void>();
+    const shortcuts = { register: (acc: string, cb: () => void) => (held.set(acc, cb), true), unregister: (acc: string) => void held.delete(acc) };
+    let t = 1_000_000;
+    const H = make('menu-pointer', 'ab'.repeat(32), { witness: liveWitness(VR_VD, VR_OFF).w, media: media as never, vrLayer: layer.overlay, shortcuts, now: () => t, tablePicker });
+    const C = make('menu-pointer-client', 'ab'.repeat(32));
+    const labels = (): string[] => menus.at(-1)!.items.map((i) => i.label);
+    /** The page says a line was clicked (as the pointer's mouse would make it say). */
+    const click = (label: string, kind: 'choose' | 'left' | 'right' = 'choose', after = 1000): void => {
+      t += after;
+      const index = labels().indexOf(label);
+      expect(index).toBeGreaterThanOrEqual(0);
+      pagePoint!({ kind, index, label });
+    };
+    const hs = await H.mh.host({ port: 0, ballsPerGame: 3, displayName: 'Owner' });
+    await C.mh.join(hs.invite!, 'Krobs');
+    await until(() => H.mh.status().participants.length === 2);
+    // The layer is the panel's: the pointer is asked of it (the setting is on by default).
+    await until(() => pointerOn.at(-1) === true);
+    expect(layerPoint).not.toBeNull();
+    // No menu: a hover does nothing; the left controller's menu button opens the menu, which says how to point.
+    layerPoint!({ kind: 'hover', u: 0.5, v: 0.5 });
+    expect(pointed).toEqual([]);
+    layerPoint!({ kind: 'menu' });
+    expect(labels()).toEqual(['Start match', 'Change table', 'Play or watch', 'Voice volume', 'Their table sound', 'My table while I play', 'Microphone', 'Close lobby', 'Close menu']);
+    expect(menus.at(-1)!.hint.startsWith('Point and pull the trigger')).toBe(true);
+    expect(menus.at(-1)!.items[3]!.adjust).toBe(true);
+    // The pointer on the open menu becomes the page's mouse; leaving says so once.
+    layerPoint!({ kind: 'hover', u: 0.25, v: 0.5 });
+    layerPoint!({ kind: 'click', u: 0.25, v: 0.5 });
+    layerPoint!({ kind: 'leave' });
+    layerPoint!({ kind: 'leave' });
+    expect(pointed).toEqual([{ kind: 'hover', u: 0.25, v: 0.5 }, { kind: 'click', u: 0.25, v: 0.5 }, null]);
+    // A hover on the page moves the cursor; the volume's + raises it.
+    t += 1000;
+    pagePoint!({ kind: 'hover', index: 3, label: 'Voice volume' });
+    expect(menus.at(-1)!.index).toBe(3);
+    click('Voice volume', 'right');
+    expect(H.mh.status().settings.voiceVolume).toBe(175);
+    // Change table: the page with this PC's tables, a table chosen twice is picked, and the answer comes back.
+    click('Change table');
+    await until(() => menus.at(-1)?.title === 'Change table' && labels().includes('Medieval Madness'));
+    expect(labels()).toEqual(['Back', 'Monster Bash', 'Medieval Madness', 'Close menu']);
+    click('Medieval Madness');
+    expect(menus.at(-1)!.note).toBe("Choose again: the lobby's table becomes Medieval Madness");
+    click('Medieval Madness');
+    await until(() => picked.length === 1);
+    expect(picked[0]).toEqual(['C:/t/Medieval Madness.vpx', null]);
+    await until(() => menus.at(-1)?.note === "Medieval Madness is the lobby's table now");
+    expect(labels()[1]).toBe('Change table');
+    // D8.10.5: the Match tab offers Open it: the first line of the menu does the same.
+    H.mh.setOpenOffer!({ table: 'Medieval Madness' });
+    expect(labels()[0]).toBe('Open Medieval Madness');
+    click('Open Medieval Madness');
+    expect(menus.at(-1)).toBeNull();
+    await until(() => opened === 1);
+    H.mh.setOpenOffer!(null);
+    layerPoint!({ kind: 'menu' });
+    expect(labels()[0]).toBe('Start match');
+    // Start match with one click: the menu closes and the match starts.
+    click('Start match');
+    expect(menus.at(-1)).toBeNull();
+    await until(() => H.mh.status().phase === 'playing');
+    // The setting off: the pointer is turned off on the layer, and its events are ignored.
+    H.mh.setSettings({ vrPointer: false });
+    expect(pointerOn.at(-1)).toBe(false);
+    layerPoint!({ kind: 'menu' });
+    expect(menus.at(-1)).toBeNull();
+    protocol = 5;
+    await H.mh.leave();
+    await C.mh.leave().catch(() => undefined);
+  }, 20_000);
+
   it('says so when another program holds the menu key', async () => {
     const shortcuts = { register: (acc: string) => acc !== 'Control+Alt+M', unregister: () => undefined };
     const H = make('menu-taken', 'ab'.repeat(32), { shortcuts });

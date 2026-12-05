@@ -237,8 +237,8 @@ function setup() {
 afterEach(() => vi.useRealTimers());
 
 describe('createVrLayerOverlay: the camera (D7.5)', () => {
-  it('this side speaks protocol 5 (D8.12.3: the scoreboard in the room); the camera needs 3', () => {
-    expect(VR_LAYER_PROTOCOL).toBe(5);
+  it('this side speaks protocol 6 (D8.10.3: the controller pointer); the camera needs 3', () => {
+    expect(VR_LAYER_PROTOCOL).toBe(6);
     expect(VR_LAYER_CAMERA_PROTOCOL).toBe(3);
   });
 

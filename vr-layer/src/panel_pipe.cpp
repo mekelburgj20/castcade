@@ -411,6 +411,9 @@ void applyControl(const std::string& body) {
   c.videoRing = jsonVideoRing(body);
   // D8.12: likewise, a control without "scoreboard" means none.
   const bool scoreboardPlace = jsonScoreboard(body, c);
+  // D8.10.3: likewise, a control without "pointer" means off.
+  c.pointer = panelPipeReadPointer(body);
+  bool pointerChanged = false;
   bool scoreboardChanged = false;
   bool changed = false, cameraChanged = false, testChanged = false, eyesChanged = false, tuneChanged = false, featherChanged = false, videoRingChanged = false;
   {
@@ -427,7 +430,12 @@ void applyControl(const std::string& body) {
                         st.control.scoreboardWidthM != c.scoreboardWidthM || st.control.scoreboardOffset[0] != c.scoreboardOffset[0] ||
                         st.control.scoreboardOffset[1] != c.scoreboardOffset[1] || st.control.scoreboardOffset[2] != c.scoreboardOffset[2] ||
                         st.control.scoreboardRoom != c.scoreboardRoom;
+    pointerChanged = st.control.pointer != c.pointer;
     st.control = c;
+  }
+  if (pointerChanged) {
+    logLine(c.pointer ? std::string("pipe: the controller pointer is on (a laser where a hand points at the panel; the trigger there clicks and is held back from VPX)")
+                      : std::string("pipe: the controller pointer is off"));
   }
   if (scoreboardChanged) {
     logLine(c.scoreboard ? std::string("pipe: scoreboard asked, ") + (c.scoreboardLeft ? "top left" : "top right") + " (drawn in hidden and theater)" +
@@ -674,6 +682,8 @@ uint32_t panelPipeReportSerial() { return g_reportSerial.load(); }
 uint32_t panelPipeScoreboardPlaceSerial() { return g_scoreboardPlaceSerial.load(); }
 
 bool panelPipeReadScoreboard(const std::string& body, Control& c) { return jsonScoreboard(body, c); }
+
+bool panelPipeReadPointer(const std::string& body) { return jsonTrue(body, "pointer"); }
 
 bool panelPipeConnected() {
   std::lock_guard<std::mutex> lk(state().m);

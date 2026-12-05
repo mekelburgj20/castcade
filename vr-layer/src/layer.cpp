@@ -41,6 +41,16 @@
 //     (2026-11-24, layer 0.8.1): a board in the room that has been out of view for 8 s (more than 90 degrees to the
 //     side of where the head faces, or twice as far away as it was placed) is placed again from the head as it is
 //     then (watchScoreboard; the rule is in scoreboard_place.h);
+//   - D8.10.3 (2026-12-04, layer 0.9.0, pipe protocol 6), the pointer: the layer adds its own action set to VPX's
+//     session (each hand's aim pose and trigger, the left controller's menu button): it hooks
+//     xrSuggestInteractionProfileBindings (its bindings ride in the app's call for each controller profile it knows),
+//     xrAttachSessionActionSets (its set rides in the app's one attach per session; OpenComposite attaches once),
+//     xrSyncActions (its set rides in every sync of the app's) and xrGetActionStateBoolean / Float (while a hand's ray
+//     rests on the panel, the app's actions on that hand's trigger read as let go; while the pointer is on, the app's
+//     actions on the left menu button too). While the control says "pointer": true and the panel is on screen, each
+//     hand's aim ray is cast onto the panel quad (pointer.h): a laser and a dot where it lands, and CVP1 hover / click /
+//     leave / menu to the companion. Without "pointer" (a protocol-5 companion) nothing is drawn, held back or sent; the
+//     action set is still attached (it must be, before the companion can say anything) and reads nothing;
 //   - never throws across the API: an exception (or, with /EHa, a structured exception) turns the layer off for the
 //     process; an OpenXR call of ours that fails turns it off for that session. Each logs once.
 #include <windows.h>
@@ -59,6 +69,8 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -76,6 +88,7 @@
 #include "frame_ring.h"
 #include "layer_log.h"
 #include "panel_pipe.h"
+#include "pointer.h"
 #include "scoreboard_place.h"
 
 namespace castcade {
@@ -216,6 +229,22 @@ struct Next {
   // D7.6.2, the session report only; optional (null: "unknown" in the report).
   PFN_xrGetInstanceProperties getInstanceProperties = nullptr;
   PFN_xrEnumerateViewConfigurationViews enumerateViewConfigurationViews = nullptr;
+  // D8.10.3, the pointer; optional as a set (any one missing below this layer: no pointer, everything else as before).
+  PFN_xrStringToPath stringToPath = nullptr;
+  PFN_xrPathToString pathToString = nullptr;
+  PFN_xrCreateActionSet createActionSet = nullptr;
+  PFN_xrCreateAction createAction = nullptr;
+  PFN_xrSuggestInteractionProfileBindings suggestInteractionProfileBindings = nullptr;
+  PFN_xrAttachSessionActionSets attachSessionActionSets = nullptr;
+  PFN_xrSyncActions syncActions = nullptr;
+  PFN_xrGetActionStateBoolean getActionStateBoolean = nullptr;
+  PFN_xrGetActionStateFloat getActionStateFloat = nullptr;
+  PFN_xrCreateActionSpace createActionSpace = nullptr;
+  PFN_xrGetCurrentInteractionProfile getCurrentInteractionProfile = nullptr;  // the report only
+  bool pointerFns() const {
+    return stringToPath && pathToString && createActionSet && createAction && suggestInteractionProfileBindings && attachSessionActionSets && syncActions &&
+           getActionStateBoolean && getActionStateFloat && createActionSpace;
+  }
 };
 
 // D7.6.2: what the app asked for at xrCreateInstance (OpenComposite's own instance, in VPX's case).
@@ -230,6 +259,7 @@ struct Instance {
   XrInstance handle = XR_NULL_HANDLE;
   Next next;
   bool hooked = false;  // VPX, and every function we need resolved
+  bool pointer = false; // D8.10.3: hooked, and every function the pointer needs resolved too
   InstanceInfo info;    // D7.6.2
 };
 
@@ -329,7 +359,7 @@ struct Session {
   std::array<XrExtent2Df, 2> windowSize{};
   std::string windowLog;
   int windowLogs = 0;
-  std::array<XrCompositionLayerQuad, 6> quads{};  // at most: the backdrop, two eye windows, the scoreboard, the shade
+  std::array<XrCompositionLayerQuad, 10> quads{};  // at most: the backdrop, two eye windows, the scoreboard, the shade; or the panel, two beams, two dots, the shade
   std::vector<const XrCompositionLayerBaseHeader*> layers;
   // D7.5: the camera (made on first need); `cameraSeen` = the control asked for it at the last tick, so one more tick
   // runs after it is turned off (to stop it).
@@ -376,6 +406,37 @@ struct Session {
   uint32_t patternEyeW = 0, patternEyeH = 0;
   uint64_t patternAt = 0;
   bool patternOn = false;
+  // D8.10.3, the pointer: whether the layer's action set rides in this session (attached with the app's; synced with
+  // the app's last sync), each hand's aim space (made on first need), what each hand's ray did at the last frame, each
+  // hand's trigger against the panel (pointer.h), the left menu button at the last sync, the hand the companion hears
+  // about, the last hover sent and its swapchain (a dot and a beam, drawn once). `pointerM` guards `ray` and `hands`:
+  // the sync hook reads the rays the frame hook writes (both on VPX's thread in practice; the lock makes it sure).
+  std::atomic<bool> pointerAttached{false};
+  std::atomic<bool> pointerSynced{false};
+  // When the set was attached, whether VPX has synced its input since, and whether the layer syncs its own set alone
+  // meanwhile (pointerSelfSync: only while VPX has never synced in this session; its first sync ends it for good).
+  std::atomic<uint64_t> attachedAt{0};
+  std::atomic<bool> appSynced{false};
+  bool selfSyncing = false;
+  bool aimSpacesTried = false;
+  std::array<XrSpace, 2> aimSpace{XR_NULL_HANDLE, XR_NULL_HANDLE};
+  struct HandRay {
+    bool nearby = false, on = false;
+    float u = 0.0f, v = 0.0f, distance = 0.0f;
+    PlaceVec origin, dir, at;
+  };
+  std::mutex pointerM;
+  std::array<HandRay, 2> ray{};
+  std::array<PointerHand, 2> hands{};
+  bool menuDown = false;
+  int activeHand = 1;
+  bool hovering = false;
+  float hoverU = -1.0f, hoverV = -1.0f;
+  uint64_t hoverAt = 0;
+  bool pointerShown = false;  // for one log line per change
+  Surface pointer;
+  PlacePose panelPose;  // the panel quad as the last frame drew it (VIEW space), and its size
+  float panelW = 0.0f, panelH = 0.0f;
 };
 
 std::mutex g_mutex;
@@ -385,6 +446,38 @@ std::map<XrSession, std::shared_ptr<Session>> g_sessions;
 std::map<XrSwapchain, std::shared_ptr<AppSwapchain>> g_appSwapchains;
 PFN_xrGetInstanceProcAddr g_lastNextGipa = nullptr;  // for calls on XR_NULL_HANDLE (one runtime per process)
 std::atomic<bool> g_disabled{false};
+
+// D8.10.3, the pointer's action set: one per process, as the runtime is (made in the instance that VPX's first
+// xrSuggestInteractionProfileBindings or xrAttachSessionActionSets names; dropped with that instance). `holds`: the
+// app's actions bound to a hand's trigger (bit 1 left, 2 right) or the left menu button (bit 4), from the app's own
+// suggestions; `g_holdBits` says which of those VPX must read as let go now (set at each sync, read at each get).
+constexpr uint32_t kHoldLeftTrigger = 1, kHoldRightTrigger = 2, kHoldLeftMenu = 4;
+struct PointerGlobal {
+  std::mutex m;
+  XrInstance instance = XR_NULL_HANDLE;
+  bool tried = false, ok = false;
+  std::string why;  // why there is no action set (ok false after tried)
+  XrActionSet set = XR_NULL_HANDLE;
+  XrAction select = XR_NULL_HANDLE, aim = XR_NULL_HANDLE, menu = XR_NULL_HANDLE;
+  XrPath hand[2] = {XR_NULL_PATH, XR_NULL_PATH};
+  std::vector<std::string> appProfiles, merged, refused, own;
+  std::map<XrAction, uint32_t> holds;
+  uint32_t syncs = 0, syncFailures = 0;
+  bool ownDone = false;  // the layer's own suggestions were made (at the first attach)
+  void reset() {
+    instance = XR_NULL_HANDLE;
+    tried = ok = ownDone = false;
+    why.clear();
+    set = XR_NULL_HANDLE;
+    select = aim = menu = XR_NULL_HANDLE;
+    hand[0] = hand[1] = XR_NULL_PATH;
+    appProfiles.clear(), merged.clear(), refused.clear(), own.clear();
+    holds.clear();
+    syncs = syncFailures = 0;
+  }
+};
+PointerGlobal g_ptr;
+std::atomic<uint32_t> g_holdBits{0};
 
 // VPinballX*.exe, case-insensitive; read once. Everything else (other OpenXR apps on this PC) gets a pure pass-through.
 bool hostIsVpx() {
@@ -1674,6 +1767,8 @@ std::string jpair(double a, double b, int places = 0) { return "[" + fixed(a, pl
 
 std::string vec3(const XrVector3f& v) { return "[" + fixed(v.x, 4) + "," + fixed(v.y, 4) + "," + fixed(v.z, 4) + "]"; }
 
+std::string pathText(const Next& n, XrInstance instance, XrPath path);  // D8.10.3, the pointer section
+
 std::vector<Fact> sessionFacts(const Session& s) {
   std::vector<Fact> f;
   const auto add = [&f](const char* key, const std::string& json, const std::string& text) { f.push_back(Fact{key, json, text}); };
@@ -1883,6 +1978,45 @@ std::vector<Fact> sessionFacts(const Session& s) {
         std::string("OpenComposite: ") + verdict);
     add("modules", jlist(mods), "VR modules in VPX: " + joined(s.modules, ", ", "none found"));
   }
+  {
+    // D8.10.3, the pointer: whether the layer's action set exists and rides with VPX's, which controller profiles VPX
+    // suggested and which carry the layer's bindings, and the profile the runtime gives each hand now.
+    std::string current[2];
+    XrPath hand[2] = {XR_NULL_PATH, XR_NULL_PATH};
+    std::string state;
+    std::vector<std::string> app, merged, refused, own;
+    size_t holds = 0;
+    uint32_t syncs = 0, failures = 0;
+    {
+      std::lock_guard<std::mutex> lk(g_ptr.m);
+      state = !g_ptr.tried ? "not made (VPX has suggested no bindings and attached nothing yet)" : g_ptr.ok ? "made" : "refused: " + g_ptr.why;
+      hand[0] = g_ptr.hand[0], hand[1] = g_ptr.hand[1];
+      app = g_ptr.appProfiles, merged = g_ptr.merged, refused = g_ptr.refused, own = g_ptr.own;
+      holds = g_ptr.holds.size();
+      syncs = g_ptr.syncs, failures = g_ptr.syncFailures;
+    }
+    for (size_t e = 0; e < 2; e++) {
+      XrInteractionProfileState ps{XR_TYPE_INTERACTION_PROFILE_STATE};
+      if (s.pointerAttached && s.next.getCurrentInteractionProfile && hand[e] != XR_NULL_PATH &&
+          XR_SUCCEEDED(s.next.getCurrentInteractionProfile(s.handle, hand[e], &ps)))
+        current[e] = ps.interactionProfile == XR_NULL_PATH ? "none" : pathText(s.next, s.instance, ps.interactionProfile);
+    }
+    const auto strs = [](const std::vector<std::string>& v) {
+      std::vector<std::string> o;
+      for (const std::string& x : v) o.push_back(jstr(x));
+      return jlist(o);
+    };
+    add("pointer",
+        "{\"actionSet\":" + jstr(state) + ",\"vpxProfiles\":" + strs(app) + ",\"merged\":" + strs(merged) + ",\"refused\":" + strs(refused) +
+            ",\"ownSuggested\":" + strs(own) + ",\"vpxActionsHeldBack\":" + std::to_string(holds) + ",\"attached\":" + (s.pointerAttached ? "true" : "false") +
+            ",\"synced\":" + (s.pointerSynced ? "true" : "false") + ",\"syncs\":" + std::to_string(syncs) + ",\"syncFailures\":" + std::to_string(failures) +
+            ",\"profile\":{\"left\":" + (current[0].empty() ? "null" : jstr(current[0])) + ",\"right\":" + (current[1].empty() ? "null" : jstr(current[1])) + "}}",
+        "pointer: action set " + state + "; VPX suggested " + joined(app, ", ", "nothing") + "; the layer's bindings ride in " + joined(merged, ", ", "none") +
+            (refused.empty() ? "" : "; refused with them: " + joined(refused, ", ", "")) + (own.empty() ? "" : "; suggested by the layer alone: " + joined(own, ", ", "")) +
+            "; " + std::to_string(holds) + " of VPX's actions on a trigger or the left menu button; " + (s.pointerAttached ? "attached" : "not attached") +
+            " in this session" + (s.pointerAttached ? std::string(", ") + (s.pointerSynced ? "synced" : "not synced yet") : "") +
+            "; the runtime's profile now: left " + (current[0].empty() ? "unknown" : current[0]) + ", right " + (current[1].empty() ? "unknown" : current[1]));
+  }
   return f;
 }
 
@@ -1957,6 +2091,408 @@ void cameraTick(Session& s, const XrFrameEndInfo& info, const Control& c, std::u
     count = 2;
   }
   s.camera->tick(c.camera, s.api == Api::OpenGL ? CameraApi::OpenGL : CameraApi::D3D11, s.device, count ? views.data() : nullptr, count);
+}
+
+// ---- the pointer (D8.10.3) --------------------------------------------------------------------------------------------
+//
+// The owner after the lobby night of 2026-12-03: "when in VR, I want to easily start the match. Can we use the Quest
+// controllers to click start match and other menu items?" The layer adds its own action set to VPX's session (the hooks
+// below: its bindings ride in the app's suggestions, its set in the app's attach and every sync of the app's), casts
+// each hand's aim ray onto the panel quad at each frame (pointer.h), draws a laser and a dot, and tells the companion
+// (CVP1): hover (the ray on the panel moved), click (the trigger went down there), leave, menu (the left controller's
+// menu button). The companion turns u, v into mouse events on the panel page. Only while the control says "pointer":
+// true (a protocol-6 companion in a match) and the panel is on screen; otherwise nothing is drawn or sent, and VPX's
+// input is untouched apart from the left menu button, which is held back from VPX for as long as the pointer is on
+// (Castcade's menu button in a match).
+
+// CVP1 messages go out on a thread of their own: a pipe write blocks while the companion is slow to read, and neither
+// VPX's input sync nor its frame may wait on it. A hover not yet written is replaced by the next one (the newest wins);
+// everything else keeps its order. At most 32 wait; more are dropped (a companion that reads nothing).
+class PointerOutbox {
+ public:
+  void push(const std::string& json, bool hover) {
+    std::lock_guard<std::mutex> lk(m_);
+    if (!started_) {
+      try {
+        std::thread([this] { run(); }).detach();
+        started_ = true;
+      } catch (...) {
+        logOnce("pointer_outbox", "pointer: could not start the thread that writes to the companion; no hover or click is sent");
+        return;
+      }
+    }
+    if (hover && !q_.empty() && q_.back().hover) q_.back().json = json;
+    else if (q_.size() < 32) q_.push_back({json, hover});
+    cv_.notify_one();
+  }
+
+ private:
+  struct Item {
+    std::string json;
+    bool hover = false;
+  };
+  void run() {
+    for (;;) {
+      Item it;
+      {
+        std::unique_lock<std::mutex> lk(m_);
+        cv_.wait(lk, [this] { return !q_.empty(); });
+        it = std::move(q_.front());
+        q_.pop_front();
+      }
+      try {
+        if (panelPipeConnected()) panelPipeSendMessage("CVP1", it.json);
+      } catch (...) {
+      }
+    }
+  }
+  std::mutex m_;
+  std::condition_variable cv_;
+  std::deque<Item> q_;
+  bool started_ = false;
+};
+
+PointerOutbox& pointerOutbox() {
+  static PointerOutbox* o = new PointerOutbox();  // never freed: its thread runs until the process ends (the dll is pinned)
+  return *o;
+}
+
+float clamp01(float v) { return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }
+
+std::string pointerJson(const char* kind, float u, float v) {
+  return std::string("{\"kind\":\"") + kind + "\",\"u\":" + fixed(clamp01(u), 4) + ",\"v\":" + fixed(clamp01(v), 4) + "}";
+}
+
+const char* handName(size_t e) { return e == 0 ? "left" : "right"; }
+
+// The path's text, or "" (the runtime did not give it).
+std::string pathText(const Next& n, XrInstance instance, XrPath path) {
+  if (!n.pathToString || path == XR_NULL_PATH) return "";
+  uint32_t count = 0;
+  if (XR_FAILED(n.pathToString(instance, path, 0, &count, nullptr)) || count == 0 || count > 1024) return "";
+  std::string text(count, '\0');
+  if (XR_FAILED(n.pathToString(instance, path, count, &count, text.data()))) return "";
+  return std::string(text.c_str());
+}
+
+// The controller profiles the layer adds its bindings to (in the app's own call for that profile; never one the app
+// does not suggest, except the two at kPointerOwnProfiles): the input that clicks (the index trigger, or the simple
+// controller's select) and whether the left controller has a menu button there. Each hand's aim pose on all of them.
+// A profile the runtime does not know, or a path it refuses, fails the merged call: the app's own call then goes as it
+// was (Hook_xrSuggestInteractionProfileBindings), so the worst case is no pointer on that profile.
+struct PointerProfile {
+  const char* profile;
+  const char* select;
+  bool menu;
+};
+constexpr PointerProfile kPointerProfiles[] = {
+    {"/interaction_profiles/oculus/touch_controller", "trigger/value", true},
+    {"/interaction_profiles/meta/touch_plus_controller", "trigger/value", true},
+    {"/interaction_profiles/meta/touch_controller_plus", "trigger/value", true},
+    {"/interaction_profiles/meta/touch_pro_controller", "trigger/value", true},
+    {"/interaction_profiles/meta/touch_controller_quest_2", "trigger/value", true},
+    {"/interaction_profiles/meta/touch_controller_quest_1_rift_s", "trigger/value", true},
+    {"/interaction_profiles/meta/touch_controller_rift_cv1", "trigger/value", true},
+    {"/interaction_profiles/khr/simple_controller", "select/click", true},
+    {"/interaction_profiles/valve/index_controller", "trigger/click", false},
+    {"/interaction_profiles/htc/vive_controller", "trigger/click", true},
+    {"/interaction_profiles/microsoft/motion_controller", "trigger/value", true},
+};
+// Suggested by the layer alone at the first attach when the app suggested nothing for them (an app that suggests
+// another profile only): the Quest's own profile, and the one every runtime must offer.
+constexpr const char* kPointerOwnProfiles[] = {"/interaction_profiles/oculus/touch_controller", "/interaction_profiles/khr/simple_controller"};
+
+const PointerProfile* pointerProfile(const std::string& profile) {
+  for (const PointerProfile& p : kPointerProfiles)
+    if (profile == p.profile) return &p;
+  return nullptr;
+}
+
+// What an app binding's path means for holding back (kHold*): a hand's trigger (or the simple controller's select),
+// or the left controller's menu button. Anything else: 0. A trigger's touch (the finger resting on it) is no press.
+uint32_t holdBitsFor(const std::string& path) {
+  static const std::string left = "/user/hand/left/input/", right = "/user/hand/right/input/";
+  const bool l = path.rfind(left, 0) == 0, r = path.rfind(right, 0) == 0;
+  if (!l && !r) return 0;
+  const std::string rest = path.substr(l ? left.size() : right.size());
+  if (rest == "trigger" || rest == "trigger/value" || rest == "trigger/click" || rest == "select" || rest == "select/click") return l ? kHoldLeftTrigger : kHoldRightTrigger;
+  if (l && (rest == "menu" || rest == "menu/click")) return kHoldLeftMenu;
+  return 0;
+}
+
+// The pointer's action set in `instance`, once per process (under g_ptr.m). False when there is none: the runtime
+// refused part of it (said once; VPX's input is then untouched), or it belongs to another instance.
+bool ensurePointerSet(const Next& n, XrInstance instance) {
+  if (g_ptr.tried) return g_ptr.ok && g_ptr.instance == instance;
+  g_ptr.tried = true;
+  g_ptr.instance = instance;
+  const auto fail = [&](const std::string& what, XrResult r) {
+    g_ptr.why = what + " failed (" + resultName(n, instance, r) + ")";
+    logLine("pointer: " + g_ptr.why + "; no controller pointer in this process (VPX's input is untouched)");
+    return false;
+  };
+  XrResult r = n.stringToPath(instance, "/user/hand/left", &g_ptr.hand[0]);
+  if (XR_FAILED(r)) return fail("xrStringToPath(/user/hand/left)", r);
+  r = n.stringToPath(instance, "/user/hand/right", &g_ptr.hand[1]);
+  if (XR_FAILED(r)) return fail("xrStringToPath(/user/hand/right)", r);
+  XrActionSetCreateInfo si{XR_TYPE_ACTION_SET_CREATE_INFO};
+  strcpy_s(si.actionSetName, "castcade_pointer");
+  strcpy_s(si.localizedActionSetName, "Castcade pointer");
+  si.priority = 0;
+  r = n.createActionSet(instance, &si, &g_ptr.set);
+  if (XR_FAILED(r)) return fail("xrCreateActionSet(castcade_pointer)", r);
+  const auto action = [&](const char* name, const char* localized, XrActionType type, XrAction& out) {
+    XrActionCreateInfo ai{XR_TYPE_ACTION_CREATE_INFO};
+    strcpy_s(ai.actionName, name);
+    strcpy_s(ai.localizedActionName, localized);
+    ai.actionType = type;
+    ai.countSubactionPaths = 2;
+    ai.subactionPaths = g_ptr.hand;
+    return n.createAction(g_ptr.set, &ai, &out);
+  };
+  r = action("castcade_select", "Castcade: click the panel", XR_ACTION_TYPE_BOOLEAN_INPUT, g_ptr.select);
+  if (XR_FAILED(r)) return fail("xrCreateAction(castcade_select)", r);
+  r = action("castcade_aim", "Castcade: point at the panel", XR_ACTION_TYPE_POSE_INPUT, g_ptr.aim);
+  if (XR_FAILED(r)) return fail("xrCreateAction(castcade_aim)", r);
+  r = action("castcade_menu", "Castcade: the match menu", XR_ACTION_TYPE_BOOLEAN_INPUT, g_ptr.menu);
+  if (XR_FAILED(r)) return fail("xrCreateAction(castcade_menu)", r);
+  g_ptr.ok = true;
+  logLine("pointer: the layer's action set is made (each hand's aim pose and trigger, the left menu button); it rides with VPX's");
+  return true;
+}
+
+// The layer's bindings for one profile (under g_ptr.m, the set made). Empty when the layer knows no such profile or
+// a path does not resolve.
+std::vector<XrActionSuggestedBinding> pointerBindings(const Next& n, XrInstance instance, const PointerProfile& p) {
+  std::vector<XrActionSuggestedBinding> out;
+  const auto bind = [&](XrAction a, const std::string& path) {
+    XrPath x = XR_NULL_PATH;
+    if (XR_FAILED(n.stringToPath(instance, path.c_str(), &x))) return false;
+    out.push_back({a, x});
+    return true;
+  };
+  for (const char* hand : {"left", "right"}) {
+    const std::string at = std::string("/user/hand/") + hand + "/input/";
+    if (!bind(g_ptr.aim, at + "aim/pose") || !bind(g_ptr.select, at + p.select)) return {};
+  }
+  if (p.menu && !bind(g_ptr.menu, "/user/hand/left/input/menu/click")) return {};
+  return out;
+}
+
+// At the first attach: the layer's own suggestion for kPointerOwnProfiles the app made none for (under g_ptr.m).
+void pointerOwnSuggestions(const Next& n, XrInstance instance) {
+  if (g_ptr.ownDone) return;
+  g_ptr.ownDone = true;
+  for (const char* profile : kPointerOwnProfiles) {
+    bool app = false;
+    for (const std::string& p : g_ptr.appProfiles) app = app || p == profile;
+    if (app) continue;
+    const PointerProfile* pp = pointerProfile(profile);
+    XrPath path = XR_NULL_PATH;
+    if (!pp || XR_FAILED(n.stringToPath(instance, profile, &path))) continue;
+    std::vector<XrActionSuggestedBinding> b = pointerBindings(n, instance, *pp);
+    if (b.empty()) continue;
+    XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+    sb.interactionProfile = path;
+    sb.countSuggestedBindings = static_cast<uint32_t>(b.size());
+    sb.suggestedBindings = b.data();
+    const XrResult r = n.suggestInteractionProfileBindings(instance, &sb);
+    if (XR_SUCCEEDED(r)) g_ptr.own.push_back(profile);
+    logLine(std::string("pointer: VPX suggested nothing for ") + profile + (XR_SUCCEEDED(r) ? "; the layer suggested its own bindings for it" : "; the layer's own suggestion for it was refused (" + resultName(n, instance, r) + ")"));
+  }
+}
+
+// After a sync of the app's that carried the layer's set: each hand's trigger against the panel (pointer.h), the menu
+// button, which of the app's inputs VPX must read as let go until the next sync, and the clicks to send.
+void pointerAfterSync(Session& s, XrResult synced) {
+  const Control c = panelPipeControl();
+  XrAction select = XR_NULL_HANDLE, menu = XR_NULL_HANDLE;
+  XrPath hand[2] = {XR_NULL_PATH, XR_NULL_PATH};
+  {
+    std::lock_guard<std::mutex> lk(g_ptr.m);
+    select = g_ptr.select, menu = g_ptr.menu, hand[0] = g_ptr.hand[0], hand[1] = g_ptr.hand[1];
+    g_ptr.syncs++;
+  }
+  // Not focused: every action reads inactive (the runtime's menu is up); a press then is nobody's.
+  const bool focused = synced != XR_SESSION_NOT_FOCUSED;
+  const auto held = [&](XrAction a, XrPath sub) {
+    XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+    gi.action = a;
+    gi.subactionPath = sub;
+    XrActionStateBoolean st{XR_TYPE_ACTION_STATE_BOOLEAN};
+    return focused && XR_SUCCEEDED(s.next.getActionStateBoolean(s.handle, &gi, &st)) && st.isActive == XR_TRUE && st.currentState == XR_TRUE;
+  };
+  uint32_t bits = 0;
+  std::vector<std::string> out;
+  {
+    std::lock_guard<std::mutex> lk(s.pointerM);
+    for (size_t e = 0; e < 2; e++) {
+      const bool down = c.pointer && held(select, hand[e]);
+      const PointerStepResult st = pointerStep(s.hands[e], c.pointer && s.ray[e].on, down);
+      if (st.hold) bits |= e == 0 ? kHoldLeftTrigger : kHoldRightTrigger;
+      if (st.click) {
+        s.activeHand = static_cast<int>(e);
+        out.push_back(pointerJson("click", s.ray[e].u, s.ray[e].v));
+        logLine(std::string("pointer: click at ") + fixed(clamp01(s.ray[e].u), 3) + ", " + fixed(clamp01(s.ray[e].v), 3) + " of the panel (" + handName(e) + " hand)");
+      }
+    }
+    const bool menuNow = c.pointer && held(menu, hand[0]);
+    if (menuNow && !s.menuDown) {
+      out.push_back("{\"kind\":\"menu\"}");
+      logLine("pointer: the left menu button (the match menu)");
+    }
+    s.menuDown = menuNow;
+  }
+  if (c.pointer) bits |= kHoldLeftMenu;
+  g_holdBits.store(bits);
+  for (const std::string& m : out) pointerOutbox().push(m, false);
+}
+
+// Whether VPX must read `action` (of the app's) as let go now: it is bound to inputs the layer holds back, every one of
+// them that `sub` (a hand, or none for both) covers is held now.
+bool holdsBack(XrAction action, XrPath sub, uint32_t bits) {
+  std::lock_guard<std::mutex> lk(g_ptr.m);
+  const auto it = g_ptr.holds.find(action);
+  if (it == g_ptr.holds.end()) return false;
+  uint32_t m = it->second;
+  if (sub == g_ptr.hand[0]) m &= kHoldLeftTrigger | kHoldLeftMenu;
+  else if (sub == g_ptr.hand[1]) m &= kHoldRightTrigger;
+  else if (sub != XR_NULL_PATH) return false;
+  return m != 0 && (m & ~bits) == 0;
+}
+
+// The pointer's picture, premultiplied BGRA, 64 x 32: the dot in the left half (a white disc in an Arcaid-cyan ring,
+// soft at its edge) and the beam in the right half (cyan, white along its middle, fading to nothing at its sides; the
+// same all the way down, so the quad stretches it to any length).
+void pointerPixels(std::vector<uint8_t>& px) {
+  px.assign(static_cast<size_t>(64) * 32 * 4, 0);
+  const float cyan[3] = {79.0f / 255.0f, 214.0f / 255.0f, 1.0f};  // --aw-cyan #4FD6FF
+  const auto put = [&](int x, int y, float mixWhite, float a) {
+    a = clamp01(a);
+    float rgb[3];
+    for (int k = 0; k < 3; k++) rgb[k] = cyan[k] + (1.0f - cyan[k]) * clamp01(mixWhite);
+    uint8_t* p = px.data() + (static_cast<size_t>(y) * 64 + x) * 4;
+    p[0] = static_cast<uint8_t>(std::lround(rgb[2] * a * 255.0f));
+    p[1] = static_cast<uint8_t>(std::lround(rgb[1] * a * 255.0f));
+    p[2] = static_cast<uint8_t>(std::lround(rgb[0] * a * 255.0f));
+    p[3] = static_cast<uint8_t>(std::lround(a * 255.0f));
+  };
+  for (int y = 0; y < 32; y++) {
+    for (int x = 0; x < 32; x++) {
+      const float d = std::hypot(static_cast<float>(x) + 0.5f - 16.0f, static_cast<float>(y) + 0.5f - 16.0f);
+      put(x, y, d < 8.0f ? 1.0f : 8.0f + 1.0f - d, 15.0f - d);
+    }
+    for (int x = 0; x < 32; x++) {
+      const float across = std::fabs(static_cast<float>(x) + 0.5f - 16.0f) / 16.0f;
+      put(32 + x, y, 1.0f - across * 2.5f, (1.0f - across) * (1.0f - across) * 0.9f);
+    }
+  }
+}
+
+// The pointer's turn in this xrEndFrame: each hand's aim ray cast onto the panel (drawn this frame at `pose` in VIEW
+// space, `w` x `h` metres, when `panelUp`), the hover or leave to the companion. Returns the rays for the quads.
+std::array<Session::HandRay, 2> pointerTick(Session& s, XrTime when, const Control& c, bool panelUp, const XrPosef& pose, float w, float h,
+                                             std::unique_ptr<GlContextScope>& scope) {
+  std::array<Session::HandRay, 2> rays{};
+  if (c.pointer && panelUp && !s.pointerAttached)
+    logOnce("pointer_not_attached", "pointer: the companion asks for the pointer, but the layer's action set is not in this session (VPX attached none, or the "
+                                    "runtime refused it); no laser, and VPX's input is untouched");
+  // VPX that has attached its input but never synced it in this session (it polls no controller): the layer syncs its
+  // own set alone, once a frame, after 2 s of that. Never once VPX has synced: from then on the layer only rides on
+  // VPX's syncs (a sync of the layer's own would leave VPX's actions inactive until VPX's next one).
+  if (c.pointer && s.pointerAttached && !s.appSynced && GetTickCount64() - s.attachedAt.load() > 2000) {
+    XrActionSet ours = XR_NULL_HANDLE;
+    {
+      std::lock_guard<std::mutex> lk(g_ptr.m);
+      ours = g_ptr.set;
+    }
+    XrActiveActionSet active{ours, XR_NULL_PATH};
+    XrActionsSyncInfo si{XR_TYPE_ACTIONS_SYNC_INFO};
+    si.countActiveActionSets = 1;
+    si.activeActionSets = &active;
+    const XrResult r = s.next.syncActions(s.handle, &si);
+    if (!s.selfSyncing) {
+      s.selfSyncing = true;
+      logLine("pointer: VPX has not synced its input in this session; the layer syncs its own set alone until VPX does (" + resultName(s.next, s.instance, r) + ")");
+    }
+    if (XR_SUCCEEDED(r)) {
+      s.pointerSynced = true;
+      pointerAfterSync(s, r);
+    }
+  } else if (s.selfSyncing && s.appSynced) {
+    s.selfSyncing = false;
+    logLine("pointer: VPX syncs its input now; the layer's set rides on VPX's syncs");
+  }
+  const bool live = c.pointer && panelUp && s.pointerAttached && s.pointerSynced;
+  if (live) {
+    if (!s.aimSpacesTried) {
+      s.aimSpacesTried = true;
+      XrAction aim = XR_NULL_HANDLE;
+      XrPath hand[2] = {XR_NULL_PATH, XR_NULL_PATH};
+      {
+        std::lock_guard<std::mutex> lk(g_ptr.m);
+        aim = g_ptr.aim, hand[0] = g_ptr.hand[0], hand[1] = g_ptr.hand[1];
+      }
+      for (size_t e = 0; e < 2; e++) {
+        XrActionSpaceCreateInfo ci{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+        ci.action = aim;
+        ci.subactionPath = hand[e];
+        ci.poseInActionSpace.orientation.w = 1.0f;
+        const XrResult r = s.next.createActionSpace(s.handle, &ci, &s.aimSpace[e]);
+        if (XR_FAILED(r)) {
+          s.aimSpace[e] = XR_NULL_HANDLE;
+          logLine(std::string("pointer: xrCreateActionSpace for the ") + handName(e) + " hand failed (" + resultName(s.next, s.instance, r) + "); no laser from it");
+        }
+      }
+    }
+    if (!s.pointer.released) {
+      std::vector<uint8_t> px;
+      pointerPixels(px);
+      upload(s, s.pointer, scope, px.data(), 64, 32);
+    }
+    const PlacePose quad{{pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w}, {pose.position.x, pose.position.y, pose.position.z}};
+    for (size_t e = 0; e < 2 && !s.off; e++) {
+      if (s.aimSpace[e] == XR_NULL_HANDLE) continue;
+      XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+      if (XR_FAILED(s.next.locateSpace(s.aimSpace[e], s.view, when, &loc))) continue;
+      const XrSpaceLocationFlags need = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+      if ((loc.locationFlags & need) != need) continue;
+      const PlaceVec o{loc.pose.position.x, loc.pose.position.y, loc.pose.position.z};
+      const PlaceVec d = pointerForward({loc.pose.orientation.x, loc.pose.orientation.y, loc.pose.orientation.z, loc.pose.orientation.w});
+      const PointerHit hit = pointerHitQuad(quad, w, h, o, d);
+      if (!hit.facing) continue;
+      rays[e] = {hit.nearby, hit.on, hit.u, hit.v, hit.distance, o, d, hit.at};
+    }
+  }
+  std::string msg;
+  bool hover = false;
+  {
+    std::lock_guard<std::mutex> lk(s.pointerM);
+    s.ray = rays;
+    int a = s.activeHand == 0 ? 0 : 1;
+    if (!rays[a].on && rays[1 - a].on) a = 1 - a, s.activeHand = a;
+    const uint64_t now = GetTickCount64();
+    if (rays[a].on) {
+      const float u = clamp01(rays[a].u), v = clamp01(rays[a].v);
+      // At most 30 a second, and only when the ray moved more than a few of the page's pixels (a hand never holds still).
+      if (!s.hovering || ((std::fabs(u - s.hoverU) > 0.003f || std::fabs(v - s.hoverV) > 0.003f) && now - s.hoverAt >= 33)) {
+        s.hovering = true;
+        s.hoverU = u, s.hoverV = v, s.hoverAt = now;
+        msg = pointerJson("hover", u, v);
+        hover = true;
+      }
+    } else if (s.hovering) {
+      s.hovering = false;
+      msg = "{\"kind\":\"leave\"}";
+    }
+  }
+  if (!msg.empty()) pointerOutbox().push(msg, hover);
+  const bool shown = rays[0].nearby || rays[1].nearby;
+  if (shown != s.pointerShown) {
+    s.pointerShown = shown;
+    if (shown) logOnce("pointer_first", "pointer: the first laser on the panel in this process (the trigger there clicks, and VPX does not see it)");
+  }
+  return rays;
 }
 
 // The layers of this frame into s.layers. False: send the app's frame as it is.
@@ -2039,6 +2575,13 @@ bool compose(Session& s, const XrFrameEndInfo& info, const Control& c) {
                           std::to_string(s.scoreboard.width) + "x" + std::to_string(s.scoreboard.height) + " frame"
                     : std::string("scoreboard: not shown"));
   }
+  // D8.10.3: the pointer, over the panel only (the quad's place and size as drawn below); with no panel on screen it
+  // draws nothing and says "leave" once.
+  const float panelW = c.panelCentre ? kPanelCentreWidthM : kPanelLowWidthM;
+  const float panelH = s.panel.width > 0 ? panelW * static_cast<float>(s.panel.height) / static_cast<float>(s.panel.width) : 0.0f;
+  const XrPosef& panelPose = c.panelCentre ? centrePose : lowPose;
+  const auto rays = pointerTick(s, info.displayTime, c, s.shown == ViewMode::Panel && s.panel.released && panelH > 0.0f, panelPose, panelW, panelH, scope);
+  if (s.off) return false;
   if (s.shown == ViewMode::Hidden && level == 0 && !scoreUp) return false;
 
   s.layers.clear();
@@ -2058,9 +2601,25 @@ bool compose(Session& s, const XrFrameEndInfo& info, const Control& c) {
   const auto add = [&](XrCompositionLayerQuad& q) { s.layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&q)); };
   const auto w = [](const Surface& surf) { return static_cast<int32_t>(surf.width); };
   if (s.shown == ViewMode::Panel && s.panel.released) {
-    const float width = c.panelCentre ? kPanelCentreWidthM : kPanelLowWidthM;
-    add(quadAt(s, used++, s.view, s.panel, XR_EYE_VISIBILITY_BOTH, 0, w(s.panel), c.panelCentre ? centrePose : lowPose,
-               {width, width * static_cast<float>(s.panel.height) / static_cast<float>(s.panel.width)}, true));
+    add(quadAt(s, used++, s.view, s.panel, XR_EYE_VISIBILITY_BOTH, 0, w(s.panel), panelPose, {panelW, panelH}, true));
+    // D8.10.3: each hand's laser while its ray is near the panel, then the dot where it lands on it (over the beams).
+    if (s.pointer.released) {
+      const PlacePose quad{{panelPose.orientation.x, panelPose.orientation.y, panelPose.orientation.z, panelPose.orientation.w},
+                           {panelPose.position.x, panelPose.position.y, panelPose.position.z}};
+      const auto pose = [](const PlacePose& p) {
+        XrPosef x{};
+        x.orientation = {p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w};
+        x.position = {p.position.x, p.position.y, p.position.z};
+        return x;
+      };
+      for (const auto& r : rays) {
+        if (!r.nearby) continue;
+        const PointerBeam b = pointerBeamPose(r.origin, r.dir, r.distance, {0.0f, 0.0f, 0.0f});
+        if (b.ok) add(quadAt(s, used++, s.view, s.pointer, XR_EYE_VISIBILITY_BOTH, 32, 32, pose(b.pose), {kPointerBeamWidthM, b.length}, true));
+      }
+      for (const auto& r : rays)
+        if (r.on) add(quadAt(s, used++, s.view, s.pointer, XR_EYE_VISIBILITY_BOTH, 0, 32, pose(pointerDotPose(quad, r.at)), {kPointerDotM, kPointerDotM}, true));
+    }
   } else if (s.shown == ViewMode::Theater && s.shade.released) {
     add(quadAt(s, used++, s.view, s.shade, XR_EYE_VISIBILITY_BOTH, 0, w(s.shade), backdropPose, {kBackdropSizeM, kBackdropSizeM}, false));
     // D7.6.1: the pattern, while asked, is a side-by-side picture like a VR sender's.
@@ -2148,6 +2707,8 @@ void onSessionCreated(const Instance& inst, const XrSessionCreateInfo* info, XrS
   s->scoreboard.name = "scoreboard";  // D8.12
   s->scoreboard.order = Order::BGRA;
   s->scorePlaceSerial = panelPipeScoreboardPlaceSerial();  // D8.12.3: a request from before this session is not this session's
+  s->pointer.name = "pointer";  // D8.10.3
+  s->pointer.order = Order::BGRA;
   s->pattern.name = "pattern";  // D7.6.1
   s->pattern.order = Order::RGBA;
   s->screenPose = ahead(kScreenDistanceM);  // until the first recentre (a quad's pose must be a unit quaternion)
@@ -2424,6 +2985,12 @@ XrResult XRAPI_CALL Hook_xrDestroyInstance(XrInstance instance) {
       s = g_sessions.erase(s);
     }
   }
+  // D8.10.3: the pointer's action set goes with its instance (a new instance makes its own).
+  {
+    std::lock_guard<std::mutex> lk(g_ptr.m);
+    if (g_ptr.instance == instance) g_ptr.reset();
+  }
+  g_holdBits.store(0);
   for (const auto& s : gone) {
     if (!s->camera) continue;
     try {
@@ -2435,6 +3002,165 @@ XrResult XRAPI_CALL Hook_xrDestroyInstance(XrInstance instance) {
   return inst ? inst->next.destroyInstance(instance) : XR_ERROR_HANDLE_INVALID;
 }
 
+// ---- D8.10.3: the pointer's input hooks -------------------------------------------------------------------------------
+// Handed out only to VPX's instance with every function they need below the layer (Instance::pointer). Each one does
+// the app's call as it was whenever anything of the layer's is refused, so the worst case is no pointer.
+
+XrResult XRAPI_CALL Hook_xrSuggestInteractionProfileBindings(XrInstance instance, const XrInteractionProfileSuggestedBinding* sb) {
+  const auto inst = findInstance(instance);
+  if (!inst || !inst->next.suggestInteractionProfileBindings) return XR_ERROR_HANDLE_INVALID;
+  const Next& n = inst->next;
+  if (g_disabled.load() || !inst->pointer || !sb || (sb->countSuggestedBindings > 0 && !sb->suggestedBindings)) return n.suggestInteractionProfileBindings(instance, sb);
+  std::vector<XrActionSuggestedBinding> merged;
+  std::string profile;
+  try {
+    std::lock_guard<std::mutex> lk(g_ptr.m);
+    profile = pathText(n, instance, sb->interactionProfile);
+    g_ptr.appProfiles.push_back(profile.empty() ? "?" : profile);
+    // Which of the app's actions are on a trigger or the left menu button (holdsBack reads it at every get).
+    for (uint32_t i = 0; i < sb->countSuggestedBindings; i++) {
+      const uint32_t bits = holdBitsFor(pathText(n, instance, sb->suggestedBindings[i].binding));
+      if (bits) g_ptr.holds[sb->suggestedBindings[i].action] |= bits;
+    }
+    const PointerProfile* p = pointerProfile(profile);
+    if (p && ensurePointerSet(n, instance)) {
+      std::vector<XrActionSuggestedBinding> ours = pointerBindings(n, instance, *p);
+      if (!ours.empty()) {
+        merged.assign(sb->suggestedBindings, sb->suggestedBindings + sb->countSuggestedBindings);
+        merged.insert(merged.end(), ours.begin(), ours.end());
+      }
+    }
+  } catch (...) {
+    disable("a fault while adding the pointer's bindings to VPX's");
+    merged.clear();
+  }
+  if (!merged.empty()) {
+    XrInteractionProfileSuggestedBinding ours = *sb;
+    ours.countSuggestedBindings = static_cast<uint32_t>(merged.size());
+    ours.suggestedBindings = merged.data();
+    const XrResult r = n.suggestInteractionProfileBindings(instance, &ours);
+    if (XR_SUCCEEDED(r)) {
+      std::lock_guard<std::mutex> lk(g_ptr.m);
+      g_ptr.merged.push_back(profile);
+      logLine("pointer: VPX's bindings for " + profile + " carry the layer's (" + std::to_string(sb->countSuggestedBindings) + " of VPX's, " +
+              std::to_string(merged.size() - sb->countSuggestedBindings) + " of the layer's)");
+      return r;
+    }
+    {
+      std::lock_guard<std::mutex> lk(g_ptr.m);
+      g_ptr.refused.push_back(profile);
+    }
+    logLine("pointer: the runtime refused VPX's bindings for " + profile + " with the layer's in them (" + resultName(n, instance, r) +
+            "); VPX's go alone, and that profile has no pointer");
+  }
+  return n.suggestInteractionProfileBindings(instance, sb);
+}
+
+XrResult XRAPI_CALL Hook_xrAttachSessionActionSets(XrSession session, const XrSessionActionSetsAttachInfo* info) {
+  const auto s = findSession(session);
+  const Next n = s ? s->next : anyNext();
+  if (!n.attachSessionActionSets) return XR_ERROR_HANDLE_INVALID;
+  if (!s || s->api == Api::None || g_disabled.load() || !info || (info->countActionSets > 0 && !info->actionSets) || !n.pointerFns())
+    return n.attachSessionActionSets(session, info);
+  XrActionSet ours = XR_NULL_HANDLE;
+  try {
+    std::lock_guard<std::mutex> lk(g_ptr.m);
+    if (ensurePointerSet(n, s->instance)) {
+      pointerOwnSuggestions(n, s->instance);
+      ours = g_ptr.set;
+    }
+  } catch (...) {
+    disable("a fault while adding the pointer's action set to VPX's");
+    ours = XR_NULL_HANDLE;
+  }
+  if (ours == XR_NULL_HANDLE) return n.attachSessionActionSets(session, info);
+  std::vector<XrActionSet> sets(info->actionSets, info->actionSets + info->countActionSets);
+  sets.push_back(ours);
+  XrSessionActionSetsAttachInfo mine = *info;
+  mine.countActionSets = static_cast<uint32_t>(sets.size());
+  mine.actionSets = sets.data();
+  const XrResult r = n.attachSessionActionSets(session, &mine);
+  if (XR_SUCCEEDED(r)) {
+    s->pointerAttached = true;
+    s->attachedAt = GetTickCount64();
+    logLine("pointer: the layer's action set is attached to this session beside VPX's " + std::to_string(info->countActionSets));
+    return r;
+  }
+  logLine("pointer: the runtime refused the layer's action set beside VPX's (" + resultName(n, s->instance, r) + "); VPX's are attached alone, no pointer in this session");
+  return n.attachSessionActionSets(session, info);
+}
+
+XrResult XRAPI_CALL Hook_xrSyncActions(XrSession session, const XrActionsSyncInfo* info) {
+  const auto s = findSession(session);
+  const Next n = s ? s->next : anyNext();
+  if (!n.syncActions) return XR_ERROR_HANDLE_INVALID;
+  if (!s || !s->pointerAttached || g_disabled.load() || !info || (info->countActiveActionSets > 0 && !info->activeActionSets)) return n.syncActions(session, info);
+  s->appSynced = true;
+  XrActionSet ours = XR_NULL_HANDLE;
+  {
+    std::lock_guard<std::mutex> lk(g_ptr.m);
+    ours = g_ptr.set;
+  }
+  std::vector<XrActiveActionSet> sets(info->activeActionSets, info->activeActionSets + info->countActiveActionSets);
+  sets.push_back({ours, XR_NULL_PATH});
+  XrActionsSyncInfo mine = *info;
+  mine.countActiveActionSets = static_cast<uint32_t>(sets.size());
+  mine.activeActionSets = sets.data();
+  const XrResult r = n.syncActions(session, &mine);
+  if (XR_FAILED(r)) {
+    s->pointerSynced = false;
+    g_holdBits.store(0);
+    {
+      std::lock_guard<std::mutex> lk(g_ptr.m);
+      g_ptr.syncFailures++;
+    }
+    logOnce("pointer_sync_refused", "pointer: xrSyncActions with the layer's set refused (" + resultName(n, s->instance, r) + "); VPX's sync goes alone while that holds");
+    return n.syncActions(session, info);
+  }
+  s->pointerSynced = true;
+  try {
+    pointerAfterSync(*s, r);
+  } catch (...) {
+    g_holdBits.store(0);
+    disable("a fault while reading the pointer's input");
+  }
+  return r;
+}
+
+XrResult XRAPI_CALL Hook_xrGetActionStateBoolean(XrSession session, const XrActionStateGetInfo* getInfo, XrActionStateBoolean* state) {
+  const auto s = findSession(session);
+  const Next n = s ? s->next : anyNext();
+  if (!n.getActionStateBoolean) return XR_ERROR_HANDLE_INVALID;
+  const XrResult r = n.getActionStateBoolean(session, getInfo, state);
+  const uint32_t bits = g_holdBits.load();
+  if (bits == 0 || XR_FAILED(r) || !getInfo || !state || g_disabled.load()) return r;
+  try {
+    if (state->currentState == XR_TRUE && holdsBack(getInfo->action, getInfo->subactionPath, bits)) {
+      state->currentState = XR_FALSE;
+      state->changedSinceLastSync = XR_FALSE;
+    }
+  } catch (...) {
+  }
+  return r;
+}
+
+XrResult XRAPI_CALL Hook_xrGetActionStateFloat(XrSession session, const XrActionStateGetInfo* getInfo, XrActionStateFloat* state) {
+  const auto s = findSession(session);
+  const Next n = s ? s->next : anyNext();
+  if (!n.getActionStateFloat) return XR_ERROR_HANDLE_INVALID;
+  const XrResult r = n.getActionStateFloat(session, getInfo, state);
+  const uint32_t bits = g_holdBits.load();
+  if (bits == 0 || XR_FAILED(r) || !getInfo || !state || g_disabled.load()) return r;
+  try {
+    if (state->currentState != 0.0f && holdsBack(getInfo->action, getInfo->subactionPath, bits)) {
+      state->currentState = 0.0f;
+      state->changedSinceLastSync = XR_FALSE;
+    }
+  } catch (...) {
+  }
+  return r;
+}
+
 XrResult XRAPI_CALL Hook_xrGetInstanceProcAddr(XrInstance instance, const char* name, PFN_xrVoidFunction* function) {
   if (!name || !function) return XR_ERROR_VALIDATION_FAILURE;
   if (std::strcmp(name, "xrGetInstanceProcAddr") == 0) {
@@ -2442,13 +3168,14 @@ XrResult XRAPI_CALL Hook_xrGetInstanceProcAddr(XrInstance instance, const char* 
     return XR_SUCCESS;
   }
   PFN_xrGetInstanceProcAddr next = nullptr;
-  bool hooked = false;
+  bool hooked = false, pointer = false;
   {
     std::lock_guard<std::mutex> lk(g_mutex);
     auto it = g_instances.find(instance);
     if (it != g_instances.end()) {
       next = it->second->next.getInstanceProcAddr;
       hooked = it->second->hooked;
+      pointer = it->second->pointer;
     } else {
       next = g_lastNextGipa;
     }
@@ -2464,6 +3191,12 @@ XrResult XRAPI_CALL Hook_xrGetInstanceProcAddr(XrInstance instance, const char* 
     else if (std::strcmp(name, "xrEnumerateSwapchainImages") == 0) mine = reinterpret_cast<PFN_xrVoidFunction>(&Hook_xrEnumerateSwapchainImages);
     else if (std::strcmp(name, "xrAcquireSwapchainImage") == 0) mine = reinterpret_cast<PFN_xrVoidFunction>(&Hook_xrAcquireSwapchainImage);
     else if (std::strcmp(name, "xrReleaseSwapchainImage") == 0) mine = reinterpret_cast<PFN_xrVoidFunction>(&Hook_xrReleaseSwapchainImage);
+    // D8.10.3: the pointer's input hooks.
+    else if (pointer && std::strcmp(name, "xrSuggestInteractionProfileBindings") == 0) mine = reinterpret_cast<PFN_xrVoidFunction>(&Hook_xrSuggestInteractionProfileBindings);
+    else if (pointer && std::strcmp(name, "xrAttachSessionActionSets") == 0) mine = reinterpret_cast<PFN_xrVoidFunction>(&Hook_xrAttachSessionActionSets);
+    else if (pointer && std::strcmp(name, "xrSyncActions") == 0) mine = reinterpret_cast<PFN_xrVoidFunction>(&Hook_xrSyncActions);
+    else if (pointer && std::strcmp(name, "xrGetActionStateBoolean") == 0) mine = reinterpret_cast<PFN_xrVoidFunction>(&Hook_xrGetActionStateBoolean);
+    else if (pointer && std::strcmp(name, "xrGetActionStateFloat") == 0) mine = reinterpret_cast<PFN_xrVoidFunction>(&Hook_xrGetActionStateFloat);
     if (mine) {
       *function = mine;
       return XR_SUCCESS;
@@ -2523,6 +3256,17 @@ void onInstanceCreated(XrInstance handle, PFN_xrGetInstanceProcAddr nextGipa, co
       if (!nextFn(inst->next, handle, "xrGetInstanceProperties", inst->next.getInstanceProperties)) inst->next.getInstanceProperties = nullptr;
       if (!nextFn(inst->next, handle, "xrEnumerateViewConfigurationViews", inst->next.enumerateViewConfigurationViews))
         inst->next.enumerateViewConfigurationViews = nullptr;
+      // D8.10.3: the pointer's functions, all core; any one missing → no pointer (and none of its hooks handed out).
+      Next& n = inst->next;
+      const bool all = nextFn(n, handle, "xrStringToPath", n.stringToPath) && nextFn(n, handle, "xrPathToString", n.pathToString) &&
+                       nextFn(n, handle, "xrCreateActionSet", n.createActionSet) && nextFn(n, handle, "xrCreateAction", n.createAction) &&
+                       nextFn(n, handle, "xrSuggestInteractionProfileBindings", n.suggestInteractionProfileBindings) &&
+                       nextFn(n, handle, "xrAttachSessionActionSets", n.attachSessionActionSets) && nextFn(n, handle, "xrSyncActions", n.syncActions) &&
+                       nextFn(n, handle, "xrGetActionStateBoolean", n.getActionStateBoolean) && nextFn(n, handle, "xrGetActionStateFloat", n.getActionStateFloat) &&
+                       nextFn(n, handle, "xrCreateActionSpace", n.createActionSpace);
+      inst->pointer = all && n.pointerFns();
+      if (!inst->pointer) logLine("pointer: an OpenXR input function is missing below this layer; no controller pointer");
+      if (!nextFn(n, handle, "xrGetCurrentInteractionProfile", n.getCurrentInteractionProfile)) n.getCurrentInteractionProfile = nullptr;
       // D7.3.3: the build id names the exact dll (a release tag or a commit), so an older one kept by a running VPX shows.
       logLine(std::string(kLayerName) + " " CASTCADE_VR_LAYER_VERSION " build " CASTCADE_BUILD_ID " (OpenXR headers " CASTCADE_OPENXR_SDK_TAG ") loaded in " + exeName());
       panelPipeStart();

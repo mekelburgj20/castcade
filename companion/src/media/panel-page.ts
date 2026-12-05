@@ -10,7 +10,7 @@
  * must stay self-contained (no imports, no module constants, only each other). Remote players' names reach the DOM
  * through `textContent` only.
  */
-import type { LayerCameraEyeGeometry, MatchPlayerId, MediaStatus, PanelState } from './match-media-types.js';
+import type { LayerCameraEyeGeometry, MatchPlayerId, MediaStatus, PanelMenuPoint, PanelState } from './match-media-types.js';
 import type { IceServer } from './media-settings.js';
 import type { PanelVolume } from './match-media-types.js';
 import { tallyText } from './scoreboard-page.js';
@@ -94,7 +94,23 @@ export const PANEL_CHANNELS = {
   benchAck: 'castcade-panel:bench-ack',
   /** D7.6: the bench readout every second (`BenchPageReport`, media/bench.ts). */
   benchStatus: 'castcade-panel:bench-status',
+  /**
+   * D8.10.3 (2026-12-04): `PanelMenuPoint`: what the mouse did to the menu (the headset controller's pointer, which
+   * main turns into this page's mouse events, or a mouse on the desktop panel): a line under it (once per line), a line
+   * pressed, a volume line's − or + pressed.
+   */
+  menuPoint: 'castcade-panel:menu-point',
 } as const;
+
+/** D8.10.3: a `PanelMenuPoint` from the page, or null when it is not one (the page is ours, but its words are data). */
+export function menuPointOf(m: unknown): PanelMenuPoint | null {
+  if (typeof m !== 'object' || m === null) return null;
+  const p = m as Record<string, unknown>;
+  if (p.kind === 'open') return { kind: 'open' };
+  if (p.kind !== 'hover' && p.kind !== 'choose' && p.kind !== 'left' && p.kind !== 'right') return null;
+  if (typeof p.index !== 'number' || !Number.isInteger(p.index) || p.index < 0 || p.index > 999 || typeof p.label !== 'string' || p.label.length > 200) return null;
+  return { kind: p.kind, index: p.index, label: p.label };
+}
 
 /** D7.6: the bench as the page runs it. `bitrate` (D7.6.9): path loop's cap override in bits per second, null for the match's rule. */
 export interface PanelBench {
@@ -1463,13 +1479,22 @@ export function panelPageHtml(opts: { vr: boolean }): string {
   /* Step 9: the question and the keys keep their own height (a question of two lines ran into the keys under it); the list gives the room. */
   #menunote { flex: 0 0 auto; font-size: 3.8vmin; line-height: 1.15; color: var(--attn); min-height: 4.5vmin; }
   #menuhint { flex: 0 0 auto; font-size: 3vmin; font-weight: 500; color: var(--dim); }
+  /* D8.10.3 (2026-12-04): the lines answer a pointer (the headset controllers, a mouse): a volume line has − and +, the
+     ▲ / ▼ MORE marks bring the next lines in. D8.10.4: a page of the menu (Change table) has its title over the lines. */
+  .mi, .more.on, .mi .adj { cursor: pointer; }
+  .mi .adj { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 7vmin; padding: 0 1.4vmin; border-radius: 0.8vmin;
+    font-family: var(--aw-font-display); font-weight: 700; color: var(--text); background: color-mix(in srgb, var(--aw-cyan) 18%, transparent);
+    border: 0.2vmin solid color-mix(in srgb, var(--aw-cyan) 55%, transparent); }
+  .mi .right { display: flex; align-items: center; gap: 1.4vmin; flex: none; }
+  #menutitle { flex: 0 0 auto; font-family: var(--aw-font-display); font-size: 3.6vmin; letter-spacing: 0.16em; color: var(--up); }
+  #menutitle:empty { display: none; }
 </style></head>
 <body class="${opts.vr ? 'vr' : 'desktop'}">
 <div id="head">CASTCADE MATCH</div>
 <div id="stage"><video id="video" autoplay playsinline muted></video><div id="idle"></div></div>
 <video id="src" autoplay playsinline muted style="position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none"></video>
 <div id="strip"></div>
-<div id="menu"><div id="menuup" class="more">▲ MORE</div><div id="menuitems"></div><div id="menudown" class="more">▼ MORE</div><div id="menunote"></div><div id="menuhint"></div></div>
+<div id="menu"><div id="menutitle"></div><div id="menuup" class="more">▲ MORE</div><div id="menuitems"></div><div id="menudown" class="more">▼ MORE</div><div id="menunote"></div><div id="menuhint"></div></div>
 <footer><span id="mic"></span><span id="vid"></span><span id="msg"></span></footer>
 <script>
 'use strict';
@@ -1721,23 +1746,48 @@ function render() {
 }
 
 // D8.10: the in-game menu (main's C.menu): the lines, the chosen one outlined, a note and the keys under them.
+// D8.10.3: the menu as last drawn (its JSON): render() runs often, and a line rebuilt under a press would lose it.
+let menuDrawnKey = '';
+// D8.10.3: the line the mouse was last said to be over (-1: none since the menu was drawn).
+let menuHover = -1;
 function renderMenu() {
   $('menu').className = menu ? 'open' : '';
   // A17 step 9: the score strip is under the menu, and the outline of the row of the player who is up showed past the menu's edges.
   const under = $('strip');
   if (under && under.style) under.style.visibility = menu ? 'hidden' : '';
   const list = $('menuitems');
+  const key = menu ? JSON.stringify(menu) : '';
+  if (key === menuDrawnKey) return;
+  menuDrawnKey = key;
   list.replaceChildren();
+  menuHover = -1;
   if (!menu) return;
+  const title = $('menutitle');
+  if (title) title.textContent = menu.title || '';
   menu.items.forEach((it, i) => {
     const el = document.createElement('div');
     el.className = 'mi' + (i === menu.index ? ' sel' : '') + (it.off ? ' off' : '');
+    if (el.dataset) el.dataset.i = String(i);
     const label = document.createElement('span');
     label.textContent = it.label;
     const val = document.createElement('span');
     val.className = 'val';
     val.textContent = it.value || '';
-    el.append(label, val);
+    if (it.adjust) {
+      // D8.10.3: a volume line: − and + either side of its value, for a pointer.
+      const right = document.createElement('span');
+      right.className = 'right';
+      const lower = document.createElement('span');
+      lower.className = 'adj';
+      if (lower.dataset) lower.dataset.adj = 'left';
+      lower.textContent = '−';
+      const raise = document.createElement('span');
+      raise.className = 'adj';
+      if (raise.dataset) raise.dataset.adj = 'right';
+      raise.textContent = '+';
+      right.append(lower, val, raise);
+      el.append(label, right);
+    } else el.append(label, val);
     list.appendChild(el);
   });
   $('menunote').textContent = menu.note || '';
@@ -1749,6 +1799,63 @@ function renderMenu() {
   const down = $('menudown');
   if (up) up.className = list.scrollTop > 1 ? 'more on' : 'more';
   if (down) down.className = list.scrollTop + list.clientHeight < list.scrollHeight - 1 ? 'more on' : 'more';
+}
+
+// D8.10.3 (2026-12-04): the menu answers a pointer. The headset controller's laser comes as this page's own mouse
+// (main's sendInputEvent), a desktop mouse as itself: a line under it is said once, a press chooses the line (or its
+// − / +). A press acts on mousedown: main redraws the menu on a hover, and a line redrawn between the button's down
+// and up would never get a click.
+function menuLineAt(target) {
+  const el = target && target.closest ? target.closest('.mi') : null;
+  if (!el || !menu) return null;
+  const i = Number(el.dataset.i);
+  const it = menu.items[i];
+  return it ? { el: el, index: i, label: it.label } : null;
+}
+function menuEdgeLine(down) {
+  // The first line out of sight below (▼ MORE) or above (▲ MORE): pointing there brings it in.
+  const list = $('menuitems');
+  const top = list.scrollTop;
+  const bottom = top + list.clientHeight;
+  const rows = Array.from(list.children);
+  const row = down ? rows.find((r) => r.offsetTop + r.offsetHeight > bottom + 1) : rows.slice().reverse().find((r) => r.offsetTop < top - 1);
+  if (!row || !menu) return null;
+  const i = Number(row.dataset.i);
+  return menu.items[i] ? { index: i, label: menu.items[i].label } : null;
+}
+function onMenuMove(e) {
+  const at = menuLineAt(e.target);
+  if (!at || at.index === menuHover) return;
+  menuHover = at.index;
+  ipcRenderer.send(C.menuPoint, { kind: 'hover', index: at.index, label: at.label });
+}
+function onMenuDown(e) {
+  if (e.button !== 0) return;
+  const at = menuLineAt(e.target);
+  if (!at) return;
+  if (e.preventDefault) e.preventDefault();
+  const adj = e.target && e.target.closest ? e.target.closest('[data-adj]') : null;
+  const kind = adj ? (adj.dataset.adj === 'left' ? 'left' : 'right') : 'choose';
+  ipcRenderer.send(C.menuPoint, { kind: kind, index: at.index, label: at.label });
+}
+function onMoreDown(down, e) {
+  if (e.button !== 0) return;
+  if (e.preventDefault) e.preventDefault();
+  const more = $(down ? 'menudown' : 'menuup');
+  if (!more || more.className !== 'more on') return;
+  const line = menuEdgeLine(down);
+  if (line) ipcRenderer.send(C.menuPoint, { kind: 'hover', index: line.index, label: line.label });
+}
+// (A page without the DOM's events, the tests' fake document, draws the menu all the same.)
+const menuItemsEl = $('menuitems');
+if (menuItemsEl && menuItemsEl.addEventListener) {
+  menuItemsEl.addEventListener('mousemove', onMenuMove);
+  menuItemsEl.addEventListener('mouseleave', () => { menuHover = -1; });
+  menuItemsEl.addEventListener('mousedown', onMenuDown);
+  for (const [id, down] of [['menuup', false], ['menudown', true]]) {
+    const more = $(id);
+    if (more && more.addEventListener) more.addEventListener('mousedown', (e) => onMoreDown(down, e));
+  }
 }
 
 async function sendDevices() {

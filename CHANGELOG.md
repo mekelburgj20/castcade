@@ -7,6 +7,24 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+OpenXR layer **0.9.0** (pipe protocol 6): VPX must be restarted once after the update for the pointer. The match
+protocol is unchanged.
+
+### Added
+
+- **Point at the headset panel with the controllers** (D8.10.3; the owner: "Can we use the Quest controllers to click
+  start match and other menu items?"). The OpenXR layer adds its own action set beside VPX's (each hand's aim and
+  trigger, the left menu button): a thin laser and a dot where a hand points at the panel, and the trigger clicks
+  there. The in-game menu's lines are buttons (Start match, Next game, a volume's − and +, Leave lobby, every line); a
+  question is answered by clicking its line again; the left controller's menu button opens and closes the menu. While a
+  ray is on the panel its trigger does not reach VPX, and a flipper already held is never let go. The Match tab's
+  "Controllers in the headset" turns it off. A mouse on the desktop panel clicks the lines too.
+- **Change table in the headset menu** (D8.10.4): in a lobby between matches, a page with this PC's ten most recently
+  played tables; one chosen twice becomes the lobby's table, as the Match tab's pick.
+- **Open <table> in the headset menu** (D8.10.5): whenever the Match tab offers Open it for the lobby's table, the
+  menu's first line does the same, so a player in the headset never has to open the table from VPX's own file dialog
+  (which runs it outside the Castcade build's 3D mode).
+
 ### Fixed
 
 - **A table sitting in VPX's editor is no longer taken for an open table to play** (A17.14, the owner's two-PC lobby,
