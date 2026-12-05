@@ -18,6 +18,7 @@ import {
   BURGER_BALLS_B_SCRIPT,
   BURGER_B_SCRIPT,
   DIABLO_B_SCRIPT,
+  DIEHARD_B_SCRIPT,
   FUTURAMA_B_SCRIPT,
   GLF_B_SCRIPT,
   JACKS_B_SCRIPT,
@@ -217,6 +218,7 @@ describe.skipIf(!haveCscript)('rendered sidecars under the Windows VBScript engi
       BURGER_B_SCRIPT,
       BURGER_BALLS_B_SCRIPT,
       GLF_B_SCRIPT,
+      DIEHARD_B_SCRIPT,
       SCORBIT_C_SCRIPT,
       SCORESERVER_D_SCRIPT,
     };
@@ -251,7 +253,7 @@ describe.skipIf(!haveCscript)('rendered sidecars under the Windows VBScript engi
       ],
     );
     expect(out.trim()).toBe('driven');
-    expect(events[0]).toMatchObject({ event: 'table_loaded', table: 'glf-game', recipe: 'B', recipe_version: '0.3.2', lib: '0.6.0' });
+    expect(events[0]).toMatchObject({ event: 'table_loaded', table: 'glf-game', recipe: 'B', recipe_version: '0.3.3', lib: '0.6.0' });
     expect(game(events)).toEqual([
       { event: 'game_start', players: 1 },
       { event: 'current_scores', scores: [100], player: 1, ball: 1 },
@@ -375,6 +377,63 @@ describe.skipIf(!haveCscript)('rendered sidecars under the Windows VBScript engi
       { event: 'ball_end', player: 1, ball: 3, extra_balls: 0 },
       { event: 'game_end', scores: [3010], players: 1 },
     ]);
+    expect(checkGameJournal(lines)).toMatchObject({ ok: true, problems: [] });
+  });
+
+  it('PlayerState (Die Hard Trilogy, C22.2): no game start at load or at a game end, scores from Player(n).Score, the extra ball, a second game for two', () => {
+    const { out, lines, events } = play(
+      'diehard-game',
+      DIEHARD_B_SCRIPT,
+      [],
+      [
+        'Table1_Init', // ResetForNewGame at load: no game start
+        'Table1_KeyDown StartGameKey',
+        'AddScore 100',
+        'EndOfBall', // ball 1
+        'AwardExtraBall',
+        'AddScore 50',
+        'EndOfBall', // ball 2, shoot again
+        'EndOfBall', // ball 2
+        'AddScore 1000',
+        'EndOfBall', // ball 3: EndOfGame, whose ResetForNewGame zeroes the scores after the game end
+        'Table1_KeyDown StartGameKey',
+        'Table1_KeyDown StartGameKey', // a second Start on ball 1 adds player 2
+        'AddScore 10',
+        'EndOfBall',
+        'AddScore 20',
+        'EndOfBall',
+        'EndOfBall',
+        'EndOfBall',
+        'EndOfBall',
+        'AddScore 5',
+        'EndOfBall',
+        'Table1_Exit',
+      ],
+    );
+    expect(out.trim()).toBe('driven');
+    expect(game(events)).toEqual([
+      { event: 'game_start', players: 1 },
+      { event: 'current_scores', scores: [100], player: 1, ball: 1 },
+      { event: 'ball_end', player: 1, ball: 1, extra_balls: 0 },
+      { event: 'current_scores', scores: [150], player: 1, ball: 2 },
+      { event: 'ball_end', player: 1, ball: 2, extra_balls: 1 },
+      { event: 'ball_end', player: 1, ball: 2, extra_balls: 0 },
+      { event: 'current_scores', scores: [1150], player: 1, ball: 3 },
+      { event: 'ball_end', player: 1, ball: 3, extra_balls: 0 },
+      { event: 'game_end', scores: [1150], players: 1 },
+      { event: 'game_start', players: 1 },
+      { event: 'current_scores', scores: [10, 0], player: 1, ball: 1 },
+      { event: 'ball_end', player: 1, ball: 1, extra_balls: 0 },
+      { event: 'current_scores', scores: [10, 20], player: 2, ball: 1 },
+      { event: 'ball_end', player: 2, ball: 1, extra_balls: 0 },
+      { event: 'ball_end', player: 1, ball: 2, extra_balls: 0 },
+      { event: 'ball_end', player: 2, ball: 2, extra_balls: 0 },
+      { event: 'ball_end', player: 1, ball: 3, extra_balls: 0 },
+      { event: 'current_scores', scores: [10, 25], player: 2, ball: 3 },
+      { event: 'ball_end', player: 2, ball: 3, extra_balls: 0 },
+      { event: 'game_end', scores: [10, 25], players: 2 },
+    ]);
+    expect(events.some((e) => e['event'] === 'warn')).toBe(false);
     expect(checkGameJournal(lines)).toMatchObject({ ok: true, problems: [] });
   });
 

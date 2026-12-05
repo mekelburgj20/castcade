@@ -57,9 +57,9 @@ const subLines = (L: string[], name: string): string[] => {
 
 describe('recipe versions', () => {
   it('each recipe carries its own version; recipe A is 0.3.3 (C18.2: the Stern SAM balls-played audit in the watch list)', () => {
-    expect(RECIPE_VERSIONS).toEqual({ A: RECIPE_VERSION, B: '0.3.2', C: '0.2.0', D: '0.1.0' });
+    expect(RECIPE_VERSIONS).toEqual({ A: RECIPE_VERSION, B: '0.3.3', C: '0.2.0', D: '0.1.0' });
     expect(RECIPE_VERSION).toBe('0.3.3');
-    expect(recipeVersionFor('B')).toBe('0.3.2');
+    expect(recipeVersionFor('B')).toBe('0.3.3');
     expect(recipeVersionFor('E')).toBeNull();
     expect(isRecipe('D')).toBe(true);
     expect(isRecipe('E')).toBe(false);
@@ -100,8 +100,8 @@ describe('renderRecipeB (JPSalas original)', () => {
     const { r, L, cls } = render(JPSALAS_B_SCRIPT);
     expect(cls.cls).toBe('B');
     expect(L[0]).toBe('Option Explicit');
-    expect(parseSidecarMarker(L[1] ?? '')).toEqual({ recipe: 'B', recipeVersion: '0.3.2', libVersion: LIB_VERSION });
-    expect(L).toContain(`Castcade_Init "Total Nuclear Annihilation (Spooky 2017) VPW v2.3", "B", "0.3.2", ""`);
+    expect(parseSidecarMarker(L[1] ?? '')).toEqual({ recipe: 'B', recipeVersion: '0.3.3', libVersion: LIB_VERSION });
+    expect(L).toContain(`Castcade_Init "Total Nuclear Annihilation (Spooky 2017) VPW v2.3", "B", "0.3.3", ""`);
     expect(L.some((l) => l.startsWith('Castcade_Guard "C:\\VPX\\tables\\Total Nuclear Annihilation'))).toBe(true);
     expect(L.some((l) => /^(Dim UseVPMNVRAM|UseVPMNVRAM =|Castcade_RegisterNVRAM|Castcade_WatchBytes)/.test(l))).toBe(false);
     expect(L).toContain('Sub Castcade_Orig_KeyDown(ByVal keycode)');
@@ -269,7 +269,7 @@ describe('renderRecipeB: the original-table vocabulary (C1.3)', () => {
   it('Diablo 2: scalar Score with CurrentPlayerIdx, start at the end of StartGame past its early exits, ball end at the top of EndPlayerTurn', () => {
     const { r, L, cls } = render(DIABLO_B_SCRIPT);
     expect(cls.cls).toBe('B');
-    expect(parseSidecarMarker(L[1] ?? '')).toEqual({ recipe: 'B', recipeVersion: '0.3.2', libVersion: LIB_VERSION });
+    expect(parseSidecarMarker(L[1] ?? '')).toEqual({ recipe: 'B', recipeVersion: '0.3.3', libVersion: LIB_VERSION });
     expect(subLines(L, 'AddScore')).toEqual([
       'Sub AddScore(points)',
       "    DBG \"CALL\", \"AddScore\" '##DBGINJ",
@@ -420,7 +420,7 @@ describe('renderRecipeB: the original-table vocabulary (C1.3)', () => {
       for (const text of [crlf(script), lf(script), mixed(script, 3, 20)]) {
         const a = render(script, text);
         expect(a.cls.cls).toBe('B');
-        expect(parseSidecarMarker(a.L[1] ?? '')).toEqual({ recipe: 'B', recipeVersion: '0.3.2', libVersion: LIB_VERSION });
+        expect(parseSidecarMarker(a.L[1] ?? '')).toEqual({ recipe: 'B', recipeVersion: '0.3.3', libVersion: LIB_VERSION });
         expect(render(script, text).r.sha256).toBe(a.r.sha256);
         const undone = unpatchSidecar(a.out);
         expect(undone).toBe(text);

@@ -8,6 +8,7 @@ import {
   BURGER_BALLS_B_SCRIPT,
   BURGER_B_SCRIPT,
   DIABLO_B_SCRIPT,
+  DIEHARD_B_SCRIPT,
   GLF_B_SCRIPT,
   JPSALAS_B_SCRIPT,
   RATTLECAN_B_SCRIPT,
@@ -47,7 +48,7 @@ describe('the shipped anchor overrides (C1.4)', () => {
   it('are well-formed data with distinct ids', () => {
     for (const o of ANCHOR_OVERRIDES) expect(checkOverride(o)).toEqual([]);
     expect(new Set(ANCHOR_OVERRIDES.map((o) => o.id)).size).toBe(ANCHOR_OVERRIDES.length);
-    expect(ANCHOR_OVERRIDES.map((o) => o.id)).toEqual(['glf', 'burger', 'rattlecan']);
+    expect(ANCHOR_OVERRIDES.map((o) => o.id)).toEqual(['glf', 'burger', 'rattlecan', 'playerstate']);
     expect(overrideById('glf')?.title).toBe('VPX Game Logic Framework (GLF)');
     expect(overrideById('nope')).toBeNull();
     expect(overrideById(null)).toBeNull();
@@ -78,6 +79,7 @@ describe('the shipped anchor overrides (C1.4)', () => {
     expect(findOverride(GLF_B_SCRIPT)?.id).toBe('glf');
     expect(findOverride(BURGER_BALLS_B_SCRIPT)?.id).toBe('burger');
     expect(findOverride(RATTLECAN_TILT_B_SCRIPT)?.id).toBe('rattlecan');
+    expect(findOverride(DIEHARD_B_SCRIPT)?.id).toBe('playerstate');
     // the older fixtures lack part of each signature and stay with the vocabulary
     for (const s of [BURGER_B_SCRIPT, RATTLECAN_B_SCRIPT, JPSALAS_B_SCRIPT, DIABLO_B_SCRIPT, VPM_SCRIPT]) expect(findOverride(s)).toBeNull();
     expect(findOverride(GLF_B_SCRIPT.map((l) => (l.startsWith('Function Glf_EndGame') ? `' ${l}` : l)))).toBeNull();
@@ -130,7 +132,7 @@ describe('recipe B with the GLF override (Dark Chaos)', () => {
   it('anchors the four roles in the framework functions and journals from the player state', () => {
     const { r, L, cls } = render(GLF_B_SCRIPT);
     expect(cls.cls).toBe('B');
-    expect(parseSidecarMarker(L[1] ?? '')).toEqual({ recipe: 'B', recipeVersion: '0.3.2', libVersion: LIB_VERSION });
+    expect(parseSidecarMarker(L[1] ?? '')).toEqual({ recipe: 'B', recipeVersion: '0.3.3', libVersion: LIB_VERSION });
     // the framework's own `Glf_KeyDown` comes after the table's handler and is not taken for it
     expect(cls.facts.tableObject).toBe('Table1');
     expect(L).toContain('Public Sub Glf_KeyDown(ByVal keycode)');
@@ -256,6 +258,29 @@ describe('recipe B with the Rattlecan override', () => {
   });
 });
 
+describe('recipe B with the PlayerState override (Die Hard Trilogy, C22.2)', () => {
+  it('journals the scores from Player(n).Score, the start in StartOfGame, the end before EndOfGame resets the players, the extra ball from the player', () => {
+    const { r, L, cls } = render(DIEHARD_B_SCRIPT);
+    expect(cls).toMatchObject({ cls: 'B', facts: { override: 'playerstate' } });
+    // ResetForNewGame (the vocabulary's start sub) runs at load and inside EndOfGame: it carries no anchor
+    expect(subLines(L, 'ResetForNewGame').some((l) => l.includes('Castcade_'))).toBe(false);
+    const start = L.indexOf("    Castcade_B_GameStart   ' Castcade: game start");
+    expect(L[start - 1]).toBe('		PlayersPlayingGame = 1');
+    expect(subLines(L, 'EndOfGame').slice(0, 3)).toEqual(['Sub EndOfGame', "    Castcade_B_GameEnd   ' Castcade: game end", '	bGameInPlay = False']);
+    expect(subLines(L, 'EndOfBall').slice(0, 2)).toEqual(['Sub EndOfBall', "    Castcade_B_BallEnd   ' Castcade: ball end"]);
+    expect(subLines(L, 'AddScore').at(-2)).toBe("    Castcade_B_Scores   ' Castcade: current scores");
+    expect(block(L)).toContain('    Castcade_BallEnd CurrentPlayer, BallInPlay, Player(CurrentPlayer).ExtraBalls');
+    expect(block(L)).toContain('    Castcade_GameEnd Castcade_PlayerScores(Array(Player(1).Score, Player(2).Score, Player(3).Score, Player(4).Score), 0, Castcade_B_Count()), Castcade_B_Count()');
+    expect(r.anchors).toMatchObject({
+      override: 'playerstate: the PlayerState template (Die Hard Trilogy)',
+      gameStart: `after "PlayersPlayingGame = 1" in Sub StartOfGame (line ${line(DIEHARD_B_SCRIPT, '		PlayersPlayingGame = 1')}) (override playerstate)`,
+      gameEnd: `top of Sub EndOfGame (line ${line(DIEHARD_B_SCRIPT, 'Sub EndOfGame')}) (override playerstate)`,
+    });
+    expect(r.warnings).toEqual([]);
+    expect(r.partial).toEqual([]);
+  });
+});
+
 describe('recipe B 0.3.0: what changed for every original', () => {
   it('takes `Score` for the score store ahead of an earlier `...Score(...)` with two indexes (JP\'s Foo Fighters)', () => {
     const at = JPSALAS_B_SCRIPT.indexOf('    Score(CurrentPlayer) = Score(CurrentPlayer) + points');
@@ -280,7 +305,7 @@ describe('recipe B 0.3.0: what changed for every original', () => {
   });
 
   it('the undo is byte-exact for a script without a final newline and for handlers spelled in different cases', () => {
-    for (const script of [GLF_B_SCRIPT, BURGER_BALLS_B_SCRIPT, RATTLECAN_TILT_B_SCRIPT]) {
+    for (const script of [GLF_B_SCRIPT, BURGER_BALLS_B_SCRIPT, RATTLECAN_TILT_B_SCRIPT, DIEHARD_B_SCRIPT]) {
       for (const text of [crlf(script), lf(script), mixed(script, 4, 30), noFinalNewline(script)]) {
         const a = render(script, text);
         expect(render(script, text).r.sha256).toBe(a.r.sha256);
@@ -300,7 +325,7 @@ describe('recipe B 0.3.0: what changed for every original', () => {
   });
 
   it('every anchor line, with or without a passed value, matches the template the undo removes', () => {
-    for (const script of [GLF_B_SCRIPT, BURGER_BALLS_B_SCRIPT, RATTLECAN_TILT_B_SCRIPT, JPSALAS_B_SCRIPT]) {
+    for (const script of [GLF_B_SCRIPT, BURGER_BALLS_B_SCRIPT, RATTLECAN_TILT_B_SCRIPT, DIEHARD_B_SCRIPT, JPSALAS_B_SCRIPT]) {
       const { L } = render(script);
       const ours = L.filter((l) => /^\s+Castcade_B_\w+.*' Castcade: /.test(l));
       expect(ours.length).toBeGreaterThanOrEqual(4);
