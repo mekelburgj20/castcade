@@ -7,6 +7,22 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+Recipe B goes to 0.3.3, so **every original table patched by recipe B is patched again** at the companion's next look
+at the tables folder (quietly, as at every recipe bump).
+
+### Fixed
+
+- **Die Hard Trilogy posts its scores** (C22.2, the owner: "I want to make sure Die Hard Trilogy is working in
+  Castcade (live mode)"). VPW's v0.98 keeps each player as an object (`Player(CurrentPlayer).Score`), which recipe B
+  could not read, so its patch journaled no score. Read in the owner's copy, the patch was also wrong in three other
+  places: the game start sat in `ResetForNewGame`, which the table runs at load and inside `EndOfGame` and never at a
+  start, so every load and every game end journaled a game start and a real start none; the game end came after
+  `EndOfGame` had reset every player, so it would have carried zeros; and the extra ball was read from a variable the
+  table does not have. An anchor override for the template (`playerstate`, `patcher/anchor-overrides.ts`) puts the
+  scores after every `AddScore`, the game start in `StartOfGame`, the game end at the top of `EndOfGame` and the
+  extra ball from `Player(CurrentPlayer).ExtraBalls`; a game of one and a game of two players with an extra ball run
+  through the real VBScript engine in the tests.
+
 ## [0.2.56] — 2026-12-05
 
 Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.55. The OpenXR layer goes to **0.9.0** (pipe

@@ -104,6 +104,36 @@ export const ANCHOR_OVERRIDES: readonly AnchorOverride[] = [
     anchors: { ballEnd: [{ at: 'top', sub: 'ShootAgain_Timer' }, { at: 'top', sub: 'ShootAgainAfterTilt_Timer' }] },
     exprs: { ball: 'BallInPlay', extra: 'ExtraBalls' },
   },
+  {
+    // Die Hard Trilogy (VPW 2023) v0.98 (C22.2): each player is a `PlayerState` object in `Player = Array(Player0, ...,
+    // Player4)`, players counted from 1, and `AddScore` adds to `Player(CurrentPlayer).Score`, which the vocabulary
+    // cannot read. `ResetForNewGame` runs at table load and inside `EndOfGame` (it resets every player and
+    // `PlayersPlayingGame`) but never at a start: the game starts in `StartOfGame` where it sets `PlayersPlayingGame = 1`,
+    // and ends at the top of `EndOfGame`, before that reset. The extra ball is the player's own `ExtraBalls`, spent in
+    // `EndOfBallComplete` after `EndOfBall` (the script also has a stray `ExtraBallsAwards` the vocabulary would pick).
+    id: 'playerstate',
+    title: 'the PlayerState template (Die Hard Trilogy)',
+    signature: [
+      '^\\s*Class\\s+PlayerState\\b',
+      '^\\s*Player\\s*=\\s*Array\\s*\\(\\s*Player0\\s*,\\s*Player1\\b',
+      '\\bPlayer\\s*\\(\\s*CurrentPlayer\\s*\\)\\.Score\\s*=\\s*Player\\s*\\(\\s*CurrentPlayer\\s*\\)\\.Score\\s*\\+',
+      '^\\s*Sub\\s+StartOfGame\\b',
+      '^\\s*Sub\\s+EndOfGame\\b',
+    ],
+    anchors: {
+      gameStart: [{ at: 'after', line: '^\\s*PlayersPlayingGame\\s*=\\s*1\\s*$', sub: 'StartOfGame' }],
+      gameEnd: [{ at: 'top', sub: 'EndOfGame' }],
+      ballEnd: [{ at: 'top', sub: 'EndOfBall' }],
+    },
+    exprs: {
+      scores: 'Array(Player(1).Score, Player(2).Score, Player(3).Score, Player(4).Score)',
+      base: 0,
+      player: 'CurrentPlayer',
+      ball: 'BallInPlay',
+      players: 'PlayersPlayingGame',
+      extra: 'Player(CurrentPlayer).ExtraBalls',
+    },
+  },
 ];
 
 /** The first override whose whole signature the script matches, or `null`. */
