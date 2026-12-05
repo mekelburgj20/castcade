@@ -7,6 +7,20 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+## [0.2.54] — 2026-12-04
+
+Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.53. It is a companion-only release, for both
+editions: the OpenXR layer (0.8.1), the native helpers and the hook library (0.6.0) are as in 0.2.51, so nothing in VPX
+has to be restarted for it and no table already patched is patched again. Released on the owner's word ("cut a
+release"). Four changes: the attempt buttons per table on Status (B37, B31; PR #160), Quit Castcade in place of
+Castcade's own Pause (C21), a table loaded from VPX's editor followed from its load (B36, PR #159), and originals that
+carry their own copy of `controller.vbs` patched (C22, PR #161). Held by unit tests; the checks on a rig are B36.1,
+B37.1 and C22.1.
+
+Wire / journal: no score parameter, protocol message or journal change. Status calls ArcAid's existing
+`GET /api/witness/tile`, `/witness/attempt-pause`, `/witness/attempt-resume` and `/witness/attempt-start?game=`
+(ArcAid 2.296.0 and later).
+
 ### Added
 
 - **Start attempts, Pause to practice and Resume attempts per table on Status** (B37, ArcAid W126.3, 2.296.0). Status
