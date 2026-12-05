@@ -21,8 +21,9 @@ never deleted: a superseded ADR gets a `**Superseded by:**` line and stays in th
 | 0012 | [Another player's disconnect never disturbs the player who is up](0012-a-disconnect-never-disturbs-the-player-who-is-up.md) | Accepted | 2026-11-24 |
 | 0013 | [A lobby that outlives a match](0013-a-lobby-that-outlives-a-match.md) | Accepted (unverified on two PCs) | 2026-11-24 |
 | 0014 | [Castcade wears the Arcaid look](0014-castcade-wears-the-arcaid-look.md) | Accepted (unverified in a headset) | 2026-11-25 |
+| 0015 | [While Castcade runs it watches: no pause of its own, Quit as on the cabinet](0015-castcade-has-no-pause-of-its-own.md) | Accepted | 2026-12-04 |
 
-**Next free number: 0015.**
+**Next free number: 0016.**
 
 ## Convention
 
