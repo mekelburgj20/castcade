@@ -2417,7 +2417,7 @@ describe('the review of PR 139: not sure, so ask; an offer stays an offer; this 
   });
 
   it('findings 4 and 5: a witness that is not watching knows neither what is open nor whether a game is on: nothing is closed, nothing is started, the person is asked; when it watches again the change is looked at afresh', async () => {
-    // "Pause watching" with a table open and no game known: the next pick closes nothing.
+    // The witness stopped (a restart after a settings change) with a table open and no game known: the next pick closes nothing.
     const w = await inLobby();
     await w.watch(false);
     await w.pick(fingerprint('Monster Bash'));

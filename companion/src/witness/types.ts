@@ -7,7 +7,7 @@
  */
 import type { Attestation } from './attestation-types.js';
 import type { TableIdentity, VpsIndexInfo } from './identity-types.js';
-import type { ScoreTournament } from './arcaid-client.js';
+import type { AttemptAction, PracticeCount, ScoreTournament } from './arcaid-client.js';
 import type { GameEvent, HighScoreEvent, MidnightEvent } from './journal-detector.js';
 import type { MidnightSettingReport } from './midnight.js';
 import type { VrObservation } from './vr-detect.js';
@@ -111,6 +111,41 @@ export interface AttemptStatus {
    * for this table (W38: `no_match` with `ATTEMPT_REFUSAL_TEXT.not_started`). `state` stays `no_match`.
    */
   needsStart: boolean;
+  /**
+   * B31: the game is a practice game (the player pressed Pause to practice on ArcAid for this table, ADR 0043): no
+   * attempt used, the score goes to the Global Scoreboard. `state` stays `no_match`; `text` says so for the whole
+   * game. Absent when ArcAid sent no `practice`.
+   */
+  practice?: PracticeCount | null;
+}
+
+export type { AttemptAction, PracticeCount };
+
+/**
+ * B37: one open limited-attempts table this device's plays land on (ArcAid's tile read, `open<N>*`), with what the
+ * player may press on it from Status: Start attempts, Pause to practice, Resume attempts (ArcAid W126.3).
+ */
+export interface AttemptTableStatus {
+  /** ArcAid's game id; the press names it. */
+  gameId: string;
+  /** `<room> / <tournament>`. */
+  board: string | null;
+  /** The table's name as ArcAid prints it. */
+  table: string | null;
+  /** Epoch seconds the table closes, or null. */
+  closes: number | null;
+  /** `not_started` (Start attempts not pressed), `counting` (`left` of `of`), `practice` (paused), `unknown` (`text` is ArcAid's words). */
+  state: 'not_started' | 'counting' | 'practice' | 'unknown';
+  left: number | null;
+  of: number | null;
+  /** Practice games left on a paused table, from the answer to this PC's own pause (the tile does not say); null = not known or unlimited. */
+  practiceLeft: number | null;
+  /** The state as one line for the player. */
+  text: string;
+  /** What may be pressed here now, in ArcAid's order. */
+  actions: AttemptAction[];
+  /** The last press on this table from this PC in this run and ArcAid's answer as one line; null until one. */
+  press: { at: string; action: AttemptAction; ok: boolean; text: string } | null;
 }
 
 /** B24: the loaded VPS index for Status, plus when vps-db was last checked (a 200 or a 304), ISO or null. */
@@ -194,6 +229,12 @@ export interface WitnessStatus {
    * ("Start attempts pressed for …", else ArcAid's reason). Null until pressed in this run.
    */
   attemptStart: { at: string; status: string; text: string } | null;
+  /**
+   * B37: the open limited-attempts tables, each with its state and presses (ArcAid's tile read, at every heartbeat and
+   * after every press). Null when ArcAid cannot name its tables one by one (before 2.296.0, or the read failed before
+   * any answer): Status then offers the one Start attempts of B21. An empty list: no open table limits attempts.
+   */
+  attemptTables?: AttemptTableStatus[] | null;
   /** C11: the open table is in basic mode and the import would patch it; Status offers Patch now for this file. */
   patchNow?: { table: string; vpxPath: string } | null;
   /**
@@ -323,6 +364,12 @@ export interface Witness {
    * device routes to when none is loaded. Throws when unpaired or when ArcAid cannot be reached.
    */
   startAttempts(): Promise<WitnessStatus>;
+  /**
+   * B37: press Start attempts, Pause to practice or Resume attempts on one table (`AttemptTableStatus.gameId`) on
+   * ArcAid, then read the tables again. ArcAid's answer, a refusal included, lands on that table's `press`. Throws when
+   * unpaired or when ArcAid cannot be reached.
+   */
+  pressAttempts(gameId: string, action: AttemptAction): Promise<WitnessStatus>;
   /**
    * E8.3: "Send logs to Arcaid support": this PC's log bundle (the one ArcAid's log pull gets), asked for by this
    * device and uploaded at once; ArcAid shows it to the Super Admin on arrival (W105). One send at a time: a second

@@ -4,7 +4,7 @@
  * mirrors the same shapes by hand because the renderer is a separate tsconfig.
  */
 import type { RedactedSettings, SettingsPatch } from './settings.js';
-import type { SendLogsResult, WitnessStatus } from '../witness/types.js';
+import type { AttemptAction, SendLogsResult, WitnessStatus } from '../witness/types.js';
 import type { EngineStatus } from '../media/stream-engine.js';
 import type { StreamSettings } from '../media/stream-settings.js';
 import type { PreviewStatus, StreamSettingsView } from './stream-host.js';
@@ -23,14 +23,17 @@ export const IPC = {
   witnessStatus: 'witness:status',
   witnessPair: 'witness:pair',
   witnessUnpair: 'witness:unpair',
-  witnessSetPaused: 'witness:setPaused',
   witnessConfirmTable: 'witness:confirmTable',
   witnessStartAttempts: 'witness:startAttempts',
+  /** B37: one table's Start attempts / Pause to practice / Resume attempts. */
+  witnessPressAttempts: 'witness:pressAttempts',
   /** E8.3: Settings' Send logs to Arcaid support. */
   witnessSendLogs: 'witness:sendLogs',
   settingsGet: 'settings:get',
   settingsSet: 'settings:set',
   appOpenExternal: 'app:openExternal',
+  /** B37 (owner 2026-12-04): Status's Quit Castcade, the tray's Quit; the same orderly quit and its lobby question. */
+  appQuit: 'app:quit',
   appVersions: 'app:versions',
   appLoginItemGet: 'app:loginItem:get',
   appLoginItemSet: 'app:loginItem:set',
@@ -221,11 +224,12 @@ export interface CastcadeApi {
     status(): Promise<WitnessStatus>;
     pair(code: string): Promise<WitnessStatus>;
     unpair(): Promise<WitnessStatus>;
-    setPaused(paused: boolean): Promise<WitnessStatus>;
     /** Remember the player's answer to "which VPS table is this file?"; null forgets it. */
     confirmTable(filePath: string, vpsTableId: string | null): Promise<WitnessStatus>;
     /** B21: press "Start attempts" on ArcAid (W45); the answer lands on `WitnessStatus.attemptStart`. */
     startAttempts(): Promise<WitnessStatus>;
+    /** B37: press Start attempts, Pause to practice or Resume attempts on one table; the answer lands on that table's `press`. */
+    pressAttempts(gameId: string, action: AttemptAction): Promise<WitnessStatus>;
     /** E8.3: this PC's logs to Arcaid support (the Super Admin's list), in one press; never rejects, the answer is a sentence. */
     sendLogs(): Promise<SendLogsResult>;
     onStatus(cb: (status: WitnessStatus) => void): () => void;
@@ -236,6 +240,8 @@ export interface CastcadeApi {
   };
   app: {
     openExternal(url: string): Promise<boolean>;
+    /** Quit Castcade, exactly as the tray's Quit Castcade (a lobby or a game being played is asked about first). */
+    quit(): Promise<void>;
     versions(): Promise<AppVersions>;
     loginItem: {
       get(): Promise<LoginItemState>;

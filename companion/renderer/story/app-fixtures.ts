@@ -251,6 +251,44 @@ export const STATUS_AMBIGUOUS: any = {
   attempt: null,
 };
 
+/**
+ * B37 / B31: a tournament with three limited-attempts tables (ArcAid 2.296.0 names them one by one): one not started,
+ * one counting with practice offered (Resume attempts pressed earlier), one paused for practice with a practice game in
+ * progress on it. The texts are the witness's (held by story-app-fixtures.test.ts).
+ */
+export const STATUS_ATTEMPTS: any = {
+  ...STATUS_LIVE,
+  attempt: { key: 'mb', state: 'no_match', n: null, of: null, remaining: null, late: false, game: 'Monster Bash', text: 'Practice game 2 of 3: not counting', needsStart: false, practice: { n: 2, of: 3, remaining: 1 } },
+  attemptStart: null,
+  attemptTables: [
+    {
+      gameId: 'g-tftc', board: 'Flippin Fear Fest / Limited Nights', table: 'Tales from the Crypt', closes: null, state: 'not_started', left: null, of: null, practiceLeft: null,
+      text: 'Not started: press Start attempts, then play', actions: ['start'], press: null,
+    },
+    {
+      gameId: 'g-congo', board: 'Flippin Fear Fest / Limited Nights', table: 'Congo', closes: null, state: 'counting', left: 3, of: 5, practiceLeft: null,
+      text: '3 of 5 attempts left', actions: ['pause'], press: { at: at(-9), action: 'resume', ok: true, text: 'Attempts resumed: the next game you start counts' },
+    },
+    {
+      gameId: 'g-mb', board: 'Flippin Fear Fest / Limited Nights', table: 'Monster Bash', closes: null, state: 'practice', left: null, of: null, practiceLeft: 1,
+      text: 'Paused for practice (1 practice game left): games you start now use no attempt and do not count', actions: ['resume'],
+      press: { at: at(-14), action: 'pause', ok: true, text: 'Paused for practice: 2 practice games left. Games you start now use no attempt and go to the Global Scoreboard' },
+    },
+  ],
+};
+
+/** B37: Pause to practice refused by ArcAid (no practice games left on the table): its reason on the row. */
+export const STATUS_ATTEMPTS_REFUSED: any = {
+  ...STATUS_ATTEMPTS,
+  attempt: null,
+  attemptTables: [
+    {
+      ...STATUS_ATTEMPTS.attemptTables[1],
+      press: { at: at(-1), action: 'pause', ok: false, text: 'You have used all your practice games on this table' },
+    },
+  ],
+};
+
 /** Stream: nothing running, a key saved, the OBS overlay running. */
 export const STREAM_IDLE: any = { state: 'idle', live: false, recording: false, wantsLive: false, wantsRecording: false, session: null, segment: null, table: null, picture: null, health: null, restarts: 0, covered: false, lastError: null, since: null };
 export const STREAM_CAPTURING: any = {
@@ -380,6 +418,8 @@ export const FIXTURES: Record<string, AppFixture> = {
   'status-empty': { says: 'Status, paired and watching, VPX not open and nothing captured yet (the empty state)', tab: 'Status', status: STATUS_EMPTY },
   'status-basic': { says: 'Status, Congo open in basic mode (Patch now offered), the AskToTurnOn warning, Start attempts needed, a refused post, a heartbeat error', tab: 'Status', status: STATUS_BASIC },
   'status-unpaired': { says: 'Status, not paired and paused, the last table read only at close (Patch now offered)', tab: 'Status', status: STATUS_UNPAIRED },
+  'status-attempts': { says: 'Status, three tables that limit attempts: Start attempts, Pause to practice, Resume attempts per table; a practice game in progress', tab: 'Status', status: STATUS_ATTEMPTS },
+  'status-attempts-refused': { says: 'Status, Pause to practice pressed and refused by ArcAid: the reason on the table', tab: 'Status', status: STATUS_ATTEMPTS_REFUSED },
   'status-ambiguous': { says: 'Status, a table Castcade is not sure of: the picker asks which one it is', tab: 'Status', status: STATUS_AMBIGUOUS },
   'stream-idle': { says: 'Stream, nothing running, a key saved, the OBS overlay running', tab: 'Stream', status: STATUS_LIVE, stream: STREAM_IDLE, streamSettings: STREAM_SETTINGS, preview: PREVIEW_OFF, overlay: OVERLAY_URL },
   'stream-live': { says: 'Stream, live and recording with the preview open: the health numbers (frame rate and speed low), the preview warning', tab: 'Stream', status: STATUS_LIVE, stream: STREAM_CAPTURING, streamSettings: STREAM_SETTINGS, preview: PREVIEW_ON, overlay: OVERLAY_URL },

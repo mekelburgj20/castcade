@@ -43,7 +43,8 @@ import { realClock, type Clock, type TimerHandle } from '../match/clock.js';
 import { readVpxScript } from './vpx-file.js';
 import type { EngineAttestation } from './attestation-types.js';
 import { Emitter } from '../match/events.js';
-import { ArcaidClient, ArcaidError, type AttemptStartAnswer, type AttemptStartParams, type FetchLike } from './arcaid-client.js';
+import { ArcaidClient, ArcaidError, type AttemptStartAnswer, type AttemptStartParams, type FetchLike, type TileAnswer } from './arcaid-client.js';
+import { attemptTablesFrom, practiceGameText, practicePressText } from './attempt-tables.js';
 import { decideCapture } from './capture.js';
 import { JournalDetector, START_SETTLE_SEC, type GameEvent, type JournalEvent, type EngineSample } from './journal-detector.js';
 import { JournalTail, journalDir, journalFileName } from './journal-tail.js';
@@ -86,7 +87,7 @@ import { postedTableName } from './table-name.js';
 import { createVpsIndex } from './vps-index.js';
 import { createVpsRefresh, shortVersion, vpsRefreshDir, type VpsRefresh } from './vps-refresh.js';
 import { createRomMapStore, fetchRomMap, withServedRoms, type CachedRomMap, type RomMap } from './rom-map.js';
-import type { AttemptStatus, CaptureOutcome, JournalMark, LastCapture, LiveGame, SendLogsResult, Witness, WitnessEvents, WitnessSettingsStore, WitnessStatus } from './types.js';
+import type { AttemptStatus, AttemptTableStatus, CaptureOutcome, JournalMark, LastCapture, LiveGame, SendLogsResult, Witness, WitnessEvents, WitnessSettingsStore, WitnessStatus } from './types.js';
 
 export interface WitnessDeps {
   clock?: Clock;
@@ -475,6 +476,8 @@ export function attemptStatusFor(key: string, posted: PostResult): AttemptStatus
       return { ...base, state: 'unlimited', game: a.game, text: '' };
     case 'no_match':
       if (isNotStartedReason(a.reason)) return { ...base, state: 'no_match', game: a.game, needsStart: true, text: NEEDS_START_TEXT };
+      // B31: a game started while the player's attempts are paused (ArcAid ADR 0043): said for the whole game.
+      if (a.practice) return { ...base, state: 'no_match', game: a.game, practice: a.practice, text: practiceGameText(a.practice) };
       return { ...base, state: 'no_match', text: '' };
     default:
       return { ...base, state: 'rejected', text: `ArcAid answered "${a?.status ?? 'nothing'}" to the attempt` };
@@ -560,6 +563,7 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     watching: false,
     attempt: null,
     attemptStart: null,
+    attemptTables: null,
     patchNow: null,
     lastClose: null,
     vrSetupWarning: null,
@@ -781,6 +785,57 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     }
     emitStatus();
     await checkin();
+    await refreshAttemptTables();
+  };
+
+  // ------------------------------------------------------- attempt controls per table (B37) --
+
+  /** B37: practice games left on a paused table, as this PC's own pause (or a practice game's start) was told; by game id. */
+  const practiceLeftByGame = new Map<string, number | null>();
+  /** B37: the last press per table in this run, by game id. */
+  const attemptPresses = new Map<string, NonNullable<AttemptTableStatus['press']>>();
+  /** B37: the last tile answer, so a press's answer shows before the next read. */
+  let lastTile: TileAnswer | null = null;
+
+  /** `fresh`: just read from ArcAid (only then is a table no longer paused known, and its practice count dropped). */
+  const applyTile = (tile: TileAnswer | null, fresh = false): void => {
+    lastTile = tile;
+    if (tile && fresh) {
+      for (const t of tile.tables) if (t.state !== 'practice') practiceLeftByGame.delete(t.gameId);
+    }
+    const next = tile ? attemptTablesFrom(tile, practiceLeftByGame, attemptPresses) : null;
+    if (JSON.stringify(next) === JSON.stringify(status.attemptTables ?? null)) return;
+    status.attemptTables = next;
+    emitStatus();
+  };
+
+  /**
+   * B37: read ArcAid's open tables (the tile, read-only) for the attempt controls on Status: at every heartbeat and
+   * after every press, never on a faster clock of its own. An ArcAid without the route (404) or that cannot name its
+   * tables leaves `attemptTables` null (Status keeps B21's one button); an outage keeps the last answer. Never throws.
+   */
+  const refreshAttemptTables = async (): Promise<void> => {
+    const { token, deviceId } = store.get();
+    if (!token) {
+      applyTile(null);
+      return;
+    }
+    try {
+      applyTile(await arcaid().tile(token, deviceId), true);
+    } catch (err) {
+      if (err instanceof ArcaidError && err.retryable) return;
+      if (lastTile !== null || status.attemptTables) log(`witness: open tables not read: ${errText(err)}`);
+      applyTile(null);
+    }
+  };
+
+  /** B31: a practice game's start says how many practice games are left; kept for its table's line (matched by name). */
+  const notePracticeLeft = (game: string | null, remaining: number | null): void => {
+    if (!game || !lastTile) return;
+    const row = lastTile.tables.find((t) => t.table !== null && t.table.trim().toLowerCase() === game.trim().toLowerCase());
+    if (!row) return;
+    practiceLeftByGame.set(row.gameId, remaining);
+    applyTile(lastTile);
   };
 
   const scheduleHeartbeat = () => {
@@ -2063,6 +2118,9 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     log(`witness: attempt ${key} on ${wireTable}: ${live.attempt.state}${live.attempt.text ? ` (${live.attempt.text})` : ''}`);
     refreshTableStatus();
     emitStatus();
+    // B37: a start that used an attempt (or a practice game) changes what the tables say left; read them once now.
+    if (live.attempt.practice) notePracticeLeft(live.attempt.game, live.attempt.practice.remaining);
+    if (live.attempt.state === 'counted' || live.attempt.state === 'over_limit' || live.attempt.practice) void refreshAttemptTables();
   };
 
   /**
@@ -2373,6 +2431,7 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     async unpair() {
       await store.set({ token: null });
       stopHeartbeat();
+      applyTile(null);
       emitStatus();
     },
 
@@ -2424,6 +2483,36 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
       status.attemptStart = { at: iso(clock.now()), status: answer.status ?? 'unknown', text };
       clearArcaidError();
       log(`witness: start attempts${params.table ? ` for ${params.table}` : ''}: ${answer.status ?? '?'} (${text})`);
+      await refreshAttemptTables();
+      emitStatus();
+      return { ...status };
+    },
+
+    async pressAttempts(gameId, action) {
+      const { token, deviceId } = store.get();
+      if (!token) throw new ArcaidError('auth', 'not paired');
+      const name = lastTile?.tables.find((t) => t.gameId === gameId)?.table ?? gameId;
+      let press: { ok: boolean; text: string };
+      try {
+        if (action === 'start') {
+          const answer = await arcaid().attemptStart(token, { device: deviceId, game: gameId });
+          status.sendingTo = answer.sendingTo;
+          press = { ok: answer.status === 'started', text: attemptStartText(answer) };
+        } else {
+          const answer = await arcaid().attemptPractice(token, action, { device: deviceId, game: gameId });
+          press = practicePressText(action, answer);
+          if (action === 'pause' && answer.status === 'paused') practiceLeftByGame.set(gameId, answer.practiceLeft);
+          if (action === 'resume' && answer.status === 'resumed') practiceLeftByGame.delete(gameId);
+        }
+      } catch (err) {
+        log(`witness: ${action} attempts on ${name} failed: ${errText(err)}`);
+        throw err;
+      }
+      attemptPresses.set(gameId, { at: iso(clock.now()), action, ...press });
+      clearArcaidError();
+      log(`witness: ${action} attempts on ${name}: ${press.ok ? 'done' : 'not done'} (${press.text})`);
+      if (lastTile) applyTile(lastTile);
+      await refreshAttemptTables();
       emitStatus();
       return { ...status };
     },

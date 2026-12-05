@@ -1,14 +1,12 @@
 /**
- * Tray icon + menu. The menu is rebuilt whenever status or an update changes, so the Pause/Resume
- * and Start-with-Windows items always reflect reality. The tooltip is the "proof of life" line.
+ * Tray icon + menu. The menu is rebuilt whenever status or an update changes, so the Start-with-Windows
+ * and update items always reflect reality. The tooltip is the "proof of life" line.
  */
 import { Menu, Tray, nativeImage } from 'electron';
 import type { WitnessStatus } from '../witness/types.js';
 
 export interface TrayActions {
   open(): void;
-  setPaused(paused: boolean): void;
-  isPaused(): boolean;
   loginItemSupported(): boolean;
   getOpenAtLogin(): boolean;
   setOpenAtLogin(on: boolean): void;
@@ -30,10 +28,11 @@ export interface TrayHandle {
   destroy(): void;
 }
 
-export function proofOfLife(status: WitnessStatus, paused: boolean): string {
+export function proofOfLife(status: WitnessStatus): string {
   const parts = ['Castcade'];
   parts.push(status.paired ? 'paired' : 'not paired');
-  parts.push(paused ? 'paused' : status.running ? 'watching' : 'stopped');
+  // C21 / B37: "not watching", the words of Status; never "paused" (ArcAid's Pause to practice is another thing).
+  parts.push(status.running ? 'watching' : 'not watching');
   if (status.currentTable) parts.push(`playing ${status.currentTable}`);
   else if (status.lastCapture) {
     const c = status.lastCapture;
@@ -61,12 +60,10 @@ export function createTray(iconPath: string, actions: TrayActions, initial: Witn
   });
 
   const build = (status: WitnessStatus): void => {
-    const paused = actions.isPaused();
     const pending = actions.pendingUpdate();
     const template: Electron.MenuItemConstructorOptions[] = [
       { label: 'Open Castcade', click: () => actions.open() },
       { type: 'separator' },
-      { label: paused ? 'Resume watching' : 'Pause watching', click: () => actions.setPaused(!paused) },
       {
         label: 'Start with Windows',
         type: 'checkbox',
@@ -98,7 +95,7 @@ export function createTray(iconPath: string, actions: TrayActions, initial: Witn
     }
     template.push({ type: 'separator' }, { label: 'Quit Castcade', click: () => actions.quit() });
     tray.setContextMenu(Menu.buildFromTemplate(template));
-    tray.setToolTip(proofOfLife(status, paused));
+    tray.setToolTip(proofOfLife(status));
   };
   build(initial);
 

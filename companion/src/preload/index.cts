@@ -15,13 +15,14 @@ const CH = {
   witnessStatus: 'witness:status',
   witnessPair: 'witness:pair',
   witnessUnpair: 'witness:unpair',
-  witnessSetPaused: 'witness:setPaused',
   witnessConfirmTable: 'witness:confirmTable',
   witnessStartAttempts: 'witness:startAttempts',
+  witnessPressAttempts: 'witness:pressAttempts',
   witnessSendLogs: 'witness:sendLogs',
   settingsGet: 'settings:get',
   settingsSet: 'settings:set',
   appOpenExternal: 'app:openExternal',
+  appQuit: 'app:quit',
   appVersions: 'app:versions',
   appLoginItemGet: 'app:loginItem:get',
   appLoginItemSet: 'app:loginItem:set',
@@ -123,9 +124,9 @@ const castcade: CastcadeApi = {
     status: () => ipcRenderer.invoke(CH.witnessStatus),
     pair: (code) => ipcRenderer.invoke(CH.witnessPair, code),
     unpair: () => ipcRenderer.invoke(CH.witnessUnpair),
-    setPaused: (paused) => ipcRenderer.invoke(CH.witnessSetPaused, paused),
     confirmTable: (filePath, vpsTableId) => ipcRenderer.invoke(CH.witnessConfirmTable, filePath, vpsTableId),
     startAttempts: () => ipcRenderer.invoke(CH.witnessStartAttempts),
+    pressAttempts: (gameId, action) => ipcRenderer.invoke(CH.witnessPressAttempts, gameId, action),
     sendLogs: () => ipcRenderer.invoke(CH.witnessSendLogs),
     onStatus(cb) {
       const listener = (_e: Electron.IpcRendererEvent, status: WitnessStatus): void => cb(status);
@@ -141,6 +142,7 @@ const castcade: CastcadeApi = {
   },
   app: {
     openExternal: (url) => ipcRenderer.invoke(CH.appOpenExternal, url),
+    quit: () => ipcRenderer.invoke(CH.appQuit),
     versions: () => ipcRenderer.invoke(CH.appVersions),
     loginItem: {
       get: () => ipcRenderer.invoke(CH.appLoginItemGet),

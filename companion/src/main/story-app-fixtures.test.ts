@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { ArcaidError } from '../witness/arcaid-client.js';
 import { askToTurnOnWarning } from '../witness/ask-to-turn-on.js';
+import { attemptTableText, practiceGameText, practicePressText } from '../witness/attempt-tables.js';
 import { EXIT_RUNG_LETTER, exitRungFor } from '../witness/exit-rung.js';
 import { attemptStartText, attemptStatusFor, logsNotSentText, NEEDS_START_TEXT } from '../witness/witness.js';
 import { PREVIEW_OVERLAPS } from './stream-host.js';
@@ -36,6 +37,20 @@ describe('the app tabs` story fixtures say what the app says (the review of PR 1
     expect(close.kind).toBe(rung.kind);
     expect(close.rung).toBe(EXIT_RUNG_LETTER[rung.kind]);
     expect(close.vpxPath === null).toBe(!rung.patchable);
+  });
+
+  it('Status: the attempt controls per table and a practice game (B37, B31)', async () => {
+    const fx = await story('app-fixtures.ts');
+    const a = fx.STATUS_ATTEMPTS;
+    expect(a.attempt.text).toBe(practiceGameText(a.attempt.practice));
+    const [notStarted, counting, practice] = a.attemptTables;
+    expect(notStarted.text).toBe(attemptTableText({ state: 'not_started', left: null, of: null, attempts: 'press start' }, null));
+    expect(counting.text).toBe(attemptTableText({ state: 'counting', left: 3, of: 5, attempts: '3 of 5 left' }, null));
+    expect(counting.press.text).toBe(practicePressText('resume', { status: 'resumed', code: null, reason: null, practiceLeft: null }).text);
+    expect(practice.text).toBe(attemptTableText({ state: 'practice', left: null, of: null, attempts: 'practice' }, practice.practiceLeft));
+    expect(practice.press.text).toBe(practicePressText('pause', { status: 'paused', code: null, reason: null, practiceLeft: 2 }).text);
+    // ArcAid's own refusal (AttemptService NO_PRACTICE_LEFT) shown as sent.
+    expect(fx.STATUS_ATTEMPTS_REFUSED.attemptTables[0].press.text).toBe(practicePressText('pause', { status: 'refused', code: 'NO_PRACTICE_LEFT', reason: 'You have used all your practice games on this table', practiceLeft: null }).text);
   });
 
   it('Settings: Send logs to Arcaid support pressed twice within 10 minutes', async () => {

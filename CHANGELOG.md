@@ -7,6 +7,30 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+### Added
+
+- **Start attempts, Pause to practice and Resume attempts per table on Status** (B37, ArcAid W126.3, 2.296.0). Status
+  lists the open tables that limit attempts (ArcAid's tile read, `GET /api/witness/tile`, at every heartbeat and after
+  every press), each with its state (not started, N of M attempts left, paused for practice) and the presses ArcAid
+  allows there, in ArcAid's own words; the answer, a refusal's reason included, shows under the table. An ArcAid that
+  cannot name its tables one by one keeps the one Start attempts button of 0.2.22. `witness/attempt-tables.ts`,
+  `witness/arcaid-client.ts` (`tile`, `attemptPractice`, `attemptStart` with `game`), `Witness.pressAttempts`,
+  `renderer/src/views/Status.tsx` (`AttemptTables`).
+- **A practice game says so** (B31, ArcAid 2.266.0, ADR 0043): a game started while the player's attempts are paused
+  reads "Practice game N of X: not counting" ("Practice game: not counting" when unlimited) on Status for the whole
+  game, from the attempt answer's `practice`; an ArcAid that sends none changes nothing.
+
+### Changed
+
+- **Castcade's own Pause is gone; Status has Quit Castcade instead** (C21, owner 2026-12-04). The button quits Castcade
+  exactly as the tray's Quit Castcade does (a lobby or a game being played is asked about first), as Arcaid Witness's
+  Force stop does on a cabinet; the tray's Pause item is removed. A player who does not want a game to count presses
+  Pause to practice, or changes where the device's scores post in Arcaid. While Castcade runs it always watches: a game
+  can no longer go unseen and then be posted late, or not at all, because watching was paused. The chip and the tray
+  tooltip read "Watching" / "Not watching" (never "paused": ArcAid's Pause to practice is another thing).
+
+### Fixed
+
 - **A table loaded from the editor of a VPX whose window title names no table is followed from its load** (B36).
   The companion's journal pipe says when a patched table's hook connects; with one VPX open and its table not named,
   Castcade names the table from that journal, so live mode starts before the first ball and the game start reaches
