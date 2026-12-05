@@ -7,6 +7,20 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+## [0.2.55] — 2026-12-04
+
+Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.54. It is a companion-only release, for both
+editions: the OpenXR layer (0.8.1), the native helpers and the hook library (0.6.0) are as in 0.2.51, so nothing in VPX
+has to be restarted for it. Recipe A goes to 0.3.3, so **every table patched for a ROM is patched again** at the
+companion's next look at the tables folder (quietly, as at every recipe bump); a table open in VPX at that moment keeps
+the patch it loaded until it is closed. Released on the owner's word ("Merge 164 and cut a release"). One change: Stern
+SAM ball ends (C18.2, PR #164). Held by unit tests and one unattended recording on the owner's rig; the check by hand
+is C18.3.
+
+Wire / journal: no score parameter, protocol message or journal change. The import manifest gains `samBallCounter`.
+
+### Added
+
 - **Stern SAM tables report ball ends** (C18.2). A SAM machine keeps the ball in play and the player up in CPU RAM, so
   until now a match on one (Metallica, Spider-Man Vault Edition, AC/DC, The Walking Dead) passed every turn by hand. The
   companion now reads the machine's balls-played audit, which rises once per drained ball: the import finds it in the
@@ -14,6 +28,7 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
   and the turn passes on its own. A SAM table whose ROM has never been played gets it after its first game and close.
   Recorded on Metallica (`fixtures/nvram/mtl_180h/2026-12-04-1`); the ball saver, extra balls and tilt are still to be
   recorded by hand (C18.3).
+
 ## [0.2.54] — 2026-12-04
 
 Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.53. It is a companion-only release, for both
