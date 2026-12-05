@@ -7,8 +7,17 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
-Recipe B goes to 0.3.3, so **every original table patched by recipe B is patched again** at the companion's next look
-at the tables folder (quietly, as at every recipe bump).
+## [0.2.57] — 2026-12-05
+
+Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.56. It is a companion-only release, for both
+editions: the OpenXR layer (0.9.0, as in 0.2.56), the native helpers and the hook library (0.6.0) are unchanged, so
+nothing in VPX has to be restarted for it. Recipe B goes to 0.3.3, so **every original table patched by recipe B is
+patched again** at the companion's next look at the tables folder (quietly, as at every recipe bump); a table open in
+VPX at that moment keeps the patch it loaded until it is closed. Released on the owner's word ("Merge and release").
+One change: Die Hard Trilogy (C22.2, PR #171). Held by unit tests and a game driven through the VBScript engine; the
+check on a rig is C22.2.1.
+
+Wire / journal: no score parameter, protocol message or journal change.
 
 ### Fixed
 
