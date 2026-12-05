@@ -910,6 +910,8 @@ async function main(): Promise<void> {
     hideProcess: (p) => hiddenVpx.hides(p),
     // C16.2: before the witness acts on a VPX exit, the lines that table sent through the pipe are in its journal file.
     journalDrain: (path) => journalPipe?.drain(path) ?? Promise.resolve(true),
+    // B36: a table loaded in a VPX whose title names none is named from the journal its hook opened.
+    journalOpened: (listener) => journalPipe?.onOpened(listener) ?? (() => undefined),
     logBundle: async () => {
       // E8.4: VPX's own files, from the exe the witness last saw run. `-Ini` on a command line is not seen here.
       const vpxExe = store.get().vpxExe ?? null;

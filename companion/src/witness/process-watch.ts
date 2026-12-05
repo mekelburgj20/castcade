@@ -356,6 +356,11 @@ export class ProcessWatch {
     return [...this.known.values()];
   }
 
+  /** B36: whether a VPX process runs that `hide` keeps from the witness (a 3D watch watcher Castcade started). */
+  hidesAny(): boolean {
+    return this.hidden.size > 0;
+  }
+
   start(): void {
     if (this.running) return;
     this.running = true;
