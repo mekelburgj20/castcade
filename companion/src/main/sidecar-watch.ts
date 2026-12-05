@@ -70,6 +70,8 @@ export interface SidecarWatchOptions {
   libSource: string;
   /** The hook's watch list for a ROM (see `TablesHost.watchOffsetsFor`); omitted = no watch list rendered. */
   watchOffsetsFor?: (rom: string) => Promise<number[]>;
+  /** C18.2: a Stern SAM ROM's balls-played audit (`TablesHost.samBallCounterFor`); omitted = never looked for. */
+  samBallCounterFor?: (rom: string) => Promise<number | null>;
   /**
    * B12: can live mode read this ROM's machine (`TablesHost.liveSupportFor`)? Asked when a table with no sidecar is
    * planned (C11), so a machine the import refuses is not patched here either. Omitted = every ROM is taken as readable.
@@ -234,7 +236,7 @@ export class SidecarWatch {
     for (const vpxPath of changed) {
       const tableId = tableIdFor(vpxPath);
       try {
-        const check = await checkSidecar(this.fs, vpxPath, this.opts.manifestDir);
+        const check = await checkSidecar(this.fs, vpxPath, this.opts.manifestDir, this.opts.samBallCounterFor);
         if (check.state === 'stale') stale.push({ vpxPath, tableId, kind: check.kind, why: check.why });
       } catch (err) {
         outcomes.push({ vpxPath, result: 'error', detail: errorText(err) });
@@ -289,7 +291,7 @@ export class SidecarWatch {
     const outcomes: SidecarWatchOutcome[] = [];
     if (scriptsDir) {
       try {
-        const stalePlan = stale.length > 0 ? await planImport(this.fs, { paths: stale.map((s) => s.vpxPath), manifestDir: this.opts.manifestDir }) : null;
+        const stalePlan = stale.length > 0 ? await planImport(this.fs, { paths: stale.map((s) => s.vpxPath), manifestDir: this.opts.manifestDir, ...(this.opts.samBallCounterFor ? { samBallCounterFor: this.opts.samBallCounterFor } : {}) }) : null;
         const freshPlan =
           fresh.length > 0
             ? await planImport(this.fs, { paths: fresh.map((f) => f.vpxPath), manifestDir: this.opts.manifestDir, ...(this.opts.liveSupportFor ? { liveSupportFor: this.opts.liveSupportFor } : {}) })
@@ -302,6 +304,7 @@ export class SidecarWatch {
           vpxScriptsDir: scriptsDir,
           libSource: this.opts.libSource,
           ...(this.opts.watchOffsetsFor ? { watchOffsetsFor: this.opts.watchOffsetsFor } : {}),
+          ...(this.opts.samBallCounterFor ? { samBallCounterFor: this.opts.samBallCounterFor } : {}),
           onProgress: (done, total, item) => this.opts.log(`sidecar watch: ${done}/${total} ${item.tableId} ${toPatch.has(item.vpxPath) ? 'patched' : 're-made'}`),
         });
         for (const p of applied.patched) remade.add(p);

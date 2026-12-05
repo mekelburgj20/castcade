@@ -627,6 +627,38 @@ export function samEndCounter(map: CompiledMap): number | null {
   return off >= 0 && (!region || region.size <= 0 || off + 4 <= region.size) ? off : null;
 }
 
+/**
+ * A Stern SAM audit record at NVRAM offset `o`: 16 bytes, a u32 value, 0, the value again, and 0xFFFFFFFF minus the byte
+ * sum of those twelve (all little-endian; the end-of-game record `samEndCounter` reads has the same check word). The
+ * value, or null when the bytes there are not one (also while the ROM is half-way through writing it).
+ */
+export function samAuditValue(nvram: Uint8Array, o: number): number | null {
+  if (o < 0 || o + 16 > nvram.length) return null;
+  const u32 = (at: number): number => ((nvram[at] as number) | ((nvram[at + 1] as number) << 8) | ((nvram[at + 2] as number) << 16) | ((nvram[at + 3] as number) << 24)) >>> 0;
+  let sum = 0;
+  for (let i = 0; i < 12; i++) sum += nvram[o + i] as number;
+  return u32(o + 4) === 0 && u32(o + 8) === u32(o) && u32(o + 12) === (0xffffffff - sum) >>> 0 ? u32(o) : null;
+}
+
+/** C18.2: the record of SAM's audit table that counts drained balls: the 8th (index 7) of its first record run. */
+export const SAM_BALL_AUDIT_INDEX = 7;
+
+/**
+ * C18.2: Stern SAM's balls-played audit, as an NVRAM offset, from the NVRAM itself (no SAM map has an `audits` block).
+ * SAM's audit table is a run of 16-byte records (`samAuditValue`); the first run of three or more is its standard audits,
+ * whose eighth record goes up by one each time a ball drains, before the bonus is added, and not when the ball saver
+ * returns the ball. Found on acd_170h (0x26A8), twd_160h (0x27E0), smanve_101 (0x2440) and mtl_180h (0x2700); the run
+ * starts per ROM, the index does not. Null when there is no such run (not SAM, or an NVRAM never written).
+ */
+export function samBallCounter(nvram: Uint8Array): number | null {
+  for (let o = 0; o + 48 <= nvram.length; o++) {
+    if (samAuditValue(nvram, o) === null || samAuditValue(nvram, o + 16) === null || samAuditValue(nvram, o + 32) === null) continue;
+    const at = o + SAM_BALL_AUDIT_INDEX * 16;
+    return samAuditValue(nvram, at) === null ? null : at;
+  }
+  return null;
+}
+
 /** True when every byte of the descriptor sits inside the platform's NVRAM region (what the hook can see). */
 function nvramTest(map: CompiledMap): (entry: JsonObject) => boolean {
   const region = map.platform.layout.find((r) => r.type === 'nvram');
@@ -744,11 +776,14 @@ export function liveSupport(map: CompiledMap | null): LiveSupport {
  */
 export function noBallEndsReason(support: LiveSupport): string | null {
   if (!support.readable || support.ballEnds) return null;
+  // C18.2: on Stern SAM the witness says yes when the patch journals the balls-played audit; this is the case it does not.
+  if (support.via === 'sam_end_counter') {
+    return "on Stern SAM the end of a ball is read from the machine's balls-played audit, which this table's patch does not watch yet: Castcade finds it once the table has been played and closed once, then re-makes the patch (reopen the table). The scores and the end of the game are read; until then the host passes each turn by hand (Pass the turn)";
+  }
   const missing = [...support.outside, ...support.absent];
   const fields = [missing.includes('current_ball') ? 'the ball in play' : null, missing.includes('current_player') ? 'the player up' : null].filter((x): x is string => x !== null);
   const what = fields.length > 0 ? fields.join(' and ') : 'what a ball end is read from';
-  const family = support.via === 'sam_end_counter' ? 'Stern SAM' : 'this machine';
-  return `on ${family} ${what} ${fields.length === 2 ? 'are' : 'is'} out of Castcade's reach (CPU RAM). The scores and the end of the game are read, the end of a ball is not; the host passes each turn by hand (Pass the turn)`;
+  return `on this machine ${what} ${fields.length === 2 ? 'are' : 'is'} out of Castcade's reach (CPU RAM). The scores and the end of the game are read, the end of a ball is not; the host passes each turn by hand (Pass the turn)`;
 }
 
 export function decodeHighScores(map: CompiledMap, nv: Uint8Array): HighScore[] {

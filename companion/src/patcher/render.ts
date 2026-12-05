@@ -18,9 +18,11 @@ export const LIB_VERSION = '0.6.0';
  * and scores), so the journal shows the machine writing a high-score entry; and (B26.4, before 0.3.2 was ever released,
  * so with no bump) the bytes of the ROM's Midnight Madness counter and setting on the few ROMs that have them
  * (`witness/midnight.ts`). A sidecar made by a development build of 0.3.2 from before B26.4 lacks those bytes until
- * its table is imported again. The originals' recipes carry their own (`RECIPE_VERSIONS`, C1.1).
+ * its table is imported again. 0.3.3 (C18.2): on Stern SAM the watch list also holds the balls-played audit's 16 bytes
+ * (found in the ROM's `.nv`), so the journal has its ball ends; the witness promises them only from a 0.3.3 patch. The
+ * originals' recipes carry their own (`RECIPE_VERSIONS`, C1.1).
  */
-export const RECIPE_VERSION = '0.3.2';
+export const RECIPE_VERSION = '0.3.3';
 
 /**
  * Each recipe's version, written into its sidecar's marker and `Castcade_Init`; a bump re-makes only that recipe's sidecars.

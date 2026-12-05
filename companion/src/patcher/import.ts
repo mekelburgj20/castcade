@@ -58,7 +58,11 @@ export interface PlanOptions {
    * watch, which only re-makes sidecars that exist).
    */
   liveSupportFor?: (rom: string) => Promise<{ readable: boolean; reason: string }>;
-}
+  /**
+   * C18.2: the NVRAM offset of a Stern SAM ROM's balls-played audit, read from the ROM's `.nv` (`samBallCounter`); null
+   * for any other ROM, or before the ROM has an `.nv`. Its 16 bytes join the watch list and the manifest keeps it.
+   */
+  samBallCounterFor?: (rom: string) => Promise<number | null>;}
 
 export type SidecarCheck =
   | { state: 'none' }
@@ -84,7 +88,11 @@ export interface ApplyOptions {
    * the corpus has no map for it). Omitted = no watch list is rendered (every changed byte is journaled).
    */
   watchOffsetsFor?: (rom: string) => Promise<number[]>;
-}
+  /**
+   * C18.2: the NVRAM offset of a Stern SAM ROM's balls-played audit, read from the ROM's `.nv` (`samBallCounter`); null
+   * for any other ROM, or before the ROM has an `.nv`. Its 16 bytes join the watch list and the manifest keeps it.
+   */
+  samBallCounterFor?: (rom: string) => Promise<number | null>;}
 
 export interface ApplyResult {
   /** `.vpx` paths that now have a current sidecar + manifest. */
@@ -146,7 +154,18 @@ export async function listVpxFiles(fs: WitnessFs, dir: string, recursive = false
  * the `.vpx` only when the sizes match, the mtime moved and the manifest has a hash to confirm
  * against. Version drift (an older recipe or library than this build) is `stale` too.
  */
-export async function checkSidecar(fs: WitnessFs, vpxPath: string, manifestDir: string): Promise<SidecarCheck> {
+export async function checkSidecar(fs: WitnessFs, vpxPath: string, manifestDir: string, samBallCounterFor?: (rom: string) => Promise<number | null>): Promise<SidecarCheck> {
+  const check = await checkSidecarFiles(fs, vpxPath, manifestDir);
+  // C18.2: a Stern SAM table patched before its ROM had an `.nv` watches no balls-played audit; once the audit can be
+  // found the patch is re-made, quietly, so the table's ball ends are read from its next load.
+  if (check.state === 'ok' && samBallCounterFor && check.manifest.recipe === 'A' && check.manifest.rom && check.manifest.samBallCounter == null) {
+    const at = await samBallCounterFor(check.manifest.rom).catch(() => null);
+    if (at !== null) return { state: 'stale', manifest: check.manifest, why: "Stern SAM: the ROM's balls-played audit is found now, so its ball ends can be read (C18.2)", kind: 'version' };
+  }
+  return check;
+}
+
+async function checkSidecarFiles(fs: WitnessFs, vpxPath: string, manifestDir: string): Promise<SidecarCheck> {
   const sidecarPath = sidecarPathFor(vpxPath);
   const text = await readTextIfExists(fs, sidecarPath);
   if (text === null) {
@@ -210,7 +229,7 @@ async function planOne(fs: WitnessFs, vpxPath: string, opts: PlanOptions): Promi
   const tableId = tableIdFor(vpxPath);
   const item = (action: PlanAction, cls: ScriptClass | null, rom: string | null, reason: string): PlanItem => ({ vpxPath, tableId, action, cls, rom, reason });
 
-  const check = await checkSidecar(fs, vpxPath, manifestDir);
+  const check = await checkSidecar(fs, vpxPath, manifestDir, opts.samBallCounterFor);
   if (check.state === 'foreign') return item('foreign', null, null, `an external ${basenameOf(sidecarPathFor(vpxPath))} beside the table is not Castcade's; left alone`);
 
   let script;
@@ -352,7 +371,10 @@ async function patchOne(fs: WitnessFs, item: PlanItem, opts: ApplyOptions, now: 
   const recipe = recipeFor(cls.cls);
   if (recipe === null) throw new Error(`class ${cls.cls} has no recipe`);
   const rom = cls.facts.rom ?? null;
-  const watchOffsets = opts.watchOffsetsFor && rom && recipe === 'A' ? await opts.watchOffsetsFor(rom) : undefined;
+  const mapWatch = opts.watchOffsetsFor && rom && recipe === 'A' ? await opts.watchOffsetsFor(rom) : undefined;
+  // C18.2: on Stern SAM, the balls-played audit's 16 bytes too (only into a watch list: without one every byte is journaled).
+  const samBallCounter = opts.samBallCounterFor && rom && recipe === 'A' ? await opts.samBallCounterFor(rom).catch(() => null) : null;
+  const watchOffsets = mapWatch !== undefined && samBallCounter !== null ? [...mapWatch, ...Array.from({ length: 16 }, (_, i) => samBallCounter + i)] : mapWatch;
   const rendered = renderSidecar(text, cls, {
     tableId: item.tableId,
     rom,
@@ -385,6 +407,7 @@ async function patchOne(fs: WitnessFs, item: PlanItem, opts: ApplyOptions, now: 
     anchors: rendered.anchors,
     warnings: rendered.warnings,
     ...(rendered.partial && rendered.partial.length > 0 ? { partial: rendered.partial } : {}),
+    ...(recipe === 'A' ? { samBallCounter } : {}),
     renderedAt: new Date(now()).toISOString(),
     verified: null,
   };

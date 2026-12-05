@@ -37,8 +37,9 @@ describe('versions', () => {
     expect(libraryVersionOf(lib)).toBe(LIB_VERSION);
     expect(lib).toContain('Sub Castcade_Guard(originalPath, originalSize, originalMtime, sidecarPath)');
     expect(STUB).toContain('Sub Castcade_Guard(a,b,c,d):End Sub');
-    // A16.2: 0.3.2 = the watch list also holds the map's high-score bytes; the bump re-makes every recipe-A sidecar.
-    expect(RECIPE_VERSION).toBe('0.3.2');
+    // A16.2: 0.3.2 = the watch list also holds the map's high-score bytes; C18.2: 0.3.3 = and, on Stern SAM, the
+    // balls-played audit. Each bump re-makes every recipe-A sidecar.
+    expect(RECIPE_VERSION).toBe('0.3.3');
   });
 });
 

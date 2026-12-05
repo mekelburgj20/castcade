@@ -305,6 +305,30 @@ describe('watch list through applyImport', () => {
     expect(fs.text(sidecarPathFor(MB))).toContain('Castcade_WatchBytes Array(5792, 5793, 5901)');
   });
 
+  it('C18.2: a Stern SAM balls-played audit joins the watch list (its 16 bytes) and the manifest keeps its offset', async () => {
+    const plan = await planImport(fs, { paths: [MB], manifestDir: MANIFESTS });
+    await applyImport(fs, plan, { ...applyOpts, watchOffsetsFor: async () => [5792], samBallCounterFor: async () => 0x2440 });
+    const audit = Array.from({ length: 16 }, (_, i) => 0x2440 + i);
+    expect(fs.text(sidecarPathFor(MB))).toContain(`Castcade_WatchBytes Array(${[5792, ...audit].join(', ')})`);
+    expect((await readManifest(fs, manifestPathFor(MANIFESTS, tableIdFor(MB))))?.samBallCounter).toBe(0x2440);
+  });
+
+  it('C18.2: a SAM table patched before its ROM had an .nv is re-made once the audit can be found, and only then', async () => {
+    let found: number | null = null;
+    const samBallCounterFor = async () => found;
+    await applyImport(fs, await planImport(fs, { paths: [MB], manifestDir: MANIFESTS }), { ...applyOpts, watchOffsetsFor: async () => [5792], samBallCounterFor });
+    expect((await readManifest(fs, manifestPathFor(MANIFESTS, tableIdFor(MB))))?.samBallCounter).toBeNull();
+    expect((await checkSidecar(fs, MB, MANIFESTS, samBallCounterFor)).state).toBe('ok');
+    found = 0x2440;
+    expect(await checkSidecar(fs, MB, MANIFESTS, samBallCounterFor)).toMatchObject({ state: 'stale', kind: 'version', why: expect.stringContaining('balls-played audit') });
+    const again = await planImport(fs, { paths: [MB], manifestDir: MANIFESTS, samBallCounterFor });
+    expect(byPath(again.items, MB).action).toBe('repatch');
+    await applyImport(fs, again, { ...applyOpts, watchOffsetsFor: async () => [5792], samBallCounterFor });
+    expect((await checkSidecar(fs, MB, MANIFESTS, samBallCounterFor)).state).toBe('ok');
+    // A builder that does not ask (an older caller) sees the table as current.
+    expect((await checkSidecar(fs, MB, MANIFESTS)).state).toBe('ok');
+  });
+
   it('without watchOffsetsFor the sidecar carries no watch list', async () => {
     const plan = await planImport(fs, { paths: [MB], manifestDir: MANIFESTS });
     await applyImport(fs, plan, applyOpts);

@@ -279,6 +279,19 @@ const START_SETTLE_WAIT_MS = START_SETTLE_SEC * 1000 + 1500;
 export { parseSessionStamp };
 
 /** `a` is an older dotted version than `b` ("0.3.0" before "0.3.1"); false when either does not parse. */
+/** C18.2: the recipe-A version whose Stern SAM patches watch the balls-played audit. */
+export const SAM_BALLS_RECIPE = '0.3.3';
+
+/**
+ * C18.2: does this Stern SAM table's patch journal its balls-played audit? Its manifest names the audit, and the patch
+ * that ran (`ran`, the `table_loaded` recipe version; the manifest's own before the table loads) is 0.3.3 or later, so a
+ * table opened on an older patch is never promised ball ends.
+ */
+export function samBallsJournaled(manifest: Manifest | null, ran: string | null): boolean {
+  if (!manifest || manifest.recipe !== 'A' || manifest.samBallCounter === undefined || manifest.samBallCounter === null) return false;
+  return !versionOlder(ran ?? manifest.recipeVersion, SAM_BALLS_RECIPE);
+}
+
 export function versionOlder(a: string, b: string): boolean {
   const pa = a.split('.').map(Number);
   const pb = b.split('.').map(Number);
@@ -1570,11 +1583,12 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
    * without them. Recipe A asks the ROM's map (`liveSupport`); the script recipes journal `ball_end` themselves.
    * Null: not known (no recipe named, or a recipe-A table that names no ROM).
    */
-  const ballEndsFor = async (recipe: string | null, rom: string | null): Promise<{ ballEnds: boolean | null; reason: string | null }> => {
+  const ballEndsFor = async (recipe: string | null, rom: string | null, manifest: Manifest | null = null, ran: string | null = null): Promise<{ ballEnds: boolean | null; reason: string | null }> => {
     if (recipe === null) return { ballEnds: null, reason: null };
     if (recipe !== 'A') return { ballEnds: true, reason: null };
     if (!rom) return { ballEnds: null, reason: null };
     const support = liveSupport(await corpus.mapFor(rom).catch(() => null));
+    if (support.via === 'sam_end_counter' && samBallsJournaled(manifest, ran)) return { ballEnds: true, reason: null };
     return { ballEnds: support.readable && support.ballEnds, reason: noBallEndsReason(support) };
   };
 
@@ -1592,7 +1606,7 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     const manifest = await readManifest(fs, manifestPathFor(manifestDir, tableId)).catch(() => null);
     // C18: the manifest names the recipe and the ROM before VPX has loaded the table, so a match lobby hears whether
     // this table's ball ends are read when live mode arms, not after its first sentence. `table_loaded` has the last word.
-    const early = manifest ? await ballEndsFor(manifest.recipe, manifest.rom) : { ballEnds: null, reason: null };
+    const early = manifest ? await ballEndsFor(manifest.recipe, manifest.rom, manifest) : { ballEnds: null, reason: null };
     const live: LiveSession = {
       tail: new JournalTail(path, { fs, clock, pollMs: deps.journalPollMs, from: 'start' }),
       detector: new JournalDetector(),
@@ -1914,8 +1928,11 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
         }
         // C18: followed, but without its ball ends (Stern SAM, Bally / Stern M100). Said once per load, and in the status
         // a match lobby reads, so nobody is told "the table can report ball ends" on such a machine.
-        live.ballEnds = support.readable && support.ballEnds;
-        live.noBallEnds = noBallEndsReason(support);
+        // C18.2: on Stern SAM, read from the balls-played audit when the patch VPX loaded journals it.
+        const samBalls = support.via === 'sam_end_counter' && samBallsJournaled(live.manifest, ev.recipeVersion);
+        live.ballEnds = (support.readable && support.ballEnds) || samBalls;
+        live.noBallEnds = samBalls ? null : noBallEndsReason(support);
+        if (samBalls) log(`witness: ${live.tableId}: ball ends are read from the Stern SAM balls-played audit (ROM ${ev.rom}, NVRAM offset 0x${(live.manifest?.samBallCounter ?? 0).toString(16)})`);
         if (live.noBallEnds) log(`witness: ${live.tableId}: ball ends can't be read on this machine (ROM ${ev.rom}, ${support.reason}): every game posts as it ends; in a match each turn on it is passed by hand`);
       } else {
         const be = await ballEndsFor(ev.recipe, ev.rom);

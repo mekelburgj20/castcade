@@ -16,10 +16,10 @@
  *
  * - **Stern SAM (recipe A, no ball or game-over field in reach).** SAM keeps those in CPU RAM, which
  *   `ChangedNVRAM` never reports. `samTransition` derives the game from what NVRAM does hold: the
- *   scores resetting to 0 starts a game, the last-game record's counter (`samEndCounter`) ends it,
- *   and there are no ball ends (`liveSupport().ballEnds` is false, and a match is told so: C18). An audit record
- *   that counts drained balls exists in NVRAM, at an address of its own per ROM, off the watch list; what it would
- *   take to use it is in `fixtures/README.md`, "Stern SAM ball ends".
+ *   scores resetting to 0 starts a game, the last-game record's counter (`samEndCounter`) ends it, and
+ *   (C18.2) the balls-played audit (`samBallCounter`, the eighth record of SAM's audit table, found in the
+ *   snapshot) going up is a ball end. A patch from before C18.2 does not watch that audit, so its journal has
+ *   no ball end; the witness says which (`fixtures/README.md`, "Stern SAM ball ends").
  * - **Bally AS-2518-17/-35 and Stern M100 (recipe A, ball and player in CPU RAM).** `ballyTransition`
  *   reads the game-over lamp and the last-game scores the ROM writes into NVRAM at game over
  *   (`ballyLiveInputs`); no ball ends either (B10.2, inferred from the map notes, unverified on a rig).
@@ -31,7 +31,7 @@
  * attached by the owner (`setMap`), because the corpus loads lazily and asynchronously; deltas
  * that arrive before the map still patch the shadow buffer, decoding starts when the map lands.
  */
-import { ballyLiveInputs, decodeFinalScores, decodeGameState, decodeHighScores, highScoreOffsets, samEndCounter, type CompiledMap, type GameState, type HighScore } from './maps.js';
+import { ballyLiveInputs, decodeFinalScores, decodeGameState, decodeHighScores, highScoreOffsets, samAuditValue, samBallCounter, samEndCounter, type CompiledMap, type GameState, type HighScore } from './maps.js';
 import { midnightCount, midnightEnabled, midnightEvidence, type MidnightEvidence, type MidnightSettingReport } from './midnight.js';
 
 /** Events every consumer understands, whichever recipe produced them. */
@@ -400,6 +400,15 @@ interface Session {
   samCounter: number | null;
   /** Stern SAM: the counter's value in the last plausible state. */
   samCount: number | null;
+  /**
+   * C18.2, Stern SAM: the balls-played audit's NVRAM offset (`samBallCounter`), found in the first snapshot; undefined
+   * until a snapshot was looked at, null when it holds none (and on every other platform).
+   */
+  samBall: number | null | undefined;
+  /** C18.2: the balls-played audit's value in the last plausible state; null until read whole. */
+  samBallCount: number | null;
+  /** C18.2: balls ended in the open game, which numbers the next one. */
+  samBallsThisGame: number;
   /** Bally / Stern M100: the map feeds `ballyTransition` (`ballyLiveInputs`); false on every other platform. */
   bally: boolean;
   /** Bally / Stern M100: the last-game scores in the last plausible state. */
@@ -465,6 +474,8 @@ export class JournalDetector {
     if (!s) return;
     s.map = map;
     s.samCounter = map ? samEndCounter(map) : null;
+    s.samBall = undefined;
+    s.samBallCount = null;
     s.bally = map ? ballyLiveInputs(map) !== null : false;
     s.highScoreBytes = new Set(map ? highScoreOffsets(map) : []);
     s.midnight = map ? midnightEvidence(map, s.summary.rom) : null;
@@ -472,6 +483,7 @@ export class JournalDetector {
     s.midnightOn = null;
     if (map && s.shadow) {
       s.samCount = this.counterValue(s);
+      s.samBallCount = this.samBallValue(s);
       s.finals = this.finalsValue(s);
       const st = decodeGameState(map, s.shadow);
       s.state = plausible(st) ? st : null;
@@ -641,7 +653,7 @@ export class JournalDetector {
     this.pending = null;
     const recipeA = recipe === 'A';
     const map = recipeA && summary.rom && this.opts.mapFor ? this.opts.mapFor(summary.rom) : null;
-    this.session = { summary, recipeA, shadow: null, map, state: null, lastPlayer: null, lastBall: null, balls: new Set(), started: false, samCounter: map ? samEndCounter(map) : null, samCount: null, bally: map ? ballyLiveInputs(map) !== null : false, finals: [], finalsAtStart: null, lastInPlay: null, highScoreBytes: new Set(map ? highScoreOffsets(map) : []), finished: [], midnight: map ? midnightEvidence(map, summary.rom) : null, midnightCount: null, midnightOn: null };
+    this.session = { summary, recipeA, shadow: null, map, state: null, lastPlayer: null, lastBall: null, balls: new Set(), started: false, samCounter: map ? samEndCounter(map) : null, samCount: null, samBall: undefined, samBallCount: null, samBallsThisGame: 0, bally: map ? ballyLiveInputs(map) !== null : false, finals: [], finalsAtStart: null, lastInPlay: null, highScoreBytes: new Set(map ? highScoreOffsets(map) : []), finished: [], midnight: map ? midnightEvidence(map, summary.rom) : null, midnightCount: null, midnightOn: null };
     return [
       {
         kind: 'table_loaded',
@@ -681,6 +693,7 @@ export class JournalDetector {
     if (plausible(cur)) {
       s.state = cur;
       s.samCount = this.counterValue(s);
+      this.noteSamBalls(s);
       s.finals = this.finalsValue(s);
       s.summary.scores = cur.scores;
       this.noteInPlay(s, cur);
@@ -717,6 +730,7 @@ export class JournalDetector {
     if (cur.currentBall !== null && cur.currentBall > s.summary.maxBall) s.summary.maxBall = cur.currentBall;
     s.state = cur;
     s.samCount = this.counterValue(s);
+    this.noteSamBalls(s);
     s.finals = this.finalsValue(s);
     s.summary.scores = cur.scores;
     this.noteInPlay(s, cur);
@@ -781,7 +795,47 @@ export class JournalDetector {
       return [...ev, ...generic.filter((e) => e.kind === 'current_scores')];
     }
     if (s.samCounter === null) return generic;
-    return [...samTransition(prev, cur, s.samCount, this.counterValue(s), s.started, t), ...generic];
+    // C18.2: a ball drained before its game's end, in the same line, comes out first.
+    return [...this.samBallEnds(s, cur, t), ...samTransition(prev, cur, s.samCount, this.counterValue(s), s.started, t), ...generic];
+  }
+
+  /**
+   * C18.2, Stern SAM: the balls-played audit (`samBallCounter`) up by 1 to 4 with a game open is that many ball ends.
+   * NVRAM does not say whose ball it was: the balls are counted in turn over the players the machine counts now (a
+   * player who shoots again after an extra ball shifts that count; one player per PC, as in a match, never notices).
+   */
+  private samBallEnds(s: Session, cur: GameState, t: number): GameEvent[] {
+    const now = this.samBallValue(s);
+    const was = s.samBallCount;
+    if (!s.started || !plausible(cur) || now === null || was === null || now <= was || now - was > 4) return [];
+    const players = Math.max(1, Math.min(4, cur.playerCount ?? 1));
+    const out: GameEvent[] = [];
+    for (let i = was; i < now; i++) {
+      const k = ++s.samBallsThisGame;
+      out.push({ kind: 'ball_end', t, player: ((k - 1) % players) + 1, ball: Math.floor((k - 1) / players) + 1, extraBalls: null });
+    }
+    return out;
+  }
+
+  /** C18.2: the balls-played audit's value now, or null (not SAM, no snapshot yet, no audit table, a record half written). */
+  private samBallValue(s: Session): number | null {
+    if (s.samCounter === null || !s.shadow) return null;
+    if (s.samBall === undefined) s.samBall = samBallCounter(s.shadow);
+    return s.samBall === null ? null : samAuditValue(s.shadow, s.samBall);
+  }
+
+  /** C18.2: remember the audit's value once it reads whole (a record half written keeps the last one). */
+  private noteSamBalls(s: Session): void {
+    const v = this.samBallValue(s);
+    if (v !== null) s.samBallCount = v;
+  }
+
+  /** C18.2: the NVRAM offset of the Stern SAM balls-played audit this session reads, or null. For the witness's log. */
+  get samBallAudit(): number | null {
+    const s = this.session;
+    if (!s) return null;
+    this.samBallValue(s);
+    return s.samBall ?? null;
   }
 
   /** Stern SAM: the end counter as a u32 little-endian from the shadow, or null. */
@@ -844,6 +898,7 @@ export class JournalDetector {
       if (ev.kind === 'game_start') {
         s.started = true;
         s.lastInPlay = null;
+        s.samBallsThisGame = 0;
       }
       if (ev.kind === 'game_end' || ev.kind === 'game_abandoned') {
         s.started = false;

@@ -1,0 +1,21 @@
+{
+  "vpx_version": "10.8.0.2079.Panasony (VPinballX64.exe, non-VR, run from a staged copy of the table with an ini copy)",
+  "vpinmame_version": "3.7.0.222",
+  "rig": "owner's rig, Windows 11, desktop window, unattended",
+  "companion_version": "0.2.54 (worktree build, C18.2)",
+  "lib_version": "0.6.0",
+  "recipe": "A",
+  "recipe_version": "0.3.2",
+  "recorded": "2026-12-04",
+  "rom": "mtl_180h",
+  "platform": "stern-sam",
+  "table_file": "Metallica Premium Monsters (Stern 2013) VPW 2.0.2.vpx",
+  "table_id": "sam-record-mtl_180h",
+  "journal_sha256": "ba4a6bfec6f618301a2b2ab9ad7c5615012dd73fb8e94bae5f1565cf5952dff3",
+  "journal_file": "2026-12-04-1.jsonl.gz",
+  "played_by": "nobody: vpx-hook/spike/autoplay.py pressed credit, start and the plunger every 6 s and no flipper, one table load (session 2026-12-04T18:03:12 local): a 1-player game, a 1-player game, a 2-player game, each to game over",
+  "games": 3,
+  "oracle": false,
+  "expected": "Stern SAM with ball ends (C18.2): three game_start; ball_end x3, game_end 1798460; ball_end x3, game_end 1643520; ball_end x6 in the order P1B1 P2B1 P1B2 P2B2 P1B3 P2B3, game_end 1453600 / 1199800 (players 2). No game_abandoned (the exit came after the third game's end).",
+  "notes": "C18.1 recording, every changed NVRAM byte journaled (sidecar rendered with no watch list). The balls-played audit sits at 0x2700 (9984), the eighth record of the run of audit records at 0x2690; it rose by one 12 times, three per player per game, and the last rise of each game came 2.8 s before the end-of-game record (68124). Drain times were not marked; with no flipper play a drained ball may have been returned by the ball saver without this record moving, which is what C18.3 checks by hand along with an extra ball and a tilt."
+}
