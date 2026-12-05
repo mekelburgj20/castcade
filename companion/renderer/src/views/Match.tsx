@@ -164,7 +164,7 @@ export function Match({ state }: { state: CastcadeState }) {
     );
   };
   const setView = (
-    patch: Partial<Pick<MatchSettings, 'theaterDuringMyTurn' | 'spectate' | 'previewStereo' | 'theaterScale' | 'cameraSource' | 'tableMuteMine' | 'tableSendMine' | 'tableHearOthers' | 'preMatchPlay' | 'startTableOnHost' | 'scoreboard' | 'scoreboardCorner' | 'scoreboardAnchor' | 'watch3d' | 'changeTablesForMe'>>,
+    patch: Partial<Pick<MatchSettings, 'theaterDuringMyTurn' | 'spectate' | 'previewStereo' | 'theaterScale' | 'cameraSource' | 'tableMuteMine' | 'tableSendMine' | 'tableHearOthers' | 'preMatchPlay' | 'startTableOnHost' | 'scoreboard' | 'scoreboardCorner' | 'scoreboardAnchor' | 'watch3d' | 'changeTablesForMe' | 'vrPointer'>>,
   ) => {
     void bridge.match.setSettings(patch).then(setSt, (e: unknown) => setError(describe(e)));
   };
@@ -1135,6 +1135,23 @@ export function Match({ state }: { state: CastcadeState }) {
               >
                 <option value="room">Fixed in the room</option>
                 <option value="head">Follows my head</option>
+              </select>
+            </Field>
+            <Field
+              label="Controllers in the headset"
+              htmlFor="match-vr-pointer"
+              help={
+                <>
+                  Point a controller at the match panel: a thin laser shows where it lands, and the trigger clicks there (Start match, Next game, the volumes and
+                  every other line of the in-game menu). The left controller&apos;s menu button opens and closes the menu. While a controller points at the panel its
+                  trigger does not reach the table; a flipper you are holding is never let go. Needs the headset on an OpenXR runtime (Virtual Desktop, Oculus);
+                  after an update, restart VPX once.
+                </>
+              }
+            >
+              <select id="match-vr-pointer" className="cc-input" value={st.settings.vrPointer ? 'on' : 'off'} onChange={(e) => setView({ vrPointer: e.target.value !== 'off' })}>
+                <option value="on">Point and click</option>
+                <option value="off">Menu keys only</option>
               </select>
             </Field>
             <Field

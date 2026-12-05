@@ -600,6 +600,8 @@ interface MatchSettings {
   stance: 'play' | 'watch';
   /** A17 step 3: when the lobby's table changes, Castcade closes the table open here and opens the new one; off: the tab offers Open it. */
   changeTablesForMe: boolean;
+  /** D8.10.3: the headset controllers point at the match panel and the trigger clicks (OpenXR layer 0.9.0); off: the menu keys only. */
+  vrPointer: boolean;
 }
 
 /** I11.4.2 (mirrors main/stream3d-host.ts Stream3dView): the state stream of a match on this PC. */

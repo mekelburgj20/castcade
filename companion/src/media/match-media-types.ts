@@ -283,12 +283,22 @@ export interface PanelVolume {
 
 /** D8.10: the in-game menu as the panel page draws it (built by `menuView`, match/match-menu.ts). */
 export interface PanelMenu {
-  items: Array<{ label: string; value: string | null; off: boolean }>;
+  /** D8.10.3: `adjust`: a line whose value the arrows change (a volume): the page draws − and + on it. */
+  items: Array<{ label: string; value: string | null; off: boolean; adjust?: boolean }>;
   index: number;
   note: string | null;
   /** The keys, in one line under the menu. */
   hint: string;
+  /** D8.10.3: a title over the lines when not the menu's own (the Change table page). */
+  title?: string | null;
 }
+
+/**
+ * D8.10.3 (2026-12-04): the pointer on the page's menu. `hover`: the line under it; `choose`: that line clicked;
+ * `left` / `right`: its − / + clicked; `open`: the panel clicked with no menu up. `index` is the line's place in the
+ * items the page drew and `label` its label, so a click on a menu that changed meanwhile is told from a good one.
+ */
+export type PanelMenuPoint = { kind: 'hover' | 'choose' | 'left' | 'right'; index: number; label: string } | { kind: 'open' };
 
 /** What the match controller drives (implemented by `media/rtc-host.ts`, D2). */
 export interface MatchMedia {
@@ -344,6 +354,14 @@ export interface MatchMedia {
    * new page starts without one. Absent in fakes before D8.10.
    */
   setMenu?(menu: PanelMenu | null): void;
+  /**
+   * D8.10.3 (2026-12-04): the headset's controller pointer on the panel page: `hover` / `click` at `u`, `v` (0..1 of
+   * the page) become the page's own mouse events (`webContents.sendInputEvent`), so its menu lines and buttons answer
+   * as to a mouse; null: the pointer left the page. A no-op without a page. Absent in fakes before D8.10.3.
+   */
+  pointPanel?(p: { kind: 'hover' | 'click'; u: number; v: number } | null): void;
+  /** D8.10.3: what the pointer did to the menu on the page (a line hovered, a line or one of its arrows clicked). */
+  onMenuPoint?(cb: (p: PanelMenuPoint) => void): () => void;
   /**
    * D8.12 (2026-11-15): the corner scoreboard's page (media/scoreboard-page.ts), a second small offscreen page beside
    * a headset panel that draws the scores and the session tally from the same `PanelState`. `on` is kept for the next
@@ -590,6 +608,14 @@ export interface VrOverlay {
    * and why (no layer on the pipe, a layer from before 0.8.0, or no scoreboard held in the room now).
    */
   placeScoreboard?(): ScoreboardPlaceResult;
+  /**
+   * D8.10.3 (2026-12-04), the OpenXR layer only: the controller pointer on or off (`pointer: true` on the control, to a
+   * protocol-6 layer only and only while on, so every other control is byte for byte what it was). Off: the layer adds
+   * no action set's effect: no laser, nothing held back from VPX. Kept across connections; cleared by `stop`.
+   */
+  setPointer?(on: boolean): void;
+  /** D8.10.3: what the pointer did (`CVP1` from a protocol-6 layer). */
+  onPointer?(cb: (e: VrPointerEvent) => void): () => void;
 }
 
 /** D8.12: the corner of the headset view the scoreboard sits in (the Match tab's setting; the layer's control). */
@@ -661,3 +687,12 @@ export const VR_LAYER_SCOREBOARD_MAGIC = 'CVB1';
 /** D7.5: the layer's camera frame and camera status messages (layer → companion; magic, u32 byteLength, payload). */
 export const VR_LAYER_CAMERA_FRAME_MAGIC = 'CVF1';
 export const VR_LAYER_CAMERA_STATUS_MAGIC = 'CVS1';
+/** D8.10.3: the layer's controller pointer (layer → companion, protocol 6): JSON, `{kind, u, v}` (vr-layer/README.md "The pointer"). */
+export const VR_LAYER_POINTER_MAGIC = 'CVP1';
+
+/**
+ * D8.10.3 (2026-12-04): what the layer's controller pointer did. `hover`: a hand's ray is on the panel at `u`, `v`
+ * (0..1 from the panel's top-left, as the page's pixels run); `click`: its trigger went down there; `leave`: no ray is
+ * on the panel any more; `menu`: the left controller's menu button was pressed (the menu opens or closes).
+ */
+export type VrPointerEvent = { kind: 'hover' | 'click'; u: number; v: number } | { kind: 'leave' } | { kind: 'menu' };

@@ -423,8 +423,8 @@ void control() {
   CHECK(!c.scoreboard && !c.scoreboardRoom);
   CHECK(!panelPipeReadScoreboard(R"({"mode":"hidden","scoreboard":null})", c));
   CHECK(!c.scoreboard && !c.scoreboardRoom);
-  // The hello tells the companion the layer reads these keys.
-  CHECK(kPipeProtocol == 5);
+  // The hello tells the companion the layer reads these keys (5 and on; 6 since D8.10.3 adds the pointer).
+  CHECK(kPipeProtocol >= 5);
 }
 
 }  // namespace

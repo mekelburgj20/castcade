@@ -38,6 +38,12 @@
 //       again now, where the head points). With the anchor, "offset" is measured from where the head was at the
 //       capture, in the level frame of its yaw. A protocol-4 layer leaves both keys unread and keeps the corner;
 //     any other magic: u32 byteLength + payload, skipped (every message after protocol 2 is shaped so).
+//   Protocol 6 (layer 0.9.0, D8.10.3): the control's "pointer": true turns the controller pointer on (pointer.h; absent
+//     or anything else = off, so a protocol-5 companion gets no laser and VPX keeps every trigger press), and the layer
+//     says what the controller did as "CVP1", u32 byteLength, UTF-8 JSON {"kind": "hover", "u": <0..1>, "v": <0..1>}
+//     (the ray on the panel, moved; v from the top), {"kind": "click", "u", "v"} (the trigger pressed there), {"kind":
+//     "leave"} (no ray on the panel any more) or {"kind": "menu"} (the left controller's menu button), sent only while
+//     the control asks for the pointer.
 #pragma once
 
 #include <cstddef>
@@ -58,7 +64,9 @@ constexpr const wchar_t* kPanelPipeName = L"\\\\.\\pipe\\castcade-panel";
 // message, two keys in the control's "scoreboard" ("anchor", "place"); the number tells the companion that the layer
 // in VPX reads them (it offers "place it again" only then). A protocol-4 companion sends neither and gets the
 // head-locked corner exactly as a protocol-4 layer drew it.
-constexpr uint32_t kPipeProtocol = 5;
+// Protocol 6 (D8.10.3, layer 0.9.0): the control's "pointer" and the layer's CVP1; a protocol-5 companion sends no
+// "pointer", so the layer draws no laser, holds no trigger back from VPX and sends no CVP1.
+constexpr uint32_t kPipeProtocol = 6;
 
 // No frame of a stream for this long → that stream is not live (the companion re-sends its last frame every 2 s while
 // the picture is still, so a gap this long means it stopped feeding; the SteamVR helper hides on the same rule). With
@@ -158,6 +166,10 @@ struct Control {
   // space) at a place captured from the head (layer.cpp placeScoreboard) instead of in the corner of the view. Absent
   // or anything else (a protocol-4 companion; "follows my head") = false: head-locked, exactly as 0.7.0.
   bool scoreboardRoom = false;
+  // D8.10.3 (layer 0.9.0, protocol 6), the control's "pointer": true: the controller pointer is on (layer.cpp "the
+  // pointer"): a laser and a dot where a hand's aim ray meets the panel, the trigger there a click (CVP1), and that
+  // hand's trigger held back from VPX while the ray rests on the panel. Absent or anything else = off (the default).
+  bool pointer = false;
 };
 constexpr float kScoreboardOffsetMin[3] = {0.0f, -1.0f, 0.3f};
 constexpr float kScoreboardOffsetMax[3] = {2.0f, 2.0f, 5.0f};
@@ -200,6 +212,10 @@ uint32_t panelPipeScoreboardPlaceSerial();
 // D8.12.3: the control's "scoreboard" read into `c` (its scoreboard fields only; nothing is stored or logged): what
 // applyControl does with that key. True when the object carries "place": true. Here for tools/scoreboard_place_test.cpp.
 bool panelPipeReadScoreboard(const std::string& body, Control& c);
+
+// D8.10.3: the control's "pointer" read from a control's text (true only for "pointer": true): what applyControl does
+// with that key. Here for tools/pointer_test.cpp.
+bool panelPipeReadPointer(const std::string& body);
 
 // D7.6.2: a companion is connected now (a write may succeed).
 bool panelPipeConnected();

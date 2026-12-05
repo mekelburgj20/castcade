@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_MATCH_SETTINGS, patchMatchSettings } from '../main/match-setup.js';
 import { DEFAULT_VR_VIEW, vrViewMode } from './controller.js';
-import { MENU_CHANGED_NOTE, MENU_CLOSED, awayQuestionLine, menuDrawn, cleanShortcut, endBallQuestion, menuItems, menuPress, menuSettle, menuView, readMenuKey, shortcutWords, steppedVolume, type MenuFacts, type MenuKey, type MenuLobby, type MenuState } from './match-menu.js';
+import { MENU_CHANGED_NOTE, MENU_CLOSED, MENU_TABLES_MAX, awayQuestionLine, menuDrawn, cleanShortcut, endBallQuestion, menuItems, menuPoint, menuPress, menuSettle, menuView, tablesNote, readMenuKey, shortcutWords, steppedVolume, type MenuFacts, type MenuKey, type MenuLobby, type MenuState } from './match-menu.js';
 
 const facts = (over: Partial<MenuFacts> = {}): MenuFacts => ({
   role: 'host',
@@ -181,7 +181,7 @@ describe('the in-game menu (D8.10, 2026-11-14)', () => {
     const open = run(facts(), ['menu', 'menu']).state; // on Voice volume
     const playing = facts({ phase: 'playing' });
     expect(menuView(open, menuItems(playing), 'keys')).toMatchObject({ index: 0, hint: 'keys' });
-    expect(menuView(open, menuItems(playing), 'keys')?.items[0]).toEqual({ label: 'Voice volume', value: '150 %', off: false });
+    expect(menuView(open, menuItems(playing), 'keys')?.items[0]).toEqual({ label: 'Voice volume', value: '150 %', off: false, adjust: true });
     // The chosen line is gone: the first line stands in.
     const onStart = run(facts(), ['menu']).state;
     expect(menuView(onStart, menuItems(playing), '')?.index).toBe(0);
@@ -519,5 +519,155 @@ describe("the in-game menu in a lobby (A17 step 7, 2026-11-25, alpha-match.md se
     expect(menuDrawn(MENU_CLOSED, menuItems(dana))).toBe(MENU_CLOSED);
     const moved = menuDrawn(menuPress(drawn, menuItems(dana), dana, 'down').state, menuItems(dana));
     expect(moved).toMatchObject({ at: 'cancelStart', drawn: 'Cancel the start' });
+  });
+});
+
+describe('the pointer and Change table (D8.10.3 / D8.10.4, 2026-12-04)', () => {
+  const lobby = (over: Partial<MenuLobby> = {}): MenuLobby => ({
+    opener: false,
+    stance: 'play',
+    start: { label: 'Start match', off: null },
+    announced: null,
+    newMatch: null,
+    end: null,
+    giveUp: false,
+    waitedFor: null,
+    awayQuestion: null,
+    game: '',
+    table: { name: 'Monster Bash', off: null, endsMatch: false },
+    ...over,
+  });
+  const inLobby = (l: Partial<MenuLobby> = {}, f: Partial<MenuFacts> = {}): MenuFacts => facts({ role: 'client', lobby: lobby(l), tablePick: true, ...f });
+  const ids = (f: MenuFacts) => menuItems(f).map((i) => i.id);
+  const open = (f: MenuFacts): MenuState => menuPress(MENU_CLOSED, menuItems(f), f, 'menu').state;
+  const point = (state: MenuState, f: MenuFacts, kind: 'hover' | 'choose' | 'left' | 'right', id: string) => {
+    const items = menuItems(f);
+    const index = items.findIndex((it) => it.id === id);
+    return menuPoint(state, items, f, { kind, index, label: items[index]!.label });
+  };
+  const tables = { state: 'ready' as const, list: [{ path: 'C:\\t\\Monster Bash.vpx', name: 'Monster Bash' }, { path: 'C:\\t\\Medieval Madness.vpx', name: 'Medieval Madness' }] };
+
+  it('a hover puts the cursor on the line under the pointer; a click chooses it (Start match with one click)', () => {
+    const f = inLobby();
+    const s0 = open(f);
+    const s1 = point(s0, f, 'hover', 'mic');
+    expect(s1.state.at).toBe('mic');
+    expect(s1.effect).toBeNull();
+    const start = point(s1.state, f, 'choose', 'start');
+    expect(start.effect).toEqual({ kind: 'start', anyway: false });
+    expect(start.state).toBe(MENU_CLOSED);
+    // A closed menu takes no pointing.
+    expect(point(MENU_CLOSED, f, 'choose', 'start')).toEqual({ state: MENU_CLOSED, effect: null });
+  });
+
+  it('a question stays through a hover elsewhere and is answered by its own line clicked again; another line asks its own', () => {
+    const f = inLobby();
+    const asked = point(open(f), f, 'choose', 'leave');
+    expect(asked.effect).toBeNull();
+    expect(asked.state).toMatchObject({ confirming: 'leave', note: 'Choose again to leave the lobby' });
+    const wandered = point(asked.state, f, 'hover', 'voice').state;
+    expect(wandered).toMatchObject({ at: 'voice', confirming: 'leave' });
+    expect(point(wandered, f, 'choose', 'leave').effect).toEqual({ kind: 'leave' });
+    // A click on another line never answers it.
+    const other = point(asked.state, f, 'choose', 'mic');
+    expect(other.effect).toEqual({ kind: 'mic', muted: true });
+    expect(other.state.confirming).toBeNull();
+  });
+
+  it('a volume line: its words only take the cursor; its − and + lower and raise it, without wrapping', () => {
+    const f = inLobby({}, { voice: 300 });
+    const s = open(f);
+    expect(point(s, f, 'choose', 'voice')).toMatchObject({ state: { at: 'voice' }, effect: null });
+    expect(point(s, f, 'left', 'voice').effect).toEqual({ kind: 'volume', which: 'voice', to: 275 });
+    expect(point(s, f, 'right', 'voice').effect).toBeNull(); // at the top: stays there
+    expect(menuView(s, menuItems(f), 'h')?.items.find((it) => it.label === 'Voice volume')).toMatchObject({ adjust: true });
+    expect(menuView(s, menuItems(f), 'h')?.items.find((it) => it.label === 'Microphone')).not.toHaveProperty('adjust');
+  });
+
+  it('a click on a line whose words changed under the pointer chooses nothing and says so; such a hover is ignored', () => {
+    const f = inLobby();
+    const s = open(f);
+    const items = menuItems(f);
+    const at = items.findIndex((it) => it.id === 'start');
+    expect(menuPoint(s, items, f, { kind: 'choose', index: at, label: 'Next game' })).toMatchObject({ state: { note: MENU_CHANGED_NOTE }, effect: null });
+    expect(menuPoint(s, items, f, { kind: 'choose', index: 99, label: 'Start match' }).effect).toBeNull();
+    expect(menuPoint(s, items, f, { kind: 'hover', index: at, label: 'Next game' }).state).toBe(s);
+  });
+
+  it('Start without Dana by the pointer goes with the words that were clicked', () => {
+    const f = inLobby({ announced: { without: 'Start without Dana' } });
+    const r = point(open(f), f, 'choose', 'startNow');
+    expect(r.effect).toEqual({ kind: 'start', anyway: false, now: true, without: 'Start without Dana' });
+  });
+
+  it('Change table is a lobby line between matches, off with the lobby\'s reason; not during a game nor while a start is announced', () => {
+    expect(ids(inLobby())).toEqual(['start', 'changeTable', 'stance', 'voice', 'theirTable', 'myTable', 'mic', 'leave', 'close']);
+    expect(ids(inLobby({}, { tablePick: false }))).not.toContain('changeTable');
+    expect(ids(inLobby({ table: null }))).not.toContain('changeTable');
+    expect(ids(inLobby({}, { phase: 'playing' }))).not.toContain('changeTable');
+    expect(ids(inLobby({ announced: { without: null } }))).not.toContain('changeTable');
+    expect(menuItems(inLobby({ table: { name: 'X', off: "The lobby's PC is away.", endsMatch: false } })).find((it) => it.id === 'changeTable')?.off).toBe("The lobby's PC is away.");
+    // Without a lobby (the menu of before A17) there is none.
+    expect(menuItems(facts({ tablePick: true })).map((it) => it.id)).not.toContain('changeTable');
+  });
+
+  it('Change table opens its page (the host loads the tables); a table chosen twice is picked; Back returns', () => {
+    const f = inLobby({ game: 'M1/1/between', table: { name: 'Monster Bash', off: null, endsMatch: true } });
+    const opened = point(open(f), f, 'choose', 'changeTable');
+    expect(opened.effect).toEqual({ kind: 'listTables' });
+    expect(opened.state).toMatchObject({ open: true, at: 'back', page: 'tables' });
+    // While loading: Back and Close menu, and the page says it is looking.
+    const loading = { ...f, tables: { state: 'loading' as const } };
+    expect(ids(loading)).toEqual(['back', 'close']);
+    expect(menuView(opened.state, menuItems(loading), 'h', loading.tables)).toMatchObject({ title: 'Change table', note: 'Looking for your tables…' });
+    // Loaded: the lobby's own table is marked and off; another asks first, then is picked with the lobby's game key.
+    const ready = { ...f, tables };
+    expect(ids(ready)).toEqual(['back', 'table:C:\\t\\Monster Bash.vpx', 'table:C:\\t\\Medieval Madness.vpx', 'close']);
+    const mine = menuItems(ready)[1]!;
+    expect(mine).toMatchObject({ value: 'NOW', off: "This is the lobby's table now" });
+    const now = point(opened.state, ready, 'choose', mine.id);
+    expect(now.effect).toBeNull();
+    expect(now.state.note).toBe("This is the lobby's table now");
+    const mm = 'table:C:\\t\\Medieval Madness.vpx';
+    const ask = point(opened.state, ready, 'choose', mm);
+    expect(ask.state).toMatchObject({ page: 'tables', confirming: mm, note: "Choose again: the lobby's table becomes Medieval Madness. The match that is open ends" });
+    // The keys move on the page and stay on it.
+    expect(menuPress(ask.state, menuItems(ready), ready, 'down').state.page).toBe('tables');
+    const pick = point(ask.state, ready, 'choose', mm);
+    expect(pick.effect).toEqual({ kind: 'pickTable', path: 'C:\\t\\Medieval Madness.vpx', name: 'Medieval Madness', about: 'M1/1/between' });
+    expect(pick.state).toEqual({ open: true, at: 'changeTable', confirming: null, note: 'Asking the lobby for Medieval Madness…' });
+    // Back: the menu's own lines, the cursor on Change table.
+    const back = point(opened.state, ready, 'choose', 'back');
+    expect(back.state).toEqual({ open: true, at: 'changeTable', confirming: null, note: null });
+    // The keys do the same.
+    expect(menuPress(opened.state, menuItems(ready), ready, 'choose').state).toEqual({ open: true, at: 'changeTable', confirming: null, note: null });
+  });
+
+  it('D8.10.5: Open <table> is the first line while the Match tab offers Open it, and one choose opens it', () => {
+    const f = inLobby({}, { openOffer: { table: 'Metallica' } });
+    expect(ids(f)[0]).toBe('openTable');
+    expect(menuItems(f)[0]).toMatchObject({ label: 'Open Metallica', off: null, confirm: null });
+    expect(ids(inLobby())).not.toContain('openTable');
+    const r = point(open(f), f, 'choose', 'openTable');
+    expect(r).toEqual({ state: MENU_CLOSED, effect: { kind: 'openTable', table: 'Metallica' } });
+    // The menu opens on it: one press of the choose key from the menu key.
+    expect(menuPress(open(f), menuItems(f), f, 'choose').effect).toEqual({ kind: 'openTable', table: 'Metallica' });
+  });
+
+  it('the page lists at most MENU_TABLES_MAX tables, and says when there are none or the list failed', () => {
+    const many = { state: 'ready' as const, list: Array.from({ length: 15 }, (_, i) => ({ path: `p${i}`, name: `T${i}` })) };
+    expect(ids(inLobby({}, { tables: many })).filter((id) => id.startsWith('table:'))).toHaveLength(MENU_TABLES_MAX);
+    expect(tablesNote({ state: 'ready', list: [] })).toBe('No tables yet: import one on the Tables tab');
+    expect(tablesNote({ state: 'failed', why: 'boom' })).toBe('boom');
+    expect(tablesNote(tables)).toBeNull();
+    expect(tablesNote(null)).toBeNull();
+  });
+
+  it('a game that begins while the page is open: the menu\'s own lines again, and a press there says the menu changed', () => {
+    const f = inLobby({}, { tables });
+    const onPage: MenuState = { open: true, at: 'back', confirming: null, note: null, page: 'tables' };
+    const playing = { ...f, phase: 'playing' as const };
+    expect(ids(playing)).not.toContain('back');
+    expect(menuPress(onPage, menuItems(playing), playing, 'choose').state.note).toBe(MENU_CHANGED_NOTE);
   });
 });

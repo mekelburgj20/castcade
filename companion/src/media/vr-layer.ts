@@ -54,7 +54,13 @@
  *     one control (a request like `report`, outside the dedup of controls): the layer captures the place again, where
  *     the head points. `anchor: 'head'` sends neither, so that control, and every control to a protocol-4 layer
  *     (0.7.0), is byte for byte the D8.12 one: an older layer keeps the corner on the head until VPX restarts with the
- *     new one (said once in the log), and an older companion gets the head-locked corner from the new layer.
+ *     new one (said once in the log), and an older companion gets the head-locked corner from the new layer;
+ *   - D8.10.3 (2026-12-04), pipe protocol 6, the controller pointer (vr-layer/README.md "The pointer"; the owner: "Can
+ *     we use the Quest controllers to click start match and other menu items?"): `setPointer(true)` puts `pointer: true`
+ *     on the control, to a protocol-6 layer (0.9.0) only, so every other control is byte for byte what it was. The
+ *     layer then adds its own action set to VPX's session, draws a laser from a hand whose ray is on the panel, and
+ *     sends `CVP1` messages (JSON: `hover` / `click` with the panel's `u`, `v`, `leave`, `menu`), handed to
+ *     `onPointer`. An older companion skips a `CVP1` whole (an unknown magic), and never turns the pointer on anyway.
  */
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -63,6 +69,7 @@ import { join, resolve } from 'node:path';
 import {
   VR_LAYER_CAMERA_FRAME_MAGIC,
   VR_LAYER_CAMERA_STATUS_MAGIC,
+  VR_LAYER_POINTER_MAGIC,
   VR_LAYER_SCOREBOARD_MAGIC,
   VR_LAYER_VIDEO_MAGIC,
   type LayerCameraEye,
@@ -79,6 +86,7 @@ import {
   type VideoFrameSource,
   type VrLayerBench,
   type VrOverlay,
+  type VrPointerEvent,
   type VrTestPattern,
   type VrOverlayStatus,
   type VrStereo,
@@ -99,15 +107,18 @@ export const RESTART_VPX_AFTER_MS = 20_000;
  * The pipe protocol this side speaks (vr-layer/src/panel_pipe.h kPipeProtocol); a layer without a hello is 1. D7.4: 2
  * (modes, theater). D7.5: 3 (the camera: the control's `camera`, the layer's CVF1 / CVS1). D8.12: 4 (the corner
  * scoreboard: CVB1 frames, the control's `scoreboard`). D8.12.3: 5 (the scoreboard fixed in the room: `anchor` and
- * `place` in the control's scoreboard object).
+ * `place` in the control's scoreboard object). D8.10.3: 6 (the controller pointer: the control's `pointer`, the layer's
+ * CVP1).
  */
-export const VR_LAYER_PROTOCOL = 5;
+export const VR_LAYER_PROTOCOL = 6;
 /** D7.5: the first protocol with the camera. */
 export const VR_LAYER_CAMERA_PROTOCOL = 3;
 /** D8.12: the first protocol with the corner scoreboard (layer 0.7.0). */
 export const VR_LAYER_SCOREBOARD_PROTOCOL = 4;
 /** D8.12.3: the first protocol whose layer holds the scoreboard at a place in the room and places it again (layer 0.8.0). */
 export const VR_LAYER_SCOREBOARD_ROOM_PROTOCOL = 5;
+/** D8.10.3: the first protocol whose layer points at the panel with the controllers (layer 0.9.0). */
+export const VR_LAYER_POINTER_PROTOCOL = 6;
 export const VR_LAYER_HELLO_MAGIC = 'CVH1';
 /** D7.4: the panel's place in panel mode: below the playfield's line of sight (the layer's "center" is the D7.3 one). */
 export const VR_LAYER_PANEL_POS = 'low';
@@ -144,6 +155,8 @@ export type LayerMessage =
   | { kind: 'status'; status: LayerCameraStatusMessage }
   /** D7.6.2: the layer's session report (a CVS1 with `"kind": "session"`), its facts without `kind`. */
   | { kind: 'session'; facts: Record<string, unknown> }
+  /** D8.10.3: the controller pointer (CVP1). */
+  | { kind: 'pointer'; event: VrPointerEvent }
   /** A well-shaped message this companion does not know (a newer layer): skipped whole. */
   | { kind: 'unknown'; magic: string; length: number }
   /** A known magic whose payload did not parse: skipped whole. */
@@ -229,6 +242,26 @@ export function parseSessionReport(body: Buffer): Record<string, unknown> | null
   }
 }
 
+/**
+ * D8.10.3: a CVP1 payload: `{"kind": "hover" | "click", "u", "v"}` (u, v clamped to 0..1), `{"kind": "leave"}` or
+ * `{"kind": "menu"}`. Null for anything else.
+ */
+export function parsePointer(body: Buffer): VrPointerEvent | null {
+  try {
+    const parsed: unknown = JSON.parse(body.toString('utf8'));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    const p = parsed as Record<string, unknown>;
+    if (p.kind === 'leave' || p.kind === 'menu') return { kind: p.kind };
+    if (p.kind !== 'hover' && p.kind !== 'click') return null;
+    const unit = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null);
+    const u = unit(p.u);
+    const v = unit(p.v);
+    return u === null || v === null ? null : { kind: p.kind, u, v };
+  } catch {
+    return null;
+  }
+}
+
 export interface LayerReader {
   /** The messages completed by this chunk, in order. */
   push(chunk: Buffer): LayerMessage[];
@@ -254,6 +287,10 @@ export function createLayerReader(): LayerReader {
       if (facts) return { kind: 'session', facts };
       const status = parseCameraStatus(buf);
       return status ? { kind: 'status', status } : { kind: 'bad', magic, reason: 'the status is not JSON with a camera state' };
+    }
+    if (magic === VR_LAYER_POINTER_MAGIC) {
+      const event = parsePointer(buf);
+      return event ? { kind: 'pointer', event } : { kind: 'bad', magic, reason: 'the pointer message is not JSON with a known kind' };
     }
     return { kind: 'unknown', magic, length: buf.length };
   };
@@ -473,6 +510,12 @@ export function createVrLayerOverlay(opts: VrLayerOverlayOptions): VrOverlay {
   /** D8.12.3: where the scoreboard is held (`room` rides on a protocol-5 control; `head` is the D8.12 control as it was). */
   let scoreAnchor: ScoreboardAnchor = 'head';
   let oldRoomLogged = false;
+  /** D8.10.3: the controller pointer asked (on the control of a protocol-6 layer only), its listeners. */
+  let pointer = false;
+  let oldPointerLogged = false;
+  const pointerListeners = new Set<(e: VrPointerEvent) => void>();
+  /** D8.10.3: the first click of a connection is logged (the rig test's proof), the rest not. */
+  let pointerClicked = false;
   /** D7.4: what the match host asked for; the layer's own default (before any control) is the panel too. */
   let mode: VrViewMode = 'panel';
   let stereo: VrStereo = 'mono';
@@ -634,6 +677,8 @@ export function createVrLayerOverlay(opts: VrLayerOverlayOptions): VrOverlay {
       // D10.3: the decoded picture's ring only while the match host set one, to a protocol-3 layer only (§6.5).
       ...(protocol >= VR_LAYER_CAMERA_PROTOCOL && videoRing ? { video: { ring: videoRing } } : {}),
       ...(board ? { scoreboard: board } : {}),
+      // D8.10.3: the controller pointer only while on, to a protocol-6 layer only.
+      ...(protocol >= VR_LAYER_POINTER_PROTOCOL && pointer ? { pointer: true } : {}),
     };
     const text = JSON.stringify(body);
     if (text === lastControl && !report && !place) return false;
@@ -654,7 +699,8 @@ export function createVrLayerOverlay(opts: VrLayerOverlayOptions): VrOverlay {
     const eye = protocol >= VR_LAYER_CAMERA_PROTOCOL && eyes ? `, the sender's eyes (crop ${eyes[0]!.rect[2]}x${eyes[0]!.rect[3]} at ${eyes[0]!.rect[0]},${eyes[0]!.rect[1]} / ${eyes[1]!.rect[0]},${eyes[1]!.rect[1]} of ${eyes[0]!.render[0]}x${eyes[0]!.render[1]})` : '';
     const tuned = protocol >= VR_LAYER_CAMERA_PROTOCOL ? tuneWords(tune, feather) : '';
     const score = protocol >= VR_LAYER_SCOREBOARD_PROTOCOL && scoreCorner ? `, scoreboard ${scoreCorner}${room ? ', fixed in the room' : ''}${scorePlace ? ` at ${scorePlace.offset.join(', ')} m, ${scorePlace.widthM} m wide` : ''}` : '';
-    opts.log(`vr-layer: mode ${mode} (${stereo}${mode === 'panel' ? `, panel ${VR_LAYER_PANEL_POS}` : ''}${cam}${pat}${ring}${eye}${tuned}${score})`);
+    const point = protocol >= VR_LAYER_POINTER_PROTOCOL && pointer ? ', controller pointer' : '';
+    opts.log(`vr-layer: mode ${mode} (${stereo}${mode === 'panel' ? `, panel ${VR_LAYER_PANEL_POS}` : ''}${cam}${pat}${ring}${eye}${tuned}${score}${point})`);
     if (protocol >= VR_LAYER_CAMERA_PROTOCOL && cameraReq && camera.state !== 'on') setCameraStatus({ state: 'asked', why: null });
     return true;
   };
@@ -665,15 +711,29 @@ export function createVrLayerOverlay(opts: VrLayerOverlayOptions): VrOverlay {
       case 'hello': {
         if (protocol >= 2) return; // a second hello on one connection: not a thing
         protocol = m.protocol;
-        opts.log(`vr-layer: the layer speaks pipe protocol ${m.protocol}${m.protocol >= VR_LAYER_SCOREBOARD_ROOM_PROTOCOL ? ' (modes, theater, camera, scoreboard, scoreboard in the room)' : m.protocol >= VR_LAYER_SCOREBOARD_PROTOCOL ? ' (modes, theater, camera, scoreboard)' : m.protocol >= VR_LAYER_CAMERA_PROTOCOL ? ' (modes, theater, camera)' : m.protocol >= 2 ? ' (modes, theater)' : ''}`);
+        opts.log(`vr-layer: the layer speaks pipe protocol ${m.protocol}${m.protocol >= VR_LAYER_POINTER_PROTOCOL ? ' (modes, theater, camera, scoreboard, scoreboard in the room, controller pointer)' : m.protocol >= VR_LAYER_SCOREBOARD_ROOM_PROTOCOL ? ' (modes, theater, camera, scoreboard, scoreboard in the room)' : m.protocol >= VR_LAYER_SCOREBOARD_PROTOCOL ? ' (modes, theater, camera, scoreboard)' : m.protocol >= VR_LAYER_CAMERA_PROTOCOL ? ' (modes, theater, camera)' : m.protocol >= 2 ? ' (modes, theater)' : ''}`);
         if (cameraReq && m.protocol < VR_LAYER_CAMERA_PROTOCOL && !oldCameraLogged) {
           oldCameraLogged = true;
           opts.log(`vr-layer: the camera is asked, but the layer in VPX speaks pipe protocol ${m.protocol} (before the layer camera): the screen capture stays until VPX restarts with the new layer`);
+        }
+        if (pointer && m.protocol < VR_LAYER_POINTER_PROTOCOL && !oldPointerLogged) {
+          oldPointerLogged = true;
+          opts.log(`vr-layer: the controller pointer is on, but the layer in VPX speaks pipe protocol ${m.protocol} (before the pointer): the menu keys only until VPX restarts with the new layer`);
         }
         sendControl();
         updateVideo();
         updateScoreboard();
         notifyBench();
+        return;
+      }
+      case 'pointer': {
+        if (!pointer) return; // the layer had not read the control that turned it off yet
+        if (m.event.kind === 'click' && !pointerClicked) {
+          pointerClicked = true;
+          opts.log(`vr-layer: the first controller click on the panel this connection, at ${m.event.u.toFixed(3)}, ${m.event.v.toFixed(3)}`);
+        }
+        if (m.event.kind === 'menu') opts.log('vr-layer: the controller\'s menu button');
+        for (const l of [...pointerListeners]) l(m.event);
         return;
       }
       case 'session': {
@@ -788,6 +848,7 @@ export function createVrLayerOverlay(opts: VrLayerOverlayOptions): VrOverlay {
       spoke = false;
       sessionAt = null;
       lastControl = null;
+      pointerClicked = false;
       opts.log(`vr-layer: connected to the layer in VPX (${pipePath})`);
       set('showing');
       writer.attach(sock);
@@ -863,6 +924,7 @@ export function createVrLayerOverlay(opts: VrLayerOverlayOptions): VrOverlay {
     setCameraStatus({ state: 'off', why: null, api: null, source: null, size: null, lastFrameAt: null, frames: 0 });
     test = null; // D7.6.1: a test picture never outlives the overlay (the next match starts without it)
     videoRing = null; // D10.3: nor does the ring (the match host sets it again for the next match)
+    pointer = false; // D8.10.3: nor does the pointer (the match host turns it on again)
     set('stopped');
     notifyBench();
   };
@@ -1052,6 +1114,23 @@ export function createVrLayerOverlay(opts: VrLayerOverlayOptions): VrOverlay {
       if (!isConnected() || !spoke) return 'not_connected';
       if (protocol < VR_LAYER_SCOREBOARD_ROOM_PROTOCOL) return 'old_layer';
       return sendControl({ place: true }) ? 'placed' : 'not_connected';
+    },
+
+    // D8.10.3: the controller pointer.
+    setPointer(on) {
+      if (on === pointer) return;
+      pointer = on;
+      opts.log(`vr-layer: controller pointer ${on ? 'on' : 'off'}${on && !(isConnected() && protocol >= VR_LAYER_POINTER_PROTOCOL) ? ' (sent once a protocol-6 layer is connected)' : ''}`);
+      if (on && isConnected() && spoke && protocol < VR_LAYER_POINTER_PROTOCOL && !oldPointerLogged) {
+        oldPointerLogged = true;
+        opts.log(`vr-layer: the layer in VPX speaks pipe protocol ${protocol} (before the pointer): the menu keys only until VPX restarts with the new layer`);
+      }
+      sendControl();
+    },
+
+    onPointer(cb) {
+      pointerListeners.add(cb);
+      return () => void pointerListeners.delete(cb);
     },
 
     onBench(cb) {

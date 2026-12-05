@@ -144,6 +144,13 @@ export interface MatchSettings {
    * an Open it button and nothing closes by itself.
    */
   changeTablesForMe: boolean;
+  /**
+   * D8.10.3 (2026-12-04, the owner: "Can we use the Quest controllers to click start match and other menu items?"): on
+   * (the default), the headset's controllers point at the match panel on an OpenXR layer rig: a laser from the hand
+   * whose ray is on the panel, the trigger clicks there, the left controller's menu button opens and closes the menu.
+   * While a ray is on the panel its trigger does not reach VPX. Off: the menu keys only. Needs layer 0.9.0 in VPX.
+   */
+  vrPointer: boolean;
 }
 
 export const DEFAULT_MATCH_SETTINGS: MatchSettings = {
@@ -188,6 +195,8 @@ export const DEFAULT_MATCH_SETTINGS: MatchSettings = {
   stance: 'play',
   // A17 step 3 (2026-11-25)
   changeTablesForMe: true,
+  // D8.10.3 (2026-12-04)
+  vrPointer: true,
 };
 
 /** D8.1: the current `settingsVersion`; a saved file below it is migrated once at load (`loadMatchSettings`). */
@@ -308,6 +317,8 @@ export function patchMatchSettings(current: MatchSettings, patch: unknown): Matc
   if (p.stance === 'play' || p.stance === 'watch') next.stance = p.stance;
   // A17 step 3: a boolean; anything else keeps the current value.
   if (typeof p.changeTablesForMe === 'boolean') next.changeTablesForMe = p.changeTablesForMe;
+  // D8.10.3: a boolean; anything else keeps the current value.
+  if (typeof p.vrPointer === 'boolean') next.vrPointer = p.vrPointer;
   return next;
 }
 

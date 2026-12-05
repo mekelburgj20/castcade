@@ -36,6 +36,24 @@
  * microphone as before, End my ball, Give up this game, End match (between games; on the lobby's PC during a game:
  * End match for everyone), the lobby PC's answers about a player who is away, and Leave lobby (the lobby's PC:
  * Close lobby). Without `lobby` in the facts the menu is the one it was. The table is changed on the Match tab only.
+ *
+ * D8.10.3 (2026-12-04, the owner: "when in VR, I want to easily start the match. Can we use the Quest controllers to
+ * click start match and other menu items?"): the headset's controllers point at the panel (the OpenXR layer's laser)
+ * and the trigger clicks; the page turns that into its own mouse events, and a line under the pointer, or one clicked,
+ * comes here as `menuPoint`: a hover puts the cursor on that line (a question on screen stays: the next click on its
+ * line answers it), a click chooses it, and a volume line's − and + lower and raise it. A click is checked against the
+ * line's words as the page drew them: the lines may have changed under the pointer, and then nothing is chosen.
+ *
+ * D8.10.4 (2026-12-04, the same request: "Change table"): in a lobby between matches, the line **Change table** opens
+ * a page of the menu (`MenuState.page`) with this PC's recent tables (`MenuFacts.tables`, which the match host loads
+ * when the page opens); a table chosen twice becomes the lobby's table, as the Match tab's pick does (one-step.ts
+ * `pick`), and every PC follows it. Back returns to the menu. Not during a game, nor while a start is announced.
+ *
+ * D8.10.5 (2026-12-04, after Krobs quit his table to VPX's editor once a match had ended, in the headset, and could see
+ * Castcade's Open it only on the desktop Match tab: he opened the table from VPX's file dialog, which is not the
+ * Castcade build's 3D mode, so the lobby fell back to 2D video for both): **Open <table>**, the first line of a lobby's
+ * menu whenever this PC's Match tab offers Open it for the lobby's table (one step's change `offered`), does what that
+ * button does (one-step.ts `openPick`).
  */
 
 import type { PanelMenu } from '../media/match-media-types.js';
@@ -73,7 +91,13 @@ export type MenuItemId =
   | 'awayWait'
   | 'awayEnd'
   | 'awayPlayOn'
-  | 'playOn';
+  | 'playOn'
+  // D8.10.4: the Change table line, its page's Back, and one line per table, by its path.
+  | 'changeTable'
+  | 'back'
+  // D8.10.5: Open <the lobby's table>, as the Match tab's Open it.
+  | 'openTable'
+  | `table:${string}`;
 export type MenuVolume = 'voice' | 'theirTable' | 'myTable';
 
 /** What the match host knows that decides the menu's lines. */
@@ -109,7 +133,22 @@ export interface MenuFacts {
    * menu as it was.
    */
   lobby?: MenuLobby | null;
+  /**
+   * D8.10.4: this PC can list its tables for the Change table page (the match host was given the lists). False or
+   * absent: no Change table line.
+   */
+  tablePick?: boolean;
+  /** D8.10.4: the Change table page's tables, as the match host has loaded them (absent: not loaded). */
+  tables?: MenuTables | null;
+  /** D8.10.5: the lobby's table that this PC's Match tab offers to open (Open it); null or absent: no offer. */
+  openOffer?: { table: string } | null;
 }
+
+/** D8.10.4: this PC's recent tables for the Change table page. */
+export type MenuTables = { state: 'loading' } | { state: 'ready'; list: ReadonlyArray<{ path: string; name: string }> } | { state: 'failed'; why: string };
+
+/** D8.10.4: how many of this PC's tables the page lists (the most recently played first): a page of the menu, not a library. */
+export const MENU_TABLES_MAX = 10;
 
 /** A17 step 7: what the match host knows of the lobby that decides the menu's lines. */
 export interface MenuLobby {
@@ -143,6 +182,11 @@ export interface MenuLobby {
   waitedFor: string | null;
   /** The lobby's PC: that player is up, out of reach and still seen playing: the three answers, and the score their ball would end at. */
   awayQuestion: { name: string; score: number } | null;
+  /**
+   * D8.10.4: the lobby's table: its name (null: none yet), why it cannot be changed now (null: it can), and whether a
+   * change ends the open match. Absent: no Change table line.
+   */
+  table?: { name: string | null; off: string | null; endsMatch: boolean } | null;
 }
 
 export interface MenuItem {
@@ -261,6 +305,35 @@ function commonItems(f: MenuFacts, items: MenuItem[], subject: string | null = n
   if (f.endBall) items.push({ id: 'endBall', label: 'End my ball', value: null, off: null, confirm: endBallQuestion(f.endBall), ...(subject !== null ? { subject } : {}) });
 }
 
+/** D8.10.4: the Change table page: Back, this PC's tables (the lobby's own marked, and off), Close menu. */
+function tableItems(t: MenuTables, table: NonNullable<MenuLobby['table']>, subject: string): MenuItem[] {
+  const items: MenuItem[] = [{ id: 'back', label: 'Back', value: null, off: null, confirm: null }];
+  if (t.state === 'ready') {
+    const now = (table.name ?? '').trim().toLowerCase();
+    for (const x of t.list.slice(0, MENU_TABLES_MAX)) {
+      const current = now !== '' && x.name.trim().toLowerCase() === now;
+      items.push({
+        id: `table:${x.path}`,
+        label: x.name,
+        value: current ? 'NOW' : null,
+        off: current ? "This is the lobby's table now" : table.off,
+        confirm: `Choose again: the lobby's table becomes ${x.name}${table.endsMatch ? '. The match that is open ends' : ''}`,
+        subject,
+      });
+    }
+  }
+  items.push({ id: 'close', label: 'Close menu', value: null, off: null, confirm: null });
+  return items;
+}
+
+/** D8.10.4: the note under the Change table page for the tables as loaded (null: the list is there, nothing to say). */
+export function tablesNote(t: MenuTables | null | undefined): string | null {
+  if (!t) return null;
+  if (t.state === 'loading') return 'Looking for your tables…';
+  if (t.state === 'failed') return t.why;
+  return t.list.length === 0 ? 'No tables yet: import one on the Tables tab' : null;
+}
+
 /** A17 step 7 (alpha-match.md section 11.9): the menu of a member of a lobby, top to bottom. */
 function lobbyItems(f: MenuFacts, l: MenuLobby): MenuItem[] {
   const items: MenuItem[] = [];
@@ -271,6 +344,11 @@ function lobbyItems(f: MenuFacts, l: MenuLobby): MenuItem[] {
   }
   const game = f.phase === 'playing' || f.phase === 'paused';
   const subject = l.game ?? '';
+  // D8.10.4: the Change table page, while it is open and a table may be picked from it.
+  const picking = f.tablePick === true && l.table != null && !game && !l.announced;
+  if (picking && f.tables != null) return tableItems(f.tables, l.table!, subject);
+  // D8.10.5: the lobby's table, offered on the Match tab, opened from the headset: the first line, where the menu opens.
+  if (f.openOffer) items.push({ id: 'openTable', label: `Open ${f.openOffer.table}`, value: null, off: null, confirm: null });
   if (l.awayQuestion) {
     const who = shortName(l.awayQuestion.name, 16);
     items.push({ id: 'awayWait', label: `Keep waiting for ${who}`, value: null, off: null, confirm: null });
@@ -297,6 +375,8 @@ function lobbyItems(f: MenuFacts, l: MenuLobby): MenuItem[] {
       items.push({ id: 'newMatch', label: 'Start a new match', value: null, off: null, confirm: w.length > 0 ? `${w.join(' · ')}. Choose again to start anyway: the open match ends` : 'Choose again: the open match ends', subject });
     }
   }
+  // D8.10.4: the lobby's next table, picked in the headset; off with the lobby's own reason (its PC is away, ...).
+  if (picking) items.push({ id: 'changeTable', label: 'Change table', value: null, off: l.table!.off, confirm: null });
   items.push({ id: 'stance', label: 'Play or watch', value: l.stance === 'play' ? 'PLAY' : 'WATCH', off: null, confirm: null });
   commonItems(f, items, subject);
   if (l.giveUp) items.push({ id: 'giveUp', label: 'Give up this game', value: null, off: null, confirm: 'Choose again to give up this game', subject });
@@ -332,6 +412,8 @@ export interface MenuState {
   confirmFor?: number | null;
   /** The review of PR 136: what the question on screen was asked about (`MenuItem.subject`; absent: nothing that changes). */
   confirmSubject?: string | null;
+  /** D8.10.4: the page of the menu that is open: `tables` (Change table); absent or null: the menu's own lines. */
+  page?: 'tables' | null;
 }
 
 export const MENU_CLOSED: MenuState = { open: false, at: null, confirming: null, note: null };
@@ -373,6 +455,8 @@ export function menuLobbyOf(
     giveUp: boolean;
     waitedFor: { name: string } | null;
     awayQuestion: { name: string; score: number } | null;
+    /** D8.10.4: the lobby's table (controller.ts `LobbyStatus.table`). */
+    table?: { name: string | null; off: string | null; endsMatch: boolean } | null;
   },
   opener: boolean,
 ): MenuLobby {
@@ -389,6 +473,7 @@ export function menuLobbyOf(
     giveUp: l.giveUp,
     waitedFor: l.waitedFor?.name ?? null,
     awayQuestion: l.awayQuestion ? { name: l.awayQuestion.name, score: l.awayQuestion.score } : null,
+    ...(l.table ? { table: { name: l.table.name, off: l.table.off, endsMatch: l.table.endsMatch } } : {}),
   };
 }
 
@@ -415,7 +500,13 @@ export type MenuEffect =
   | { kind: 'placeScoreboard' }
   /** A17 step 4: this player's own ball ends now, by hand. */
   | { kind: 'endBall'; grantSeq?: number }
-  | { kind: 'leave' };
+  | { kind: 'leave' }
+  /** D8.10.5: Open it, as on the Match tab, for the table the offer named. */
+  | { kind: 'openTable'; table: string }
+  /** D8.10.4: the Change table page opened: the match host loads this PC's tables into `MenuFacts.tables`. */
+  | { kind: 'listTables' }
+  /** D8.10.4: make this table of this PC's the lobby's table; `about`: the lobby's game key the question was asked in. */
+  | { kind: 'pickTable'; path: string; name: string; about: string };
 
 /**
  * The index of the chosen line among `items`, for the picture of the menu (the first line when the chosen one is
@@ -448,8 +539,11 @@ function stillAsked(state: MenuState, item: MenuItem | undefined): boolean {
 export function menuSettle(state: MenuState, items: readonly MenuItem[]): MenuState {
   if (!state.open || state.confirming === null || state.confirming === 'endBall') return state;
   if (stillAsked(state, items.find((it) => it.id === state.confirming))) return state;
-  return { open: true, at: state.at, confirming: null, note: null };
+  return { open: true, at: state.at, confirming: null, note: null, ...onPage(state) };
 }
+
+/** D8.10.4: the page a new state keeps (absent on the menu's own lines, so their states are what they were). */
+const onPage = (state: MenuState): { page?: 'tables' } => (state.page === 'tables' ? { page: 'tables' } : {});
 
 /** A volume one press away: `wrap` (the choose key, which only goes up) starts again at the lowest after the highest. */
 export function steppedVolume(which: MenuVolume, from: number, dir: 1 | -1, wrap: boolean): number {
@@ -467,16 +561,16 @@ export function menuPress(state: MenuState, items: readonly MenuItem[], facts: M
   if (items.length === 0) return { state: MENU_CLOSED, effect: null };
   // The review of PR 136: the line the cursor was on is gone (the lines changed under it). Whatever the key, the
   // press only puts the cursor on the first line and says so: a choose never lands on a line that was not chosen.
-  if (!items.some((it) => it.id === state.at)) return { state: { open: true, at: items[0]!.id, confirming: null, note: MENU_CHANGED_NOTE }, effect: null };
+  if (!items.some((it) => it.id === state.at)) return { state: { open: true, at: items[0]!.id, confirming: null, note: MENU_CHANGED_NOTE, ...onPage(state) }, effect: null };
   const i = menuIndex(state, items);
   const move = (by: number): { state: MenuState; effect: null } => ({
-    state: { open: true, at: items[(i + by + items.length) % items.length]!.id, confirming: null, note: null },
+    state: { open: true, at: items[(i + by + items.length) % items.length]!.id, confirming: null, note: null, ...onPage(state) },
     effect: null,
   });
   if (key === 'menu' || key === 'down') return move(1);
   if (key === 'up') return move(-1);
   const item = items[i]!;
-  const here: MenuState = { open: true, at: item.id, confirming: null, note: null };
+  const here: MenuState = { open: true, at: item.id, confirming: null, note: null, ...onPage(state) };
   if (isVolume(item.id)) {
     const from = facts[item.id];
     const to = steppedVolume(item.id, from, key === 'left' ? -1 : 1, key === 'choose');
@@ -536,7 +630,19 @@ export function menuPress(state: MenuState, items: readonly MenuItem[], facts: M
     case 'leaveGame':
     case 'closeLobby':
       return { state: MENU_CLOSED, effect: { kind: 'leave' } };
+    // D8.10.4: the Change table page: in on Back's line (the list comes a moment later), out on the Change table line.
+    case 'changeTable':
+      return { state: { open: true, at: 'back', confirming: null, note: null, page: 'tables' }, effect: { kind: 'listTables' } };
+    case 'back':
+      return { state: { open: true, at: 'changeTable', confirming: null, note: null }, effect: null };
+    case 'openTable':
+      // The menu closes: the table comes up in the headset.
+      return { state: MENU_CLOSED, effect: { kind: 'openTable', table: facts.openOffer?.table ?? item.label.replace(/^Open /, '') } };
     default:
+      if (item.id.startsWith('table:')) {
+        // The menu stays open on its own lines: the lobby's answer comes back there (the match host's note).
+        return { state: { open: true, at: 'changeTable', confirming: null, note: `Asking the lobby for ${item.label}…` }, effect: { kind: 'pickTable', path: item.id.slice('table:'.length), name: item.label, about: item.subject ?? '' } };
+      }
       return { state: MENU_CLOSED, effect: null };
   }
 }
@@ -555,16 +661,46 @@ export function readMenuKey(gapMs: number | null): 'single' | 'double' | 'repeat
   return gapMs < MENU_REPEAT_MS ? 'repeat' : 'double';
 }
 
-export function menuView(state: MenuState, items: readonly MenuItem[], hint: string): PanelMenu | null {
+export function menuView(state: MenuState, items: readonly MenuItem[], hint: string, tables?: MenuTables | null): PanelMenu | null {
   if (!state.open) return null;
   // A note that belongs to a line which is gone is not shown over another line.
   const here = items.some((it) => it.id === state.at);
+  // D8.10.4: the Change table page (its Back line is there only on it); the list's own word when nothing else is said.
+  const tablesPage = items.some((it) => it.id === 'back');
+  const note = here || state.note === MENU_CHANGED_NOTE ? state.note : null;
   return {
-    items: items.map((it) => ({ label: it.label, value: it.value, off: it.off !== null })),
+    // D8.10.3: a volume line has − and + on the page (`adjust`); the other lines are as they were.
+    items: items.map((it) => ({ label: it.label, value: it.value, off: it.off !== null, ...(isVolume(it.id) ? { adjust: true } : {}) })),
     index: menuIndex(state, items),
-    note: here || state.note === MENU_CHANGED_NOTE ? state.note : null,
+    note: note ?? (tablesPage ? tablesNote(tables) : null),
     hint,
+    ...(tablesPage ? { title: 'Change table' } : {}),
   };
+}
+
+/** D8.10.3: what the pointer did on the page's menu (`PanelMenuPoint` without `open`, which the match host answers). */
+export type MenuPoint = { kind: 'hover' | 'choose' | 'left' | 'right'; index: number; label: string };
+
+/**
+ * D8.10.3: the controller pointer on the menu (the file header). A hover puts the cursor on the line under the pointer
+ * and keeps a question on screen (its line clicked again answers it); a click on a line is that line's choose, and on
+ * a volume line's − or + its Left or Right. The line is found by its place and checked by its words as the page drew
+ * them: a line that is not there with those words (the menu changed under the pointer) is not chosen, and the press
+ * says so. A click on a volume line's words only puts the cursor there (its − and + change it).
+ */
+export function menuPoint(state: MenuState, items: readonly MenuItem[], facts: MenuFacts, p: MenuPoint): { state: MenuState; effect: MenuEffect | null } {
+  if (!state.open) return { state, effect: null };
+  const item = items[p.index];
+  if (item === undefined || item.label !== p.label) {
+    if (p.kind === 'hover') return { state, effect: null };
+    return { state: { open: true, at: state.at, confirming: null, note: MENU_CHANGED_NOTE, ...onPage(state) }, effect: null };
+  }
+  // The cursor on that line; a question on screen is kept (its own line answers it, any other asks its own).
+  const at: MenuState = state.at === item.id ? state : { ...state, at: item.id };
+  if (p.kind === 'hover') return { state: at, effect: null };
+  if (p.kind === 'choose' && isVolume(item.id)) return { state: at, effect: null };
+  // The words the click was made on are what it is about (the final review, finding 12: `drawn`).
+  return menuPress({ ...at, drawn: item.label }, items, facts, p.kind);
 }
 
 /**

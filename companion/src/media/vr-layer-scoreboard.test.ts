@@ -93,7 +93,7 @@ afterEach(() => vi.useRealTimers());
 
 describe('createVrLayerOverlay: the corner scoreboard (D8.12)', () => {
   it('protocol 4 is the first with the scoreboard, and its frames are CVB1; this side speaks 5 since D8.12.3 (the scoreboard in the room)', () => {
-    expect(VR_LAYER_PROTOCOL).toBe(5);
+    expect(VR_LAYER_PROTOCOL).toBe(6); // D8.10.3: the controller pointer
     expect(VR_LAYER_SCOREBOARD_PROTOCOL).toBe(4);
     expect(VR_LAYER_SCOREBOARD_ROOM_PROTOCOL).toBe(5);
     expect(VR_LAYER_SCOREBOARD_MAGIC).toBe('CVB1');

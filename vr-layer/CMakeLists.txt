@@ -35,7 +35,14 @@ cmake_minimum_required(VERSION 3.20)
 # 0.8.1: D8.12.3.2, the board puts itself back in view: a scoreboard in the room that has been out of view for 8 s (more
 #        than 90 degrees to the side of where the head faces, or twice as far away as it was placed) is placed again by
 #        the corner rule from the head as it is then. The layer's own doing: no message, no key, pipe protocol stays 5.
-project(castcade_vr_layer VERSION 0.8.1 LANGUAGES CXX)
+# 0.9.0: D8.10.3, pipe protocol 6: the controller pointer. The layer adds its own action set to VPX's session (each
+#        hand's aim pose and trigger, the left menu button; hooks on xrSuggestInteractionProfileBindings,
+#        xrAttachSessionActionSets, xrSyncActions, xrGetActionStateBoolean / Float), and while the control says
+#        "pointer": true it draws a laser and a dot where a hand points at the panel and sends CVP1 hover / click /
+#        leave / menu; that hand's trigger is held back from VPX while its ray rests on the panel. A protocol-5
+#        companion sends no "pointer" and gets the panel exactly as 0.8.1 drew it. tools/pointer_test.exe (not shipped)
+#        checks src/pointer.h and the control's "pointer" in every build.
+project(castcade_vr_layer VERSION 0.9.0 LANGUAGES CXX)
 
 # D7.3.3: which build this is, on the layer's "loaded in" log line (CI passes the tag on tag pushes, else the short sha),
 # so a VPX that kept an older dll is visible in castcade-vr-layer.log. A local build says "dev".
@@ -103,6 +110,16 @@ target_compile_features(scoreboard_place_test PRIVATE cxx_std_17)
 target_compile_definitions(scoreboard_place_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(scoreboard_place_test PRIVATE /W4 /permissive- /utf-8 /EHsc "$<$<CONFIG:Release>:/O2>")
 add_custom_command(TARGET scoreboard_place_test POST_BUILD COMMAND scoreboard_place_test COMMENT "scoreboard_place_test: the scoreboard's place in the room")
+
+# D8.10.3: pointer_test.exe, the checks of the controller pointer that need no headset: the ray against the panel, the
+# laser's pose, which press is a click and when VPX must not see the trigger (src/pointer.h), and the control's
+# "pointer" (src/panel_pipe.cpp). Run after it links, like scoreboard_place_test; never shipped.
+add_executable(pointer_test tools/pointer_test.cpp src/panel_pipe.cpp src/layer_log.cpp)
+target_include_directories(pointer_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_features(pointer_test PRIVATE cxx_std_17)
+target_compile_definitions(pointer_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(pointer_test PRIVATE /W4 /permissive- /utf-8 /EHsc "$<$<CONFIG:Release>:/O2>")
+add_custom_command(TARGET pointer_test POST_BUILD COMMAND pointer_test COMMENT "pointer_test: the controller pointer")
 
 # The manifest and THIRD-PARTY.md beside the dll, so build/Release/ is the shippable set as-is (CI zips it; the
 # companion's dev fallback registers the json from there).

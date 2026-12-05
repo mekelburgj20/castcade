@@ -1119,6 +1119,11 @@ async function main(): Promise<void> {
     matchHost = createMatchHost({
       // I11.4.15: a host says its table's objects with its fingerprint, so a joining PC can pick a copy 3D works with.
       tableObjects: (vpxPath) => tableObjects.objectsOf(vpxPath),
+      // D8.10.4: the headset menu's Change table page: one step's recent tables and its pick (one step is made below).
+      tablePicker: () => {
+        const os = oneStep;
+        return os ? { tables: () => os.tables(), pick: (path, about) => os.pick(path, about), openOffered: () => os.openPick() } : null;
+      },
       file: join(userData, 'match.json'),
       keysFile: join(userData, 'match-keys.json'),
       witness: host,
@@ -1249,6 +1254,8 @@ async function main(): Promise<void> {
       });
       oneStep.onStatus((st) => {
         if (win && !win.isDestroyed()) win.webContents.send(IPC.launchStatusEvent, st);
+        // D8.10.5: the Match tab's Open it is a line of the headset menu too.
+        mh.setOpenOffer?.(st.change?.state === 'offered' ? { table: st.change.table } : null);
       });
       logger.info(registerLinkProtocol(app, { packaged: app.isPackaged, execPath: process.execPath, devEntry: !app.isPackaged && process.env.CASTCADE_REGISTER_LINKS === '1' && argv[0] ? resolve(argv[0]) : null }));
     } catch (e) {

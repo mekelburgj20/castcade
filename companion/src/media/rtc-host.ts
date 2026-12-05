@@ -55,10 +55,10 @@ import type { Logger } from '../main/log.js';
 import { CoverGate, fitWarning, matchScreenSource, sameCrop, screenCropFor, type ScreenDisplay, type ScreenTarget } from './capture-crop.js';
 import { isVpxExe, type FocusChange, type FocusWatch } from './focus-watch.js';
 import { cameraEyeFor, cameraEyesWords, cameraFrameEyes, cameraRequestFor, cameraStopReason, cameraViewWords, cameraWatch, createFrameSlot, decideCamera, LAYER_CAMERA_EYE_HEIGHT, type CameraDecision, type CameraDecisionInput, type CameraEyesSetting, type CameraSourceSetting, type CameraViewSetting } from './layer-camera.js';
-import type { LayerCameraEyeGeometry, LayerCameraEyeSide, LayerCameraFrame, LayerCameraRequest, MatchMedia, MatchPlayerId, MediaSignal, MediaSignalling, MediaStatus, PanelFrame, PanelFrameSource, PanelMenu, PanelState, PanelVolume, TableAudioFlags, VideoFrame, VideoFrameSource, VrOverlay, VrStereo } from './match-media-types.js';
+import type { LayerCameraEyeGeometry, LayerCameraEyeSide, LayerCameraFrame, LayerCameraRequest, MatchMedia, MatchPlayerId, MediaSignal, MediaSignalling, MediaStatus, PanelFrame, PanelFrameSource, PanelMenu, PanelMenuPoint, PanelState, PanelVolume, TableAudioFlags, VideoFrame, VideoFrameSource, VrOverlay, VrStereo } from './match-media-types.js';
 import { describeIce, iceServers, type MediaSettingsStore } from './media-settings.js';
 import { placePanel, type PanelSide, type Rect } from './panel-placement.js';
-import { MIC_LIST_CHANNEL, PANEL_CHANNELS, PANEL_VIDEO, VIDEO_FEED_MAX, cameraCapture, isCameraCapture, micListPageHtml, pageLogLine, panelPageHtml, videoBitrateFor, type MicDevice, type PanelAttach, type PanelBench, type PanelBenchFrame, type PanelCameraFrame, type PanelCapture, type PanelPageStatus } from './panel-page.js';
+import { MIC_LIST_CHANNEL, PANEL_CHANNELS, PANEL_VIDEO, VIDEO_FEED_MAX, cameraCapture, isCameraCapture, menuPointOf, micListPageHtml, pageLogLine, panelPageHtml, videoBitrateFor, type MicDevice, type PanelAttach, type PanelBench, type PanelBenchFrame, type PanelCameraFrame, type PanelCapture, type PanelPageStatus } from './panel-page.js';
 import { SCOREBOARD_CHANNEL, SCOREBOARD_READY_CHANNEL, SCOREBOARD_SIZE, scoreboardPageHtml } from './scoreboard-page.js';
 import { FRAME_SAVE_GRACE_MS, FRAME_SAVE_MAX, FRAME_SAVE_MS, createFrameSaver, playbackIndex, receivedFrameFrom, savedLine, type FrameSaver, type Playback, type SaveFramesResult } from './frame-clip.js';
 import { benchReadout, benchReportFrom, benchWords, type BenchPageReport, type BenchPath, type BenchSource } from './bench.js';
@@ -195,6 +195,9 @@ export interface RtcHost extends MatchMedia {
   setVolume(volume: PanelVolume): void;
   /** D8.10 (2026-11-14): the in-game menu over the panel (MatchMedia); here always present. */
   setMenu(menu: PanelMenu | null): void;
+  /** D8.10.3 (2026-12-04): the headset controller's pointer as the page's mouse (MatchMedia); here always present. */
+  pointPanel(p: { kind: 'hover' | 'click'; u: number; v: number } | null): void;
+  onMenuPoint(cb: (p: PanelMenuPoint) => void): () => void;
   /**
    * D7.6.3 (2026-11-03): save the next 2 s of frames into `dir` (`frame-clip.ts`): every layer-camera frame while the
    * camera runs (the sender side), and every theater frame the panel page hands to the layer while it does (the receiver
@@ -598,6 +601,8 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
   let picking: { gen: number; done: Promise<void> } | null = null;
   let readyTimer: ReturnType<typeof setTimeout> | null = null;
   const statusListeners = new Set<(s: MediaStatus) => void>();
+  /** D8.10.3: the page's word about the pointer on its menu. */
+  const menuPointListeners = new Set<(p: PanelMenuPoint) => void>();
   const micListeners = new Set<(m: MicDevice[]) => void>();
   const hub = createFrameHub();
   // D8.12: the corner scoreboard: the match host's wish, its page (only while wanted, attached and in the headset).
@@ -799,6 +804,11 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
     flush();
   });
   // D8.12: the scoreboard page listens: it gets the panel state as it is now, then every change (`setPanelState`).
+  // D8.10.3: what the pointer (or a mouse) did to the menu: checked for shape, the match host checks the rest.
+  ipcMain.on(PANEL_CHANNELS.menuPoint, (e, m: unknown) => {
+    const p = fromPanel(e) ? menuPointOf(m) : null;
+    if (p) for (const l of [...menuPointListeners]) l(p);
+  });
   ipcMain.on(SCOREBOARD_READY_CHANNEL, (e) => {
     if (!scoreWin || scoreWin.isDestroyed() || e.sender !== scoreWin.webContents) return;
     scoreReady = true;
@@ -1831,6 +1841,31 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
     // D8.10: the in-game menu, live only.
     setMenu(menu) {
       if (attached) toPage(PANEL_CHANNELS.menu, menu);
+    },
+    // D8.10.3: the headset controller's pointer becomes the page's own mouse, at the point of the page it is on.
+    pointPanel(p) {
+      const w = win;
+      if (!w || w.isDestroyed() || !ready || !attached) return;
+      try {
+        if (p === null) {
+          w.webContents.sendInputEvent({ type: 'mouseLeave', x: -1, y: -1 });
+          return;
+        }
+        const [width, height] = w.getContentSize() as [number, number];
+        const x = Math.round(Math.min(1, Math.max(0, p.u)) * (width - 1));
+        const y = Math.round(Math.min(1, Math.max(0, p.v)) * (height - 1));
+        w.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+        if (p.kind === 'click') {
+          w.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+          w.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+        }
+      } catch (e) {
+        log.warn(`media: the pointer could not reach the panel page (${errText(e)})`);
+      }
+    },
+    onMenuPoint(cb) {
+      menuPointListeners.add(cb);
+      return () => void menuPointListeners.delete(cb);
     },
     // D10.5: the native video's one footer line (kept for the next attach, cleared by null).
     setVideoLine(line) {

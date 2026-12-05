@@ -97,7 +97,7 @@ import type { GameFingerprint, ParticipantInfo, PayloadOf, Stance, TableChange }
 import { tableWords } from '../match/table-identity.js';
 import { ClientMatch, LOBBY_HOST_WAIT_MS } from '../match/client.js';
 import { MatchController, TABLE_BY_HAND_NOTE, TABLE_FORK_FAILED_NOTE, lobbyLineKey, mismatchWords, tableObjectsNote, vrViewMode, type ControllerStatus, type CueKind, type LobbyStatus } from '../match/controller.js';
-import { awayQuestionLine, menuDrawn, menuLobbyOf, menuSettle, MENU_CLOSED, menuItems, menuPress, menuView, readMenuKey, shortcutWords, type MenuEffect, type MenuFacts, type MenuKey, type MenuState } from '../match/match-menu.js';
+import { awayQuestionLine, menuDrawn, menuLobbyOf, menuPoint, menuSettle, MENU_CLOSED, MENU_TABLES_MAX, menuItems, menuPress, menuView, readMenuKey, shortcutWords, type MenuEffect, type MenuFacts, type MenuKey, type MenuPoint, type MenuState, type MenuTables } from '../match/match-menu.js';
 import { HostMatch, STREAM3D_WAIT_MAX_MS, type LobbyOptions } from '../match/host.js';
 import { MatchLog } from '../match/log.js';
 import { Session } from '../match/session.js';
@@ -112,7 +112,7 @@ import { CompositeTransport, LOBBY_REJOIN, LOBBY_RETURN_ALLOW_MS, RelayClientTra
 import { ForeignVersionError, WsPeerTransport, type ErrorHandler } from '../match/transport-ws.js';
 // A17 step 4: on a line of its own, away from the controller's other names above (another branch edits that line).
 import { pausedForPlayerUp } from '../match/controller.js';
-import type { MatchMedia, MediaSignalling, MediaStatus, PanelState, PanelVolume, VrOverlay, VrOverlayStatus, VrViewMode } from '../media/match-media-types.js';
+import type { MatchMedia, MediaSignalling, MediaStatus, PanelMenuPoint, PanelState, PanelVolume, VrOverlay, VrOverlayStatus, VrPointerEvent, VrViewMode } from '../media/match-media-types.js';
 import { DEFAULT_MEDIA_SETTINGS, iceServers, type MediaSettingsStore, type TurnServer, type VideoPath } from '../media/media-settings.js';
 import type { MicDevice } from '../media/panel-page.js';
 import { scoreboardWanted } from '../media/scoreboard-page.js';
@@ -123,7 +123,7 @@ import type { VideoHelper, VideoSink } from '../media/video-helper.js';
 import { clampMaxKbps, clampPin, createVideoMesh, headsetVideoLine, THEATER_ON_RING, THEATER_RING_BACK_MS, THEATER_RING_EMPTY_MS, theaterPathStep, videoDirectPeers, type TheaterPathState, type VideoMesh, type VideoRungs } from '../media/video-mesh.js';
 import { clipFolderName, listClips, loadClip, type ClipSummary, type SaveFramesResult } from '../media/frame-clip.js';
 import { benchHint, benchRequestFrom, benchStep, liveRefusal, type BenchState, type BenchStatus, type BenchView } from '../media/bench.js';
-import { tuneWords, VR_LAYER_SCOREBOARD_ROOM_PROTOCOL } from '../media/vr-layer.js';
+import { tuneWords, VR_LAYER_POINTER_PROTOCOL, VR_LAYER_SCOREBOARD_ROOM_PROTOCOL } from '../media/vr-layer.js';
 import type { TableAudioHelper } from '../media/audio-helper.js';
 import { tableAudioPid, tableAudioPlan } from '../media/table-audio-policy.js';
 import { RECIPE_VERSION } from '../patcher/render.js';
@@ -425,6 +425,11 @@ export interface MatchHost {
   /** A17 step 7 (design 11.3): this PC has no copy of the lobby's table (`one-step.ts` knows): said to the lobby, which then counts this person out of a start. */
   setNoCopy(noCopy: boolean): void;
   setSettings(patch: Partial<MatchSettings>): MatchStatus;
+  /**
+   * D8.10.5 (2026-12-04): the lobby's table this PC's Match tab offers to open (one step's change `offered`; null: no
+   * offer), for the headset menu's Open <table> line. main/index.ts says it at every one-step status.
+   */
+  setOpenOffer?(offer: { table: string } | null): void;
   /** Null: the Windows default. Saved in media.json, and switched live while a match runs. */
   setMicrophone(deviceId: string | null): MatchStatus;
   setMuted(muted: boolean): MatchStatus;
@@ -662,6 +667,20 @@ export interface MatchHostOptions {
    * never tried (the tests that are not about it, a build without it).
    */
   foreground?: VpxForeground;
+  /**
+   * D8.10.4 (2026-12-04): the headset menu's Change table page: this PC's tables, most recently played first, and the
+   * pick that makes one of them the lobby's table (one-step.ts `tables` and `pick`; it throws the sentence to show).
+   * A getter: one step is made after the match host. Absent, or null: no Change table line.
+   */
+  tablePicker?: () => MenuTablePicker | null;
+}
+
+/** D8.10.4: what the headset menu's Change table page needs of one step (main/index.ts wires `tables` and `pick`). */
+export interface MenuTablePicker {
+  tables(): Promise<ReadonlyArray<{ path: string; name: string }>>;
+  pick(path: string, about: string | null): Promise<unknown>;
+  /** D8.10.5: the Match tab's Open it (one-step.ts `openPick`). */
+  openOffered?(): Promise<unknown>;
 }
 
 // A17 step 7: how a member asks ArcAid for a lobby's room that is gone is `LOBBY_REJOIN` (match/transport-relay.ts).
@@ -1647,6 +1666,18 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     });
   };
   /**
+   * D8.10.3 (2026-12-04): the headset controllers point at the panel (the layer's own action set, its laser) while the
+   * Match tab's setting is on and the panel is the OpenXR layer's. Idempotent (`setPointer` sends only a change).
+   */
+  const syncPointer = (a: Active): void => {
+    a.overlay?.setPointer?.(settings.vrPointer && a.overlay === opts.vrLayer);
+  };
+  /** D8.10.3: the layer in VPX points with the controllers (pipe protocol 6) and the setting is on. */
+  const pointerLive = (a: Active | null): boolean => {
+    if (!a || !settings.vrPointer || !a.overlay || a.overlay !== opts.vrLayer) return false;
+    return (a.overlay.layerProtocol?.() ?? 0) >= VR_LAYER_POINTER_PROTOCOL;
+  };
+  /**
    * D8.12.3: the in-game menu's "Put the scoreboard where I look" line (`MenuFacts.scoreboardPlace`): there while this
    * match has a scoreboard in the headset that is held in the room (the rule of `syncScoreboard`, on an overlay that
    * can place it: the OpenXR layer), and ready once the layer in VPX is one that does it.
@@ -1804,6 +1835,7 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       // D10.3: the native sender follows the turn beside the headset mode.
       syncNativeVideo(active);
       syncScoreboard(active); // D8.12
+      syncPointer(active); // D8.10.3
       scheduleSeriesEnd(active);
     }
     // D8.10: the menu's lines follow the match (Start match goes at the start, the volumes as they move).
@@ -2687,6 +2719,13 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
   };
   let arrowsHeld = false;
   let menuSent = 'null';
+  /** D8.10.4: the Change table page's tables as loaded (null: not loaded); `menuTablesSeq` drops an answer to an older load. */
+  let menuTables: MenuTables | null = null;
+  let menuTablesSeq = 0;
+  /** D8.10.5: the lobby's table one step offers to open on this PC (Open it), from main/index.ts. */
+  let openOffer: { table: string } | null = null;
+  /** D8.10.3: where the pointer was last seen on the page (u, v); null: off the page. */
+  let pointerAt: { u: number; v: number } | null = null;
   /** The lobby's PC, a pause, and a Resume that would end it. */
   const canResume = (a: Active | null): boolean => {
     const r = a?.controller.currentRole;
@@ -2711,6 +2750,11 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       // A17 step 7: every member's menu is the lobby's (match-menu.ts): the start for anyone, Play or watch, End
       // match, Leave lobby; on the lobby's PC also what to do about a player who is away at their own turn.
       lobby: menuLobby(a, st),
+      // D8.10.4: the Change table page: its line while one step can list this PC's tables; its tables while it is open.
+      tablePick: (opts.tablePicker?.() ?? null) !== null,
+      tables: menu.page === 'tables' ? (menuTables ?? { state: 'loading' }) : null,
+      // D8.10.5: the Match tab's Open it, in the headset.
+      openOffer,
     };
   };
   const menuLobby = (a: Active, st: ControllerStatus): MenuFacts['lobby'] => {
@@ -2719,6 +2763,8 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     return l ? menuLobbyOf(l, a.engine instanceof HostMatch) : null;
   };
   const menuHint = (): string => {
+    // D8.10.3: with the controllers pointing, that is the way the headset menu is worked; the keys are said after it.
+    if (pointerLive(active)) return `Point and pull the trigger · left menu button: open or close · ${shortcutWords(settings.menuKey)}: next line`;
     const key = shortcutWords(settings.menuKey);
     const choose = settings.menuChooseKey !== null ? `${shortcutWords(settings.menuChooseKey)}, or ${key} twice quickly` : `${key} twice quickly`;
     return `${key}: next line · ${choose}: choose · the arrow keys work too`;
@@ -2743,8 +2789,14 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
         dropMenuAnswer();
       }
     }
-    const items = active ? menuItems(menuFacts(active)) : [];
-    const view = active ? menuView(menu, items, menuHint()) : null;
+    // D8.10.4: the Change table page is gone (a game began, a start was announced): the menu's own lines again.
+    if (active && menu.open && menu.page === 'tables' && !menuItems(menuFacts(active)).some((it) => it.id === 'back')) {
+      menu = { open: true, at: 'changeTable', confirming: null, note: null };
+      menuTables = null;
+    }
+    const facts = active ? menuFacts(active) : null;
+    const items = facts ? menuItems(facts) : [];
+    const view = active ? menuView(menu, items, menuHint(), facts?.tables) : null;
     const text = JSON.stringify(view);
     if (text === menuSent) return;
     menuSent = text;
@@ -2764,6 +2816,9 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     if (menuTimer) clearTimeout(menuTimer);
     menuTimer = null;
     menu = MENU_CLOSED;
+    menuTables = null;
+    menuTablesSeq++;
+    pointerAt = null;
     menuKeyAt = null;
     menuBefore = null;
     menuAskedAt = null;
@@ -2871,6 +2926,66 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
         log.info('match: Leave lobby (or Close lobby) chosen in the menu');
         void api.leave().catch((e: unknown) => log.warn(`match: leave from the menu: ${describeError(e)}`));
         return;
+      case 'openTable': {
+        // D8.10.5: what the Match tab's Open it does (one-step.ts `openPick`); its status says the rest on the tab and the panel.
+        const open = opts.tablePicker?.()?.openOffered;
+        log.info(`match: Open ${effect.table} chosen in the menu`);
+        if (!open) {
+          active?.controller.notify('Castcade cannot open the table from here: use Open it on the Match tab');
+          return;
+        }
+        void open().catch((e: unknown) => {
+          log.warn(`match: Open it from the menu: ${describeError(e)}`);
+          active?.controller.notify(describeError(e));
+        });
+        return;
+      }
+      case 'listTables': {
+        // D8.10.4: this PC's tables, the most recently played first (one step lists them so), for the page just opened.
+        const picker = opts.tablePicker?.() ?? null;
+        const seq = ++menuTablesSeq;
+        menuTables = picker ? { state: 'loading' } : { state: 'failed', why: 'Castcade cannot list the tables here: use the Match tab' };
+        log.info('match: Change table opened in the menu');
+        if (!picker) return;
+        void picker.tables().then(
+          (list) => {
+            if (seq !== menuTablesSeq) return;
+            menuTables = { state: 'ready', list: list.slice(0, MENU_TABLES_MAX).map((t) => ({ path: t.path, name: t.name })) };
+            emit();
+          },
+          (e: unknown) => {
+            if (seq !== menuTablesSeq) return;
+            log.warn(`match: the tables for Change table: ${describeError(e)}`);
+            menuTables = { state: 'failed', why: describeError(e) };
+            emit();
+          },
+        );
+        return;
+      }
+      case 'pickTable': {
+        // D8.10.4: the Match tab's pick (one-step.ts): the lobby's PC judges it, every PC then follows. The answer comes
+        // back onto the menu's Change table line while the menu is open, else onto the panel.
+        const picker = opts.tablePicker?.() ?? null;
+        menuTables = null;
+        log.info(`match: ${effect.name} picked in the menu as the lobby's table`);
+        const answer = (note: string): void => {
+          if (!active) return;
+          if (menu.open && menu.page !== 'tables') {
+            menu = { open: true, at: 'changeTable', confirming: null, note };
+            armMenuTimer();
+          } else active.controller.notify(note);
+          emit();
+        };
+        if (!picker) return answer('Castcade cannot change the table here: use the Match tab');
+        void picker.pick(effect.path, effect.about === '' ? null : effect.about).then(
+          () => answer(`${effect.name} is the lobby's table now`),
+          (e: unknown) => {
+            log.warn(`match: Change table from the menu: ${describeError(e)}`);
+            answer(describeError(e));
+          },
+        );
+        return;
+      }
     }
   };
   const pressMenu = (key: MenuKey): void => {
@@ -2902,8 +3017,11 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
   };
   const applyMenuPress = (a: Active, key: MenuKey): void => {
     const facts = menuFacts(a);
+    applyMenuResult(a, menuPress(menu, menuItems(facts), facts, key));
+  };
+  /** One press's outcome (a key's, or the pointer's: `menuPoint`) made the menu's. */
+  const applyMenuResult = (a: Active, r: { state: MenuState; effect: MenuEffect | null }): void => {
     const wasOpen = menu.open;
-    const r = menuPress(menu, menuItems(facts), facts, key);
     if (r.state === menu && r.effect === null) return;
     // A question came up (a first one, or End my ball's again for another grant): the hold starts from here.
     menuAskedAt = r.effect === null && r.state.confirming !== null ? clock() : null;
@@ -2924,6 +3042,61 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     if (r.effect) runMenuEffect(r.effect);
     emit();
   };
+  // ---- D8.10.3 (2026-12-04): the headset controllers on the panel ----
+  /** The layer's pointer: a hover or a click on the panel, the pointer gone, the left menu button. */
+  const onPointer = (e: VrPointerEvent): void => {
+    const a = active;
+    if (!a || a.overlay !== opts.vrLayer || !settings.vrPointer) return;
+    if (e.kind === 'menu') {
+      // The left controller's menu button: the menu opens (the panel comes up with it) or closes.
+      if (menu.open) {
+        closeMenu();
+        log.info('match: menu closed (the controller\'s menu button)');
+        cue.play('tick');
+        emit();
+      } else applyMenuPress(a, 'menu');
+      return;
+    }
+    if (e.kind === 'leave') {
+      if (pointerAt !== null) opts.media?.pointPanel?.(null);
+      pointerAt = null;
+      return;
+    }
+    if (!menu.open) {
+      // With no menu up, a click on the panel opens it; a hover does nothing.
+      if (e.kind === 'click') applyMenuPress(a, 'menu');
+      return;
+    }
+    pointerAt = { u: e.u, v: e.v };
+    // The menu is in use: it stays up while it is pointed at.
+    armMenuTimer();
+    opts.media?.pointPanel?.({ kind: e.kind, u: e.u, v: e.v });
+  };
+  /** The page says what the pointer (or a mouse on the desktop panel) did to its menu. */
+  const onMenuPoint = (p: PanelMenuPoint): void => {
+    const a = active;
+    if (!a || !menu.open || p.kind === 'open') return;
+    const point: MenuPoint = { kind: p.kind, index: p.index, label: p.label };
+    const facts = menuFacts(a);
+    const items = menuItems(facts);
+    if (point.kind === 'hover') {
+      const r = menuPoint(menu, items, facts, point);
+      if (r.state !== menu) {
+        menu = r.state;
+        armMenuTimer();
+        emit();
+      }
+      return;
+    }
+    // The review of PR 131, finding 4, for a click: one that would answer the question on screen within
+    // `MENU_CONFIRM_MIN_MS` of it coming up is the same click twice (a double click), not an answer.
+    const item = items[point.index];
+    if (point.kind === 'choose' && item && menu.confirming === item.id && menuAskedAt !== null && clock() - menuAskedAt < MENU_CONFIRM_MIN_MS) return;
+    log.info(`match: menu: "${point.label}" ${point.kind === 'choose' ? 'clicked' : point.kind === 'left' ? 'lowered' : 'raised'} with the pointer`);
+    applyMenuResult(a, menuPoint(menu, items, facts, point));
+  };
+  opts.vrLayer?.onPointer?.(onPointer);
+  opts.media?.onMenuPoint?.(onMenuPoint);
   /** The menu key: open, then next line; twice quickly: choose the line the first press left (`readMenuKey`). */
   const onMenuKey = (): void => {
     const now = clock();
@@ -4365,6 +4538,13 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       }
       emit();
       return status();
+    },
+    setOpenOffer(offer) {
+      const next = offer && offer.table.trim() !== '' ? { table: offer.table } : null;
+      if ((next?.table ?? null) === (openOffer?.table ?? null)) return;
+      openOffer = next;
+      log.info(next ? `match: the headset menu offers Open ${next.table}` : 'match: the headset menu no longer offers Open it');
+      emit();
     },
     setSettings(patch) {
       const before = settings.previewStereo;
