@@ -22,8 +22,12 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ### Changed
 
-- **Castcade's own Pause is "Stop watching" / "Start watching"** on Status and in the tray, and the chip reads "Not
-  watching", so it is not confused with ArcAid's Pause to practice (C21). The words only: what it does is unchanged.
+- **Castcade's own Pause is gone; Status has Quit Castcade instead** (C21, owner 2026-12-04). The button quits Castcade
+  exactly as the tray's Quit Castcade does (a lobby or a game being played is asked about first), as Arcaid Witness's
+  Force stop does on a cabinet; the tray's Pause item is removed. A player who does not want a game to count presses
+  Pause to practice, or changes where the device's scores post in Arcaid. While Castcade runs it always watches: a game
+  can no longer go unseen and then be posted late, or not at all, because watching was paused. The chip and the tray
+  tooltip read "Watching" / "Not watching" (never "paused": ArcAid's Pause to practice is another thing).
 
 ## [0.2.53] — 2026-12-03
 

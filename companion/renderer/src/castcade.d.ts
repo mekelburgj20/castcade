@@ -789,7 +789,6 @@ interface CastcadeBridge {
     status(): Promise<WitnessStatus>;
     pair(code: string): Promise<WitnessStatus>;
     unpair(): Promise<WitnessStatus>;
-    setPaused(paused: boolean): Promise<WitnessStatus>;
     confirmTable(filePath: string, vpsTableId: string | null): Promise<WitnessStatus>;
     startAttempts(): Promise<WitnessStatus>;
     pressAttempts(gameId: string, action: AttemptAction): Promise<WitnessStatus>;
@@ -914,6 +913,8 @@ interface CastcadeBridge {
   };
   readonly app: {
     openExternal(url: string): Promise<boolean>;
+    /** Quit Castcade, exactly as the tray's Quit Castcade. */
+    quit(): Promise<void>;
     versions(): Promise<AppVersions>;
     loginItem: {
       get(): Promise<LoginItemState>;

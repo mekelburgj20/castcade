@@ -111,12 +111,17 @@ export function Status({ state }: { state: CastcadeState }) {
     );
   }
 
-  async function togglePaused() {
-    if (!bridge || !status) return;
+  /**
+   * B37 (owner 2026-12-04): Castcade closes, as the tray's Quit Castcade does and as Arcaid Witness's Force stop on a
+   * cabinet. There is no "stop watching": a player who wants a game not to count presses Pause to practice, or changes
+   * where the device's scores post in Arcaid.
+   */
+  async function quitCastcade() {
+    if (!bridge) return;
     setBusy(true);
     setError(null);
     try {
-      state.applyStatus(await bridge.witness.setPaused(status.running));
+      await bridge.app.quit();
     } catch (e) {
       setError(describe(e));
     } finally {
@@ -182,8 +187,8 @@ export function Status({ state }: { state: CastcadeState }) {
           <div className="cc-row">
             <Chip state={status.running ? 'ok' : 'problem'}>{status.running ? 'Watching' : 'Not watching'}</Chip>
             <Chip state={status.paired ? 'ok' : 'problem'}>{status.paired ? 'Paired' : 'Not paired'}</Chip>
-            <Button variant={status.running ? 'secondary' : 'primary'} size="sm" className="cc-row__push" onClick={() => void togglePaused()} disabled={!bridge || busy}>
-              {status.running ? 'Stop watching' : 'Start watching'}
+            <Button variant="secondary" size="sm" className="cc-row__push" onClick={() => void quitCastcade()} disabled={!bridge || busy}>
+              Quit Castcade
             </Button>
           </div>
 

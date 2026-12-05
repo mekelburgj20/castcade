@@ -55,7 +55,6 @@ if (fixture) {
       status: fixture.status === null ? never : ok(fixture.status),
       pair: answer('pair', STATUS_LIVE),
       unpair: answer('unpair', STATUS_UNPAIRED),
-      setPaused: ok(fixture.status),
       startAttempts: ok(fixture.status),
       pressAttempts: answer('pressAttempts', fixture.status),
       confirmTable: ok(fixture.status),
@@ -77,6 +76,7 @@ if (fixture) {
       overlayUrl: fixture.overlay === 'never' ? never : ok(fixture.overlay === undefined ? OVERLAY_URL : fixture.overlay),
       pickFolder: ok(null),
       openExternal: ok(true),
+      quit: ok(undefined),
       update: api({ status: ok(fixture.update ?? NO_UPDATE) }),
     }),
     tables: api({

@@ -615,7 +615,6 @@ function registerIpc(
     }
   });
   ipcMain.handle(IPC.witnessUnpair, () => host.unpair());
-  ipcMain.handle(IPC.witnessSetPaused, (_e, paused: unknown) => host.setPaused(paused === true));
   ipcMain.handle(IPC.witnessConfirmTable, (_e, filePath: unknown, vpsTableId: unknown) => {
     if (typeof filePath !== 'string' || !filePath) throw new Error('filePath must be a string');
     if (vpsTableId !== null && typeof vpsTableId !== 'string') throw new Error('vpsTableId must be a string or null');
@@ -673,6 +672,7 @@ function registerIpc(
     await shell.openExternal(target);
     return true;
   });
+  ipcMain.handle(IPC.appQuit, () => quit(host));
   ipcMain.handle(IPC.appVersions, (): AppVersions => ({
     app: appVersion,
     protocol: PROTOCOL_VERSION,
@@ -1342,8 +1342,6 @@ async function main(): Promise<void> {
 
   tray = createTray(join(app.getAppPath(), 'build', 'tray.ico'), {
     open: showWindow,
-    setPaused: (p) => void host.setPaused(p),
-    isPaused: () => host.isPaused(),
     loginItemSupported: () => loginItemState().supported,
     getOpenAtLogin: () => loginItemState().openAtLogin,
     setOpenAtLogin: (on) => {

@@ -1429,7 +1429,7 @@ describe('createWitness: live mode (a table with a Castcade sidecar posts every 
         h.fs.put(TFTC_JOURNAL, loaded('A', 'tftc_400', h.clock.now()));
         await h.poll();
         await h.until(() => h.witness.status().gamesSeen === true);
-        // "Stop watching": the table is still named, and nothing says a game on it would be seen.
+        // The witness stopped (a restart, or Castcade quitting): the table is still named, and nothing says a game on it would be seen.
         const said: Array<boolean | null | undefined> = [];
         h.witness.on('status', (s) => said.push(s.gamesSeen));
         await h.witness.stop();

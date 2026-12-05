@@ -28,10 +28,7 @@ export interface WitnessHost {
   pressAttempts(gameId: string, action: AttemptAction): Promise<WitnessStatus>;
   /** E8.3: "Send logs to Arcaid support" (`Witness.sendLogsToSupport`); never rejects. */
   sendLogsToSupport(): Promise<SendLogsResult>;
-  /** Pause = stop watching (status.running false) without forgetting anything. */
-  setPaused(paused: boolean): Promise<WitnessStatus>;
-  isPaused(): boolean;
-  /** Stop + recreate + start (unless paused). Used after arcaidBaseUrl / nvramDir change. */
+  /** Stop + recreate + start. Used after arcaidBaseUrl / nvramDir change. */
   restart(reason: string): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -91,7 +88,6 @@ export function needsWitnessRestart(prev: WitnessSettings, next: WitnessSettings
 /** `overrides`: the module's dependencies for a test (a memory file system, a scripted process list); the shell passes none. */
 export function createWitnessHost(store: SettingsStore, log: Logger, overrides: Partial<WitnessDeps> = {}): WitnessHost {
   const statusListeners = new Set<(status: WitnessStatus) => void>();
-  let paused = false;
   let unsubscribe: Array<() => void> = [];
   // B8: ArcAid's ROM → VPS game map, fetched at start and daily; B24: the VPS index itself, rebuilt from vps-db daily.
   // Both module defaults are off for its tests.
@@ -213,22 +209,7 @@ export function createWitnessHost(store: SettingsStore, log: Logger, overrides: 
     pressAttempts: (gameId, action) => witness.pressAttempts(gameId, action),
     // The module logs the request, the upload and every failure itself.
     sendLogsToSupport: () => witness.sendLogsToSupport(),
-    isPaused: () => paused,
-    async setPaused(next) {
-      if (next === paused) return witness.status();
-      paused = next;
-      if (paused) {
-        await witness.stop();
-        log.info('witness: paused');
-      } else {
-        await witness.start();
-        log.info('witness: resumed');
-      }
-      broadcast();
-      return witness.status();
-    },
     async start() {
-      if (paused) return;
       try {
         await witness.start();
         log.info('witness: started');
@@ -254,12 +235,10 @@ export function createWitnessHost(store: SettingsStore, log: Logger, overrides: 
       // A15: the new witness reads the open table's journal again from the top; what the old one already delivered
       // (to a match: turns passed, a game started) is not delivered a second time.
       witness = attach(createWitness(store, { ...deps, resume: witness.journalMark() }));
-      if (!paused) {
-        try {
-          await witness.start();
-        } catch (e) {
-          log.error(`witness: start after restart failed: ${describeError(e)}`);
-        }
+      try {
+        await witness.start();
+      } catch (e) {
+        log.error(`witness: start after restart failed: ${describeError(e)}`);
       }
       broadcast();
     },

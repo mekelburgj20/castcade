@@ -23,7 +23,6 @@ export const IPC = {
   witnessStatus: 'witness:status',
   witnessPair: 'witness:pair',
   witnessUnpair: 'witness:unpair',
-  witnessSetPaused: 'witness:setPaused',
   witnessConfirmTable: 'witness:confirmTable',
   witnessStartAttempts: 'witness:startAttempts',
   /** B37: one table's Start attempts / Pause to practice / Resume attempts. */
@@ -33,6 +32,8 @@ export const IPC = {
   settingsGet: 'settings:get',
   settingsSet: 'settings:set',
   appOpenExternal: 'app:openExternal',
+  /** B37 (owner 2026-12-04): Status's Quit Castcade, the tray's Quit; the same orderly quit and its lobby question. */
+  appQuit: 'app:quit',
   appVersions: 'app:versions',
   appLoginItemGet: 'app:loginItem:get',
   appLoginItemSet: 'app:loginItem:set',
@@ -223,7 +224,6 @@ export interface CastcadeApi {
     status(): Promise<WitnessStatus>;
     pair(code: string): Promise<WitnessStatus>;
     unpair(): Promise<WitnessStatus>;
-    setPaused(paused: boolean): Promise<WitnessStatus>;
     /** Remember the player's answer to "which VPS table is this file?"; null forgets it. */
     confirmTable(filePath: string, vpsTableId: string | null): Promise<WitnessStatus>;
     /** B21: press "Start attempts" on ArcAid (W45); the answer lands on `WitnessStatus.attemptStart`. */
@@ -240,6 +240,8 @@ export interface CastcadeApi {
   };
   app: {
     openExternal(url: string): Promise<boolean>;
+    /** Quit Castcade, exactly as the tray's Quit Castcade (a lobby or a game being played is asked about first). */
+    quit(): Promise<void>;
     versions(): Promise<AppVersions>;
     loginItem: {
       get(): Promise<LoginItemState>;
