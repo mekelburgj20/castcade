@@ -208,6 +208,15 @@ export interface WitnessStatus {
    */
   gamesSeen?: boolean | null;
   /**
+   * A17.14: the open table has gone back to VPX's editor: the hook's journal said `table_exit` (the player, the game
+   * window, ended) after this VPX process's last `table_loaded`, and the process is still open. No game can be played
+   * on it there, no player window shows, no headset view. False while the table is followed live and its player is
+   * up; null when it is not known (no table, basic mode, this process's `table_loaded` not read yet, watching paused).
+   * Read from the journal only: on a VR rig the player window has no title (C14), so titles cannot tell play from the
+   * editor. `currentTable` still names the table.
+   */
+  tableInEditor?: boolean | null;
+  /**
    * A17 step 3: the VPX process `currentTable` is named from (the session it belongs to), its exe, and how many VPX
    * processes the witness holds. With more than one, nothing here says which of them a person is playing on.
    */

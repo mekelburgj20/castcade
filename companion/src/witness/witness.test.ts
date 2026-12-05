@@ -1539,6 +1539,51 @@ describe('createWitness: live mode (a table with a Castcade sidecar posts every 
         // No list to compare a score with (no live table): not known, which is not "no".
         expect(h.witness.highScoreKnown(1_000_000)).toBeNull();
       });
+
+      it("A17.14: `tableInEditor`: the journal's table_exit after this process's table_loaded puts the table in VPX's editor, the next table_loaded takes it out; basic mode, no table and a paused witness are not known", async () => {
+        const h = liveHarness();
+        await h.witness.start();
+        expect(h.witness.status().tableInEditor).toBeNull();
+        await h.launch(TFTC_CMD, 31);
+        // Armed, this process's table_loaded not read yet: not known (a -Play start reads the journal before the hook writes it).
+        expect(h.witness.status()).toMatchObject({ captureMode: 'live', tableInEditor: null });
+        const first = loaded('A', 'tftc_400', h.clock.now());
+        h.fs.put(TFTC_JOURNAL, first);
+        await h.poll();
+        await h.until(() => h.witness.status().tableInEditor === false);
+        expect(h.witness.status()).toMatchObject({ captureMode: 'live', gamesSeen: true, tableInEditor: false, currentTable: TFTC_TABLE });
+        // The player quits to the editor: the hook writes table_exit, and VPX stays open. The table is still named.
+        const exit = '{"event":"table_exit","t":5.000,"lines":2,"nvram_callbacks":0,"blocked_keys":0}\n';
+        h.fs.put(TFTC_JOURNAL, first + exit);
+        await h.poll();
+        await h.until(() => h.witness.status().tableInEditor === true);
+        expect(h.witness.status()).toMatchObject({ currentTable: TFTC_TABLE, currentPid: 31, vpxOpen: 1, captureMode: 'live', tableInEditor: true });
+        // Play is pressed in the editor: a new load in the same process.
+        h.fs.put(TFTC_JOURNAL, first + exit + loaded('A', 'tftc_400', h.clock.now() + 10_000));
+        await h.poll();
+        await h.until(() => h.witness.status().tableInEditor === false);
+        expect(h.witness.status()).toMatchObject({ currentTable: TFTC_TABLE, gamesSeen: true, tableInEditor: false });
+        // Back in the editor, then watching is paused: not known.
+        h.fs.put(TFTC_JOURNAL, first + exit + loaded('A', 'tftc_400', h.clock.now() + 10_000) + exit);
+        await h.poll();
+        await h.until(() => h.witness.status().tableInEditor === true);
+        await h.witness.stop();
+        expect(h.witness.status()).toMatchObject({ watching: false, tableInEditor: null });
+        await h.witness.start();
+        await h.until(() => h.witness.status().watching === true);
+        await h.poll();
+        await h.until(() => h.witness.status().tableInEditor === true);
+        // VPX closes: no table, not known.
+        await h.exit();
+        await h.settle(8000);
+        expect(h.witness.status()).toMatchObject({ currentTable: null, tableInEditor: null });
+
+        // Basic mode (no hook journal): nobody knows.
+        const b = harness();
+        await b.witness.start();
+        await b.launch(MM_CMD, 10);
+        expect(b.witness.status()).toMatchObject({ captureMode: 'basic', tableInEditor: null });
+      });
     });
   });
 

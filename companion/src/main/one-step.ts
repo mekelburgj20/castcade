@@ -81,6 +81,18 @@
  *   it is the no-copy sentence. The press of the person who picks counts as their Open it on their own PC, and a
  *   pick is the person's act only once the lobby's PC has taken it (`pickFrom` waits for the answer).
  *
+ *   A17.14 (2026-12-04, the owner's two-PC lobby): **a table in VPX's editor is not an open table to play.** The
+ *   owner had quit Metallica's game back to VPX's editor, picked Metallica as the lobby's table, and Castcade took the
+ *   editor's table for "a copy that is open": nothing was started. The witness now says when the open table has gone
+ *   back to the editor (`WitnessStatus.tableInEditor`: the journal's `table_exit` after this process's `table_loaded`,
+ *   never a window title, which a VR rig does not have). Such a table counts as VPX open with no game: it is never the
+ *   copy that is kept, and no game can be on it, so the evidence rule for closing (`gamesSeen`, the game and initials
+ *   waits) does not hold it back; the one VPX that holds it is asked to close as any table is (`launch/vpx-close.ts`:
+ *   VPX closes its editor when no player runs, and asks itself about an unsaved table), and the copy is started.
+ *   When that happens by itself is unchanged: a change heard live with "Change tables for me" on, or the person's own
+ *   press (their pick, Open it); everything else is the offer. A copy that is played again from the editor before
+ *   anything was asked of it is kept after all.
+ *
  * Everything that touches the outside (the process spawner, the clipboard, the table lists) is injected; nothing here
  * imports Electron.
  */
@@ -260,6 +272,8 @@ export interface OneStepOptions {
     status(): {
       currentTable: string | null;
       gamesSeen?: boolean | null;
+      /** A17.14: the open table has gone back to VPX's editor (no game can be on it); null or absent: not known. */
+      tableInEditor?: boolean | null;
       currentPid?: number | null;
       vpxOpen?: number;
       /** Review of PR 139: false while the witness is not watching (`WitnessStatus.watching`): Castcade is then not sure of anything on this PC. */
@@ -398,13 +412,16 @@ export type ChangeWhy = 'game' | 'initials' | 'unnamed' | 'unnamed_ask' | 'unwat
  * A17 step 3: what the Match tab says of a change that waits (alpha-match.md sections 11.5 and 11.9). `by`: who
  * picked the table ("You", or a name), when this PC knows.
  */
-export function changeWords(state: ChangeState, table: string, open: string | null, why: ChangeWhy = null, by: string | null = null): string {
+export function changeWords(state: ChangeState, table: string, open: string | null, why: ChangeWhy = null, by: string | null = null, editor = false): string {
   const changed = by === null ? null : `${by} changed the lobby's table to ${table}`;
   const now = changed === null ? `The lobby's table is now ${table}.` : `${changed}.`;
+  // A17.14: the open table sits in VPX's editor: said plainly, and Open it closes VPX itself.
+  const inEditor = open !== null && editor;
   switch (state) {
     case 'offered': {
-      const openIt = open === null ? '' : ` Open it: Castcade closes ${open} and opens ${table}.`;
+      const openIt = open === null ? '' : inEditor ? ` ${open} is open in VPX's editor, not playing. Open it: Castcade closes VPX and opens ${table}.` : ` Open it: Castcade closes ${open} and opens ${table}.`;
       // Nobody changed anything: what the lobby's table is, what is open here, and what Open it does.
+      if (why === 'here' && inEditor) return `The lobby's table is ${table}, and ${open} is open in VPX's editor on this PC, not playing. Open it: Castcade closes VPX and opens ${table}.`;
       if (why === 'here') return open === null ? `The lobby's table is ${table}, and no table is open on this PC. Open it: Castcade opens ${table}.` : `The lobby's table is ${table}, and ${open} is open on this PC.${openIt}`;
       // A pick this PC did not hear live is never carried out by itself.
       if (why === 'away') return `${changed ?? `The lobby's table changed to ${table}`} while this PC was away from the lobby.${openIt}`;
@@ -418,6 +435,7 @@ export function changeWords(state: ChangeState, table: string, open: string | nu
         ? `${now} The high-score initials of the last game can still be entered on ${open ?? 'this table'}: Castcade opens ${table} after that, or as soon as you close the table.`
         : `${now} A game is being played on this PC's table: Castcade opens ${table} after it.`;
     case 'closing':
+      if (inEditor) return `${now} ${open} is open in VPX's editor, not playing: closing VPX; ${table} opens next.`;
       return `${now} Closing ${open ?? 'the open table'}; ${table} opens next.`;
     case 'close_it':
       // Review of PR 139: the witness is not watching, so Castcade knows neither what is open nor whether a game is on.
@@ -518,6 +536,11 @@ interface Swap {
   person: boolean;
   /** The log has a line for the state it is in. */
   said: boolean;
+  /**
+   * A17.14: the open table is itself this PC's copy of the lobby's table, and stands in this change only because it
+   * sat in VPX's editor: played again before anything was asked of it, it is kept.
+   */
+  copyOpen: boolean;
 }
 
 export function createOneStep(o: OneStepOptions): OneStep {
@@ -641,7 +664,7 @@ export function createOneStep(o: OneStepOptions): OneStep {
       pending: pending ? { code: pending.code, address: pending.address } : null,
       launch: { ...launch },
       tableToStart: held !== null && m.role === 'host' && held.code === m.code && tableOpen() === null ? held.name : null,
-      change: swap !== null && swap.code === m.code ? { state: swap.state, table: swap.table, open: swap.open, detail: changeWords(swap.state, swap.table, swap.open, swap.why, pickerOf(m, swap.table)) } : null,
+      change: swap !== null && swap.code === m.code ? { state: swap.state, table: swap.table, open: swap.open, detail: changeWords(swap.state, swap.table, swap.open, swap.why, pickerOf(m, swap.table), inEditor(swap.open)) } : null,
       notice,
       attention,
     };
@@ -820,6 +843,19 @@ export function createOneStep(o: OneStepOptions): OneStep {
   /** The witness has evidence that a game on the open table would be seen: only then can Castcade know that none is on. */
   const follows = (): boolean => !unsure() && witness.status().gamesSeen === true;
   /**
+   * A17.14: `table` is the open table and the witness says it has gone back to VPX's editor (its game window closed,
+   * the process still open): VPX holds no game. Only from a witness that is watching.
+   */
+  const inEditor = (table: string | null): boolean => {
+    if (table === null || unsure()) return false;
+    const st = witness.status();
+    return st.tableInEditor === true && st.currentTable !== null && sameName(st.currentTable, table);
+  };
+  /** A17.14: the words for an open table that sits in VPX's editor (the launch line of the Match tab). */
+  const editorWords = (table: string): string => `${table} is open in VPX's editor, not playing`;
+  /** The offer is looked at once per lobby table and open table (`judge`), and again when that table goes to or leaves VPX's editor. */
+  const judgeKey = (code: string, name: string, open: string | null): string => `${code}|${name}|${open ?? ''}${inEditor(open) ? '|editor' : ''}`;
+  /**
    * The process to ask: the one VPX that is open, when the witness names the table from it. Null (the person is
    * asked) with two VPX open, with none known, or when the table it names is not the one the change is about.
    */
@@ -916,6 +952,16 @@ export function createOneStep(o: OneStepOptions): OneStep {
       moveSwap(s, 'closing', null, `${s.open} is closed (its VPX has ended); ${s.table} is started when the witness is done with it`);
       return false;
     }
+    // A17.14: is the open table in VPX's editor (its game window closed, VPX still open)? Then no game can be on it.
+    const editor = inEditor(s.open);
+    if (s.copyOpen && !editor && !s.sent) {
+      // This PC's copy of the lobby's table stood here only because it sat in the editor; it is played again and
+      // nothing was asked of it: it is the table that is used.
+      log.info(`launch: ${s.open} has left VPX's editor and is played: it is this PC's copy of the lobby's ${s.table}, so nothing is closed or started`);
+      dropSwap();
+      setLaunch({ state: 'running', table: open, detail: `Using the table that is already open: ${open}` });
+      return false;
+    }
     if (s.person) {
       // Nothing went out for this change (VPX did not take the request at all): the person is told that much.
       moveSwap(s, 'close_it', s.sent ? null : 'not_asked', `${s.open} is the person's to close${s.sent ? '' : ' (VPX could not be asked)'}; ${s.table} opens when it is closed`);
@@ -929,10 +975,11 @@ export function createOneStep(o: OneStepOptions): OneStep {
         moveSwap(s, 'closing', null, `${s.open} was asked to close for the change before, and that cannot be taken back: it may close yet; ${s.table} is opened when it has`);
         return false;
       }
-      moveSwap(s, 'offered', s.only, `${offerReason(s)}: ${s.table} waits for Open it, and ${s.open} stays open`);
+      moveSwap(s, 'offered', s.only, `${offerReason(s)}: ${s.table} waits for Open it, and ${s.open} stays open${editor ? " (in VPX's editor, not playing)" : ''}`);
       return false;
     }
-    if (!follows() || !o.closer) {
+    // A17.14: a table in VPX's editor holds no game, so the evidence that a game would be seen is not needed to close it.
+    if ((!editor && !follows()) || !o.closer) {
       moveSwap(s, 'close_it', null, `${s.open} is a table Castcade cannot follow (it has no evidence that it would see a game on it): Castcade does not close it; ${s.table} opens when the person has closed it`);
       return false;
     }
@@ -942,7 +989,8 @@ export function createOneStep(o: OneStepOptions): OneStep {
       moveSwap(s, 'close_it', null, `${n > 1 ? `${n} VPX are open on this PC, and Castcade cannot tell which one a person plays on` : `Castcade does not know which VPX process holds ${s.open}`}: nothing is asked to close; ${s.table} opens when the person has closed the table`);
       return false;
     }
-    const game = busy();
+    // A17.14: nor are a game, its ending or its initials waited for: the game window is closed.
+    const game = editor ? null : busy();
     if (game) {
       moveSwap(s, 'own_game', game.why, game.why === 'initials' ? `${s.open} is left open for the high-score initials of its last game; ${s.table} opens after that` : `a game is on ${s.open}: nothing is closed; ${s.table} opens after it`);
       if (game.until !== null) {
@@ -953,7 +1001,14 @@ export function createOneStep(o: OneStepOptions): OneStep {
       }
       return false;
     }
-    moveSwap(s, 'closing', null, `${s.open} (pid ${pid}) is asked to close: the lobby's table is now ${s.table}`);
+    moveSwap(
+      s,
+      'closing',
+      null,
+      editor
+        ? `${s.open} is in VPX's editor (its game was closed): VPX (pid ${pid}) is asked to close, and ${s.table} is started when it has`
+        : `${s.open} (pid ${pid}) is asked to close: the lobby's table is now ${s.table}`,
+    );
     // Step 10: a change this PC makes by itself counts towards the number after which it asks first: the change,
     // once, however often its close has to be asked (a game that began in between, a table that changed back).
     if (!s.asked && !s.counted) {
@@ -970,7 +1025,8 @@ export function createOneStep(o: OneStepOptions): OneStep {
     // the setting still allows it (or Open it was pressed), the table is still followed, it is still the one VPX
     // that is open, and no game began.
     // (The setting itself, not the limit of step 10: that one was looked at before this close began, and counts it.)
-    const mayClose = (): boolean => swap === s && (s.asked || settingOn()) && follows() && processOf(closing) === pid && busy() === null;
+    // (A17.14: a table that is still in VPX's editor holds no game; one that is played again is closed by the rules of any table.)
+    const mayClose = (): boolean => swap === s && (s.asked || settingOn()) && processOf(closing) === pid && (inEditor(closing) || (follows() && busy() === null));
     void o.closer
       .close(closing, pid, mayClose)
       .then(
@@ -1202,7 +1258,7 @@ export function createOneStep(o: OneStepOptions): OneStep {
       if (inLobby) keptAtJoin = { code: w.code, open };
       // (A wish that was taken over by this one may have been `judge`'s: it looks again.)
       judged = null;
-      setLaunch({ state: 'running', table: open, detail: inLobby ? null : `Using the table that is already open: ${open}` });
+      setLaunch({ state: 'running', table: open, detail: inLobby ? null : inEditor(open) ? editorWords(open) : `Using the table that is already open: ${open}` });
       return;
     }
     if (w.path !== null) {
@@ -1229,7 +1285,7 @@ export function createOneStep(o: OneStepOptions): OneStep {
     // (`sent`: a close request from a change before may still be out for the table that is open: when it closes, it
     // closed because Castcade asked, and the lobby's table is opened in its place whatever else holds.)
     const requested = out !== null && out.code === w.code && open !== null && sameName(out.open, open);
-    const swapFor = (over: Partial<Swap>): Swap => ({ code: w.code, open, table: gameName, state: 'offered', why: null, unnamed: false, only: w.away ?? null, blind: false, counted: false, asked: w.asked === true, closing: false, gone: false, sent: requested, person: false, said: false, ...over });
+    const swapFor = (over: Partial<Swap>): Swap => ({ code: w.code, open, table: gameName, state: 'offered', why: null, unnamed: false, only: w.away ?? null, blind: false, counted: false, asked: w.asked === true, closing: false, gone: false, sent: requested, person: false, said: false, copyOpen: false, ...over });
     // Review of PR 139 (findings 4 and 5): the witness is not watching. Castcade then knows neither what is open here
     // nor whether a game is on: for a change it closes nothing and starts nothing, and asks the person.
     if ((w.change || w.pick) && blind) {
@@ -1400,12 +1456,17 @@ export function createOneStep(o: OneStepOptions): OneStep {
     const found: ReturnType<typeof findLocalTable> = own !== null ? { table: own, how: hostHash(game) !== null && own.sha256 === hostHash(game) ? 'same_file' : 'same_name', objects: 'same' } : findLocalTable(game, all, evidence);
     want = null;
     // (What follows is the answer for this table of the lobby and this open table: `judge` does not ask again.)
-    judged = `${w.code}|${gameName}|${open ?? ''}`;
+    judged = judgeKey(w.code, gameName, open);
     /** Who picked the lobby's table, for the sentences ("You", a name), when this PC knows. */
     const by = pickerOf(match.status(), gameName);
     const changedTo = w.away === 'here' ? `The lobby's table is ${gameName}.` : by === null ? `The lobby's table is now ${gameName}.` : `${by} changed the lobby's table to ${gameName}.`;
     /** The table that is open here is itself this PC's copy of the lobby's game (by the rules a copy is found with). */
     const openIsCopy = open !== null && isCopy(game, open, all);
+    /**
+     * A17.14: the open table is in VPX's editor: VPX holds no game. It is not kept as the copy that is open; it is
+     * closed and the copy started (when this PC has a copy it can start).
+     */
+    const editor = open !== null && inEditor(open);
     if (!found && !(w.change && openIsCopy)) {
       log.info(`launch: no local table for the host's ${gameName}${open !== null ? `; ${open} stays open (nothing is closed)` : ''}`);
       // A17 step 3: no copy, so nothing closes: the table that is open stays, and is not taken for the lobby's.
@@ -1426,22 +1487,30 @@ export function createOneStep(o: OneStepOptions): OneStep {
       if (open !== null) {
         // A17 step 3: another table is open. One that is itself a copy of the lobby's new game is kept, as a table
         // open at the join is (the lobby says how it differs). Any other waits to be closed: `swap`.
-        if (openIsCopy) {
+        if (openIsCopy && !(editor && found)) {
           // Review of PR 139 (finding 6): a close request may be out for this very table (the lobby's table changed
           // away and back): then it is closing, and that is said; it is opened again when it has closed (`out`).
           const leaving = out !== null && out.code === w.code && sameName(out.open, open);
           setLaunch({
             state: 'running',
             table: open,
-            detail: leaving ? `${open} is closing: Castcade had asked it to close before the lobby's table changed back to ${gameName}, and that cannot be taken back. Castcade opens it again when it has closed.` : `Using the table that is already open: ${open}`,
+            detail: leaving
+              ? `${open} is closing: Castcade had asked it to close before the lobby's table changed back to ${gameName}, and that cannot be taken back. Castcade opens it again when it has closed.`
+              : editor
+                ? `${editorWords(open)}: Castcade found no file of it in its lists to start, so it closes nothing. Press Play in VPX.`
+                : `Using the table that is already open: ${open}`,
           });
           log.info(`launch: ${open} is open and is a copy of the lobby's ${gameName}; nothing is closed or started${leaving ? ' (it is closing: a request from before is out; it is started again when it has closed)' : ''}`);
           return;
         }
         if (!found) return;
-        setLaunch({ state: 'running', table: open, detail: null });
-        log.info(`launch: this PC's copy of the lobby's ${gameName} is ${found.table.tableId}; ${open} is open in its place`);
-        swap = swapFor({});
+        setLaunch({ state: 'running', table: open, detail: editor ? editorWords(open) : null });
+        log.info(
+          editor
+            ? `launch: ${open} is in VPX's editor (its game was closed), not playing: VPX holds no game, so this PC's copy of the lobby's ${gameName}, ${found.table.tableId}, is to be started in its place`
+            : `launch: this PC's copy of the lobby's ${gameName} is ${found.table.tableId}; ${open} is open in its place`,
+        );
+        swap = swapFor({ copyOpen: editor && openIsCopy });
         // (The table may have gone while the lists were read: then the copy is started in the next pass.)
         if (settleSwap(w.code, tableOpen())) {
           want = { code: w.code, path: null, pick: true };
@@ -1592,7 +1661,8 @@ export function createOneStep(o: OneStepOptions): OneStep {
         if (stopped || tableOpen() !== open || match.status().code !== m.code) return false;
         v = copyVerdict = { key, detail, copy: isCopy(pick.game, open, all) };
       }
-      copy = v.copy;
+      // A17.14: a table in VPX's editor is not this PC's copy open to play: VPX holds no game (the offer stands).
+      copy = v.copy && !inEditor(open);
     }
     const s = swap !== null && swap.code === m.code ? swap : null;
     if (open !== null && copy) {
@@ -1618,7 +1688,7 @@ export function createOneStep(o: OneStepOptions): OneStep {
     if (open === null) keptAtJoin = null;
     // The offer. Not while anything else is under way, and not from a witness that is not watching.
     if (s !== null || want !== null || launch.state === 'starting' || leaving || unsure() || held !== null || entering) return false;
-    const key = `${m.code}|${pick.name}|${open ?? ''}`;
+    const key = judgeKey(m.code, pick.name, open);
     if (judged === key) return false;
     if (open !== null && !id?.sha256) {
       // The witness names a table before it has read its file: the identical file under another name is not offered
@@ -1635,7 +1705,9 @@ export function createOneStep(o: OneStepOptions): OneStep {
     }
     judged = key;
     keptAtJoin = null;
-    log.info(`launch: the lobby's table is ${pick.name} and ${open !== null ? `${open}, open on this PC, is not this PC's copy of it` : 'no table is open on this PC'}: this PC's copy is looked for, to offer it (Open it); nothing is closed or opened by itself`);
+    log.info(
+      `launch: the lobby's table is ${pick.name} and ${open === null ? 'no table is open on this PC' : inEditor(open) ? `${open} is in VPX's editor on this PC (its game was closed), not playing` : `${open}, open on this PC, is not this PC's copy of it`}: this PC's copy is looked for, to offer it (Open it); nothing is closed or opened by itself`,
+    );
     want = { code: m.code, path: null, change: { replace: open }, away: 'here' };
     return true;
   };
@@ -1656,7 +1728,7 @@ export function createOneStep(o: OneStepOptions): OneStep {
     const leaving = s === null && out !== null && out.code === m.code && open !== null && sameName(out.open, open) ? out : null;
     const state: TableChange | null = s ? (s.state === 'own_game' ? 'waits_game' : s.state === 'close_it' ? 'waits_person' : s.state === 'offered' ? 'offered' : 'closing') : leaving ? 'closing' : opening ? 'opening' : null;
     try {
-      match.setTableChange(state, s ? changeWords(s.state, s.table, s.open, s.why, pickerOf(m, s.table)) : leaving ? `${leaving.open} is closing (Castcade had asked it to close, and that cannot be taken back); the lobby's table opens when it has closed.` : null);
+      match.setTableChange(state, s ? changeWords(s.state, s.table, s.open, s.why, pickerOf(m, s.table), inEditor(s.open)) : leaving ? `${leaving.open} is closing (Castcade had asked it to close, and that cannot be taken back); the lobby's table opens when it has closed.` : null);
     } catch (e) {
       log.warn(`launch: the lobby was not told where this PC stands with its table: ${describe(e)}`);
     }
