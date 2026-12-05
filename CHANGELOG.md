@@ -25,6 +25,18 @@ protocol is unchanged.
   menu's first line does the same, so a player in the headset never has to open the table from VPX's own file dialog
   (which runs it outside the Castcade build's 3D mode).
 
+### Fixed
+
+- **A table sitting in VPX's editor is no longer taken for an open table to play** (A17.14, the owner's two-PC lobby,
+  2026-12-04). The owner quit Metallica's game back to VPX's editor, then picked Metallica as the lobby's table, and
+  Castcade said the open table was a copy of it and started nothing. The witness now says when the open table has gone
+  back to the editor (`WitnessStatus.tableInEditor`: the hook's `table_exit` after this process's `table_loaded`, never a
+  window title, which a VR rig does not have). Such a table counts as VPX open with no game: picking it, a change heard
+  live with "Change tables for me" on, or Open it asks that VPX to close (VPX's own save prompt guards an unsaved
+  table) and starts the table, without waiting for a game, its ending or its initials; anything else offers it, and the
+  Match tab says "<table> is open in VPX's editor, not playing". A table actually playing is handled as before.
+  `witness/witness.ts`, `main/one-step.ts`.
+
 ## [0.2.55] — 2026-12-04
 
 Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.54. It is a companion-only release, for both
