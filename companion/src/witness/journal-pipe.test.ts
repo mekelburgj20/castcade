@@ -376,14 +376,26 @@ describe('journal pipe: the host and its worker thread (the real worker, from so
     const h = host('host');
     expect(await h.pipe.ready(15_000)).toBe(true);
     expect(h.pipe.state()).toBe('listening');
+    // B36: the witness hears each opened connection, as the journal file's full path.
+    const opened: string[] = [];
+    const off = h.pipe.onOpened((p) => opened.push(p));
     const c = hook(h.pipe.pipeName);
     await c.send(header('h.jsonl'), '{"n":1}\r\n{"n":2}\r\n');
     await c.end();
     await h.until(() => h.logs.some((l) => l.includes('closed')), 10_000);
+    expect(opened).toEqual([join(h.dir, 'h.jsonl')]);
+    off();
+    const c2 = hook(h.pipe.pipeName);
+    await c2.send(header('h.jsonl'), '{"n":3}\r\n');
+    await c2.end();
+    await h.until(() => h.logs.filter((l) => l.includes('closed')).length === 2, 10_000);
+    expect(opened).toHaveLength(1);
     expect(h.logs).toEqual([
       `info journal pipe: listening on ${h.pipe.pipeName} (journals in ${h.dir}); tables loaded from now on send their journal through it`,
       'info journal pipe: h.jsonl: connection 1 opened',
       'info journal pipe: h.jsonl: connection 1 closed, 2 lines written',
+      'info journal pipe: h.jsonl: connection 2 opened',
+      'info journal pipe: h.jsonl: connection 2 closed, 1 lines written',
     ]);
     expect(await h.pipe.drain(join(h.dir, 'h.jsonl'))).toBe(true);
     expect(await h.pipe.drain(join(root, 'not-the-journal-folder', 'h.jsonl'))).toBe(true);

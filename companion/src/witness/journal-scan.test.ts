@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MemoryFs } from './fs.js';
-import { newestJournalSince, parseSessionStamp } from './journal-scan.js';
+import { journalLoadedSince, newestJournalSince, parseSessionStamp } from './journal-scan.js';
 
 const T0 = new Date(2026, 9, 30, 3, 0, 0).getTime();
 
@@ -60,5 +60,19 @@ describe('newestJournalSince (B18)', () => {
 
   it('a missing journal directory is nothing found', async () => {
     expect(await newestJournalSince(new MemoryFs(() => T0), '/journal', T0)).toBeNull();
+  });
+});
+
+describe('journalLoadedSince (B36: the one journal the pipe just opened)', () => {
+  it('judges one file by the same rules: missing, no table_loaded yet, or one from before the window is nothing', async () => {
+    const fs = new MemoryFs(() => T0);
+    expect(await journalLoadedSince(fs, '/journal', 'Congo.jsonl', T0)).toBeNull();
+    fs.put('/journal/Congo.jsonl', '', T0 + 1_000);
+    expect(await journalLoadedSince(fs, '/journal', 'Congo.jsonl', T0)).toBeNull();
+    fs.put('/journal/Congo.jsonl', loaded('Congo', T0 - 3_600_000) + '\n', T0 + 1_000);
+    expect(await journalLoadedSince(fs, '/journal', 'Congo.jsonl', T0)).toBeNull();
+    fs.put('/journal/Congo.jsonl', loaded('Congo', T0 - 3_600_000) + '\n' + delta + '\n' + loaded('Congo', T0 + 2_000) + '\n', T0 + 2_000);
+    expect(await journalLoadedSince(fs, '/journal', 'Congo.jsonl', T0)).toMatchObject({ tableId: 'Congo', table: 'Congo', path: '/journal/Congo.jsonl', sessionStamp: stamp(T0 + 2_000) });
+    expect(await journalLoadedSince(fs, '/journal', 'Congo.txt', T0)).toBeNull();
   });
 });

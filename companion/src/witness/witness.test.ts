@@ -2511,6 +2511,177 @@ describe('createWitness: live mode (a table with a Castcade sidecar posts every 
   });
 });
 
+describe('B36: a VPX whose window title names no table (saecrow 2026-12-04: one game, two posts, an attempt used late)', () => {
+  /** The TFTC fixture's NVRAM after its game, as VPinMAME writes it when the player closes. */
+  let tftcAfter: Uint8Array;
+  beforeAll(() => {
+    const replay = replayJournal(readJournalLines(repo('fixtures/nvram/tftc_400/2026-10-17-1.jsonl.gz')));
+    if (!replay.buffer) throw new Error('fixture has no buffer');
+    tftcAfter = replay.buffer;
+  });
+
+  /** The imported, patched TFTC (table, sidecar, manifest), a limited-attempts board, and the journal pipe's subscription. */
+  function pipeHarness(depsPatch: Partial<WitnessDeps> = {}) {
+    let listener: ((path: string) => void) | null = null;
+    const h = harness({ tablesDir: 'C:\\Tables' }, {
+      journalDir: '/journal',
+      journalPollMs: 250,
+      journalOpened: (l) => {
+        listener = l;
+        return () => {
+          listener = null;
+        };
+      },
+      ...depsPatch,
+    });
+    h.fs.put(TFTC_PATH, MM_VPX);
+    h.fs.put(TFTC_SIDECAR, SIDECAR_HEAD + 'Sub Table1_KeyDown(ByVal KeyCode)\r\nEnd Sub\r\n');
+    h.fs.put(manifestPathFor(manifestDirFor('/data'), TFTC_TABLE), JSON.stringify({
+      tableId: TFTC_TABLE, vpxPath: TFTC_PATH, vpxSha256: null, vpxSize: MM_VPX.length, vpxMtimeMs: 0, scriptSha256: '0'.repeat(64),
+      class: 'A', recipe: 'A', recipeVersion: RECIPE_VERSION, libVersion: '0.6.0', rom: 'tftc_400', sidecarPath: TFTC_SIDECAR,
+      sidecarSha256: '0'.repeat(64), anchors: {}, warnings: [], renderedAt: '2026-12-01T00:00:00Z', verified: null,
+    }));
+    h.setRespond((path) =>
+      path.endsWith('/attempt')
+        ? { status: 200, body: { ok: true, status: 'counted', game: 'Tales from the Crypt', attempt: 1, of: 5, remaining: 4, late: false } }
+        : path.endsWith('/score')
+          ? { status: 200, body: { ok: true, status: 'ingested', game: 'Tales from the Crypt' } }
+          : { status: 200, body: { ok: true } },
+    );
+    return { h, opened: (path = TFTC_JOURNAL) => listener?.(path), subscribed: () => listener !== null };
+  }
+
+  /** The journal's lines, and where its `table_loaded` and its game end are. */
+  function tftcLines(atMs: number) {
+    const journal = tftcJournalAt(atMs);
+    const lines = journal.text.trimEnd().split('\n');
+    const loaded = lines.findIndex((l) => l.includes('"event":"table_loaded"'));
+    const d = new JournalDetector({ mapFor: (rom) => (rom === 'tftc_400' ? tftcMap : null) });
+    const end = lines.findIndex((l) => d.feed(l).some((ev) => ev.kind === 'game_end'));
+    if (loaded < 0 || end < 0) throw new Error('fixture changed');
+    const upTo = (n: number) => lines.slice(0, n).join('\n') + '\n';
+    return { journal, untilLoaded: upTo(loaded + 1), untilEnd: upTo(end) };
+  }
+
+  it('the hook opens the pipe as the table loads: live mode arms then, the game start is reported at the start, and the game posts once', async () => {
+    const { h, opened, subscribed } = pipeHarness();
+    await h.fs.mkdir('/nv');
+    await h.witness.start();
+    expect(subscribed()).toBe(true);
+    // VPX started with no table on its command line; its editor title names none (the DX build of 10.8.0).
+    await h.launch(`"${EXE}"`, 1748, { windowTitle: 'Visual Pinball' });
+    expect(h.launches).toEqual([{ table: null, pid: 1748 }]);
+
+    // The table loads from the editor. The pipe reports the connection on its header, before `table_loaded` is in the file.
+    const loadedAt = h.clock.now();
+    const { journal, untilLoaded, untilEnd } = tftcLines(loadedAt);
+    opened();
+    await h.flush();
+    expect(h.witness.status()).toMatchObject({ currentTable: null });
+    h.fs.put(TFTC_JOURNAL, untilLoaded);
+    await h.playFor(500);
+    await h.until(() => h.witness.status().captureMode === 'live');
+    expect(h.witness.status()).toMatchObject({ currentTable: TFTC_TABLE, captureMode: 'live' });
+    expect(h.paths('/report')[0]?.params).toMatchObject({ table: 'Tales from the Crypt (Data East 1993)' });
+    expect(h.paths('/attempt')).toHaveLength(0);
+
+    // The game runs: its start goes to ArcAid while it is played, not at the close.
+    h.fs.put(TFTC_JOURNAL, untilEnd);
+    await h.poll();
+    await h.until(() => h.paths('/attempt').length === 1);
+    expect(h.paths('/attempt')[0]?.params).toMatchObject({ table: 'Tales from the Crypt (Data East 1993)', rom: 'tftc_400', started: String(Math.floor((loadedAt + journal.gameStartT * 1000) / 1000)) });
+    expect(h.paths('/score')).toHaveLength(0);
+
+    // Game over, then the player closes and VPinMAME rewrites the .nv: one post, from the journal, with the attempt's key.
+    h.fs.put(TFTC_JOURNAL, journal.text);
+    await h.poll();
+    await h.until(() => h.paths('/score').length === 1);
+    expect(h.paths('/score')[0]?.params).toMatchObject({ score: '2318430', reason: 'game_over', attempt: h.paths('/attempt')[0]?.params['key'] });
+    h.fs.put('/nv/tftc_400.nv', tftcAfter);
+    await h.settle(12_000);
+    await h.exit();
+    await h.settle(8000);
+    expect(h.paths('/score')).toHaveLength(1);
+    expect(h.paths('/attempt')).toHaveLength(1);
+    expect(h.captures.map((c) => c.mode)).toEqual(['live']);
+    expect(h.errors).toEqual([]);
+
+    await h.witness.stop();
+    expect(subscribed()).toBe(false);
+  });
+
+  it('a pipe connection names no table when two VPX processes are open, nor one an editor title already named', async () => {
+    const { h, opened } = pipeHarness();
+    await h.witness.start();
+    await h.processes([
+      { pid: 1, exe: EXE, commandLine: `"${EXE}"`, startedAt: null, windowTitle: 'Visual Pinball' },
+      { pid: 2, exe: EXE, commandLine: `"${EXE}"`, startedAt: null, windowTitle: 'Visual Pinball' },
+    ]);
+    h.fs.put(TFTC_JOURNAL, tftcLines(h.clock.now()).untilLoaded);
+    opened();
+    await h.playFor(1000);
+    await h.flush();
+    expect(h.launches).toEqual([{ table: null, pid: 1 }, { table: null, pid: 2 }]);
+    expect(h.witness.status().captureMode).not.toBe('live');
+
+    // One VPX, its editor title naming another table: the title's word stands.
+    await h.processes([{ pid: 3, exe: GL_EXE, commandLine: GL_CMD, startedAt: null, windowTitle: MB_TITLE }]);
+    await h.flush();
+    opened();
+    await h.playFor(1000);
+    await h.flush();
+    expect(h.witness.status()).toMatchObject({ currentTable: MB_TABLE });
+    expect(h.errors).toEqual([]);
+  });
+
+  it('a game the close-time read already posted is not posted again, nor its start reported late, when live mode arms afterwards', async () => {
+    // No pipe event (the pipe is off, or the title came first): the editor title names the table only after the close.
+    const { h } = pipeHarness({ journalOpened: undefined });
+    await h.fs.mkdir('/nv');
+    await h.witness.start();
+    await h.launch(`"${EXE}"`, 1748, { windowTitle: 'Visual Pinball' });
+    const loadedAt = h.clock.now() + 4000;
+    const { journal } = tftcLines(loadedAt);
+    h.fs.put(TFTC_JOURNAL, journal.text);
+    await h.playFor(4000 + journal.gameEndT * 1000 + 10_000);
+
+    // The player closes: VPinMAME writes the .nv and the close-time read posts the game (no table identity, no attempt).
+    h.fs.put('/nv/tftc_400.nv', tftcAfter);
+    await h.settle(12_000);
+    expect(h.paths('/score')).toHaveLength(1);
+    expect(h.captures[0]).toMatchObject({ mode: 'basic', score: 2318430 });
+    expect(h.paths('/attempt')).toHaveLength(0);
+
+    // Then the editor title names the table: live mode arms and reads this process's journal from the top.
+    h.setTitle(`Visual Pinball - [${TFTC_TABLE}]`);
+    await h.poll();
+    await h.until(() => h.witness.status().captureMode === 'live');
+    await h.poll();
+    await h.flush();
+    expect(h.paths('/score')).toHaveLength(1);
+    expect(h.paths('/attempt')).toHaveLength(0);
+    expect(h.captures).toHaveLength(1);
+    // Kept across a restart too (B17's list).
+    const key = `${TFTC_TABLE}@${hookStamp(loadedAt)}#${Math.round(journal.gameStartT * 1000)}`;
+    expect(h.fs.text('/data/' + POSTED_GAMES_FILE)).toContain(JSON.stringify(key));
+
+    // The next game in the same VPX is live: its start is reported, and it posts once.
+    const loadedAt2 = Math.floor(h.clock.now() / 1000) * 1000; // the hook's stamp has whole seconds
+    const next = tftcLines(loadedAt2).journal;
+    h.fs.put(TFTC_JOURNAL, journal.text + next.text);
+    await h.poll();
+    await h.until(() => h.paths('/score').length === 2);
+    expect(h.paths('/attempt')).toHaveLength(1);
+    expect(h.paths('/attempt')[0]?.params).toMatchObject({ started: String(Math.floor((loadedAt2 + next.gameStartT * 1000) / 1000)) });
+    expect(h.paths('/score')[1]?.params).toMatchObject({ reason: 'game_over', attempt: h.paths('/attempt')[0]?.params['key'] });
+
+    await h.exit();
+    await h.settle(8000);
+    expect(h.paths('/score')).toHaveLength(2);
+    expect(h.errors).toEqual([]);
+  });
+});
+
 describe('attemptStatusFor (what the player is told about a game start)', () => {
   const done = (attempt: Record<string, unknown>) => ({ state: 'done' as const, wire: null, attempt: { status: null, game: null, attempt: null, of: null, remaining: null, late: false, ...attempt } });
   it('counts, refuses, stays silent when unlimited or unmatched, and names an outage', () => {
