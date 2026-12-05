@@ -6,7 +6,7 @@
  */
 import { applyImport, planImport, removeAllSidecars, type ImportPlan, type PlanItem } from '../patcher/index.js';
 import { nodeFs, type WitnessFs } from '../witness/fs.js';
-import { createMapCorpus, liveSupport, watchOffsets } from '../witness/maps.js';
+import { createMapCorpus, liveSupport, samBallCounter, samEndCounter, watchOffsets } from '../witness/maps.js';
 import { midnightWatchOffsets } from '../witness/midnight.js';
 import type { WitnessStatus } from '../witness/types.js';
 import type { TablesApplyResult, TablesDefaults, TablesPlan, TablesRemoveResult } from './ipc-types.js';
@@ -47,6 +47,8 @@ export interface TablesHost {
   scriptsDir(): string | null;
   /** The NVRAM offsets the hook journals for a ROM: its map's `game_state` and `high_scores` bytes (A16.2), `[]` without a map. */
   watchOffsetsFor(rom: string): Promise<number[]>;
+  /** C18.2: a Stern SAM ROM's balls-played audit offset, from its `.nv`; null for any other ROM or before it has one. */
+  samBallCounterFor(rom: string): Promise<number | null>;
   /**
    * The one lock over the tables folder: plan / apply / remove-all run under it, and so does every
    * look of the sidecar watch, so a re-patch never runs twice over the same table at once.
@@ -90,6 +92,22 @@ export function createTablesHost(opts: TablesHostOptions): TablesHost {
     const map = await corpus.mapFor(rom).catch(() => null);
     // B26.4: with the bytes of the ROM's Midnight Madness counter and setting, where it has them.
     return map ? watchOffsets(map, midnightWatchOffsets(map, rom)) : [];
+  };
+  /**
+   * C18.2: a Stern SAM ROM's balls-played audit, from its `.nv` in VPinMAME's nvram folder (the witness resolves the
+   * folder at start; else `<VPX>\VPinMAME\nvram`). Null for any other ROM, or when the ROM has no `.nv` yet.
+   */
+  const samBallCounterFor = async (rom: string): Promise<number | null> => {
+    const map = await corpus.mapFor(rom).catch(() => null);
+    if (!map || samEndCounter(map) === null) return null;
+    const exe = vpxExe();
+    const dir = opts.witnessStatus().nvramDir ?? (exe ? joinPath(joinPath(dirnameOf(exe), 'VPinMAME'), 'nvram') : null);
+    if (!dir) return null;
+    try {
+      return samBallCounter(await fs.readFile(joinPath(dir, `${rom}.nv`)));
+    } catch {
+      return null;
+    }
   };
   // B12: the import patches only machines whose live score the hook can see.
   const liveSupportFor = async (rom: string) => liveSupport(await corpus.mapFor(rom).catch(() => null));
@@ -142,11 +160,11 @@ export function createTablesHost(opts: TablesHostOptions): TablesHost {
     exclusive(async (): Promise<TablePatchResult> => {
       const vpxScriptsDir = await resolveScriptsDir(resolveTablesDir(null) ?? dirnameOf(vpxPath));
       if (!vpxScriptsDir) return { result: 'failed', detail: 'the VPX scripts folder is not known yet' };
-      const plan = await planImport(fs, { paths: [vpxPath], manifestDir, liveSupportFor });
+      const plan = await planImport(fs, { paths: [vpxPath], manifestDir, liveSupportFor, samBallCounterFor });
       const item = plan.items[0];
       if (item?.action === 'already') return { result: 'already', detail: item.reason };
       if (!item || (item.action !== 'patch' && item.action !== 'repatch')) return { result: 'skipped', detail: item ? `${item.action}: ${item.reason}` : 'not a .vpx' };
-      const applied = await applyImport(fs, plan, { manifestDir, vpxScriptsDir, libSource, watchOffsetsFor });
+      const applied = await applyImport(fs, plan, { manifestDir, vpxScriptsDir, libSource, watchOffsetsFor, samBallCounterFor });
       const failed = applied.failed[0];
       if (failed) return { result: 'failed', detail: failed.error };
       log.info(
@@ -162,6 +180,7 @@ export function createTablesHost(opts: TablesHostOptions): TablesHost {
     resolveTablesDir,
     scriptsDir,
     watchOffsetsFor,
+    samBallCounterFor,
     liveSupportFor,
     exclusive,
 
@@ -179,7 +198,7 @@ export function createTablesHost(opts: TablesHostOptions): TablesHost {
     plan(dir) {
       const tablesDir = need(dir);
       return exclusive(async () => {
-        const plan = await planImport(fs, { tablesDir, manifestDir, recursive: true, liveSupportFor });
+        const plan = await planImport(fs, { tablesDir, manifestDir, recursive: true, liveSupportFor, samBallCounterFor });
         log.info(`tables: plan ${tablesDir}: ${Object.entries(plan.counts).map(([k, v]) => `${k}=${v}`).join(' ')}`);
         return toPlanDto(tablesDir, plan);
       });
@@ -194,12 +213,13 @@ export function createTablesHost(opts: TablesHostOptions): TablesHost {
             `Castcade cannot find the VPX scripts folder: there is no "scripts" folder beside ${tablesDir} and no VPX has run yet. Pick the "tables" folder inside your Visual Pinball folder, or launch any table once and try again.`,
           );
         }
-        const plan = await planImport(fs, { tablesDir, manifestDir, recursive: true, liveSupportFor });
+        const plan = await planImport(fs, { tablesDir, manifestDir, recursive: true, liveSupportFor, samBallCounterFor });
         const result = await applyImport(fs, plan, {
           manifestDir,
           vpxScriptsDir,
           libSource,
           watchOffsetsFor,
+          samBallCounterFor,
           onProgress: (done, total, item) => {
             log.info(`tables: ${done}/${total} ${item.tableId} (${item.action})`);
             onProgress?.(done, total, item.tableId);

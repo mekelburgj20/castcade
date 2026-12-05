@@ -8,7 +8,9 @@ first `engine` line), recorded 2026-10-25; two Stern SAM sessions, `nvram/acd_17
 `nvram/cueball/2026-11-01-1` (hook 0.4.1, one game; the ball byte is cleared 3.5 s before game over, the finding behind
 "System 3 posts at close"), recorded 2026-11-01; two Stern SAM sessions of Spider-Man Vault Edition,
 `nvram/smanve_101/2026-11-05-1` (three table loads) and `nvram/smanve_101/2026-11-21-1` (the owner's side of a two-player
-match in which no ball end reached the match: C18, "Stern SAM ball ends" below), watched bytes only.
+match in which no ball end reached the match: C18, "Stern SAM ball ends" below), watched bytes only; and
+`nvram/mtl_180h/2026-12-04-1` (Metallica, three games played unattended with every NVRAM byte journaled: the C18.2
+ball ends), recorded 2026-12-04.
 Used by CI from Phase 2–3.** A fourth, hand-played MM session (2026-10-17, two games + one abandoned at
 exit) is archived locally only, 18.7 MB gzipped is too large for git; see `docs/phase-0-spike.md` §8 "Owner's hands-on pass". Journals are written by the hook to
 `%LOCALAPPDATA%\Castcade\journal\<table-id>.jsonl`; copy a session here under the names below. NVRAM journals are large
@@ -79,46 +81,47 @@ A meta with `"oracle": false` is skipped there (Stern SAM: the tailer has no rul
 replay alone. A new fixture needs only its `.meta.json` with `games` (and `recipe`) set; bump the pins here and in
 `ci.yml` together.
 
-## Stern SAM ball ends: what is recorded, and what would have to be (C18)
+## Stern SAM ball ends: from the balls-played audit (C18, C18.2)
 
-Live mode follows a Stern SAM machine for its scores and its game end (`samEndCounter`) and derives **no ball end**:
-the maps put the ball in play, the player up and game over in CPU RAM, which `ChangedNVRAM` never reports. So
-`liveSupport().ballEnds` is false for every SAM map (and for Bally AS-2518-17/-35 and Stern M100, read by the lamp), the
-witness reports it (`WitnessStatus.ballEnds`), and a match on such a table takes its turns by hand (Pass the turn).
+The maps put a Stern SAM machine's ball in play, player up and game over in CPU RAM, which `ChangedNVRAM` never
+reports. Before C18.2 live mode followed SAM for its scores and its game end (`samEndCounter`) and derived **no ball
+end**; a match on such a table took its turns by hand (Pass the turn). `nvram/smanve_101/2026-11-21-1` is the night that
+showed it (match JTWURE, 2026-11-21): between the game's start and its end every journal line is player 1's score. A
+pause in the score cannot stand in for a ball end: that game has four pauses of 11 s or longer for two ball changes.
 
-`nvram/smanve_101/2026-11-21-1` is the night that showed it (match JTWURE, 2026-11-21 08:02 to 08:13 UTC). Between the
-game's start and its end the journal holds 190 lines and every one is player 1's score; credits fall once at the start
-and the end-of-game counter rises once at the end. The 5820 other bytes that changed in NVRAM were not on the watch list
-and are not in the journal. A pause in the score cannot stand in for a ball end: that game has four pauses of 11 s or
-longer during play (after t=92.6, 207.2, 239.9 and 664.6) for the two ball changes of a three-ball game, and every
-session of this table has a +2,000,000 award followed by 8 to 13 s of silence.
+**C18.2 reads them from the machine's balls-played audit.** A SAM audit record is 16 bytes: the value (u32,
+little-endian), 0, the value again, and 0xFFFFFFFF minus the byte sum of those twelve (`samAuditValue`; the end-of-game
+record has the same check word). The audits stand in a run of such records, and the eighth of the first run of three or
+more is "balls played" (`samBallCounter`, `SAM_BALL_AUDIT_INDEX` 7). It goes up by one when a ball drains, before the
+bonus is added and before the end-of-game record of the last ball:
 
-What the two recordings that kept every NVRAM byte show (`acd_170h/2026-10-25-1`, `twd_160h/2026-10-26-1`, B10): each
-ROM has one record in its audit area that goes up by one when a ball drains, 0.9 to 4.5 s before the bonus is added to
-the score: 13 times over the four games of `acd_170h` (3, 3, 6 for the 2-player game, 1 for the game left after its
-first drain) at NVRAM offset `0x26A8`, 9 times over the three games of `twd_160h` (3, 6, 0) at `0x27E0`. A record is 16
-bytes: the value (u32, little-endian), 0, the value again, and 0xFFFFFFFF minus the byte sum of those twelve (the
-end-of-game record has the same check word). `journal-detector.test.ts` ("evidence for a follow-up") replays this.
+| Recording | Run starts | Balls played | What it shows |
+|---|---|---|---|
+| `acd_170h/2026-10-25-1` (B10, by hand) | `0x2638` | `0x26A8` | 13 rises: 3, 3, 6 (2 players), 1 (game left) |
+| `twd_160h/2026-10-26-1` (B10, by hand) | `0x2770` | `0x27E0` | 9 rises: 3, 6, 0 (game left on ball 1) |
+| `mtl_180h/2026-12-04-1` (C18.1, unattended) | `0x2690` | `0x2700` | 12 rises: 3, 3, 6 in turn order P1 P2 P1 P2 P1 P2 |
+| `smanve_101` (table-load snapshots only) | `0x23D0` | `0x2440` | read 0, 3, 6, 8 across four loads (the C18 candidate) |
 
-What is not known, and what to record to know it:
+The offset is found in the ROM's `.nv`, not in the map (no SAM map of the corpus has an `audits` block). The import
+asks `TablesHost.samBallCounterFor` (map is SAM, then `<nvram>\<rom>.nv`), puts the record's 16 bytes on the watch list
+and keeps the offset in the manifest (`samBallCounter`); recipe A is 0.3.3 for it. A table whose ROM had no `.nv` yet is
+patched without it and re-made by the sidecar watch once the `.nv` exists (`checkSidecar`, kind `version`). The witness
+promises ball ends on SAM only when the manifest names the audit and the patch VPX ran is 0.3.3 or later
+(`samBallsJournaled`); the detector finds the audit itself in the hook-time snapshot (`JournalDetector.samBallAudit`)
+and turns a rise of 1 to 4 with a game open into that many `ball_end`s, player and ball from the count and the player
+count (`samBallEnds`). No extra-ball flag is read (`extraBalls` null).
 
-1. **The record's address on `smanve_101`.** The four table-load snapshots of the two `smanve_101` fixtures bracket
-   three games; 19 audit records differ between them and one, at `0x2440`, reads 0, 3, 6, 8 (one finished three-ball
-   game, then two games that were left). It is a candidate only: no journal shows when it changes. Record one session
-   with every NVRAM byte journaled (the B10 way: remove the `Castcade_WatchBytes` line from the rendered sidecar, so
-   `filtered_bytes` is 0) or with the 16 bytes at `0x2440` on the watch list: one player, three balls to game over, the
-   drain times noted by hand.
-2. **What else moves it.** In the same recording or a second one: a ball the ball saver returns (the count must not
-   rise), an extra ball (does it rise at each drain; nothing in NVRAM says the same player shoots again), a tilt, a
-   game left in the middle of a ball.
-3. **Every other SAM ROM.** The address differs on the three ROMs looked at and no SAM map of the corpus has an
-   `audits` block, so each ROM needs its own recording (or a map contribution upstream) before its ball ends are
-   promised.
+Not recorded yet (WORK C18.3), and what to look for in a hand-played session with every byte journaled:
 
-With that, the companion side is: the record's bytes on the watch list (`watchOffsets`; a recipe bump re-makes the
-sidecars), a rule beside `samTransition` (the count up by one with a game open is a `ball_end`), and `ballEnds` true
-for the ROMs whose record is known. The journal format does not change.
+1. **A ball the ball saver returns.** The unattended recordings never flip, so a ball saved and returned is not in them.
+   The count must not rise for it; if it does, the detector gives a ball end the game did not have.
+2. **An extra ball.** Each drain should rise the count; with no extra-ball flag the detector then numbers the next ball
+   as the next player's (on 1 player: ball 4). Whether a turn should pass there is the match's call.
+3. **A tilt**, and a game left in the middle of a ball.
+4. **Other SAM ROMs.** The index-7 rule holds on the four ROMs above; a ROM whose audit list is laid out otherwise would
+   give no ball end, or a wrong one, until it is recorded.
 
+The journal format does not change.
 ## What does not live here
 
 - The maps corpus (a dependency, bundled by the companion), the detector code (`companion/match`),

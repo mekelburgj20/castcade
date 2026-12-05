@@ -14,6 +14,8 @@ import {
   NvMemory,
   romFromNvName,
   sameGame,
+  samAuditValue,
+  samBallCounter,
   samEndCounter,
   ballyLiveInputs,
   liveSupport,
@@ -323,13 +325,49 @@ describe('liveSupport (B12)', () => {
   });
 });
 
+describe('C18.2: samBallCounter and samAuditValue (Stern SAM balls-played audit)', () => {
+  /** An audit record: value, 0, value, and 0xFFFFFFFF minus the byte sum of those twelve. */
+  const record = (v: number): number[] => {
+    const b = new Uint8Array(16);
+    const dv = new DataView(b.buffer);
+    dv.setUint32(0, v, true);
+    dv.setUint32(8, v, true);
+    let sum = 0;
+    for (let i = 0; i < 12; i++) sum += b[i]!;
+    dv.setUint32(12, (0xffffffff - sum) >>> 0, true);
+    return [...b];
+  };
+
+  it('reads a whole record and refuses a torn one', () => {
+    const nv = new Uint8Array(record(48));
+    expect(samAuditValue(nv, 0)).toBe(48);
+    nv[0] = 49; // the value written, the copy and check word not yet
+    expect(samAuditValue(nv, 0)).toBeNull();
+    expect(samAuditValue(nv, 8)).toBeNull();
+  });
+
+  it('is the eighth record of the first run of audit records; null without one', () => {
+    const nv = new Uint8Array(0x3000).fill(0x5a);
+    const at = 0x2690;
+    for (let i = 0; i < 12; i++) nv.set(record(i === 7 ? 48 : i * 3), at + i * 16);
+    expect(samBallCounter(nv)).toBe(0x2700);
+    expect(samAuditValue(nv, 0x2700)).toBe(48);
+    expect(samBallCounter(new Uint8Array(0x3000).fill(0x5a))).toBeNull();
+    // Two records are not a run.
+    const two = new Uint8Array(0x100).fill(0x5a);
+    two.set(record(1), 0x10);
+    two.set(record(2), 0x20);
+    expect(samBallCounter(two)).toBeNull();
+  });
+});
+
 describe('liveSupport: ball ends (C18, the match night on Spider-Man Vault Edition, 2026-11-21)', () => {
   it('smanve_101 is followed live and gives no ball end: ball and player are CPU RAM, as on every Stern SAM map here', async () => {
     for (const rom of ['smanve_101', 'smanve_100', 'smanve_101c', 'acd_170h', 'twd_160h']) {
       const s = liveSupport(await corpus.mapFor(rom));
       expect(s).toMatchObject({ readable: true, via: 'sam_end_counter', ballEnds: false, absent: [], outside: ['game_over', 'current_ball', 'current_player'] });
       expect(noBallEndsReason(s)).toBe(
-        "on Stern SAM the ball in play and the player up are out of Castcade's reach (CPU RAM). The scores and the end of the game are read, the end of a ball is not; the host passes each turn by hand (Pass the turn)",
+        "on Stern SAM the end of a ball is read from the machine's balls-played audit, which this table's patch does not watch yet: Castcade finds it once the table has been played and closed once, then re-makes the patch (reopen the table). The scores and the end of the game are read; until then the host passes each turn by hand (Pass the turn)",
       );
     }
   });

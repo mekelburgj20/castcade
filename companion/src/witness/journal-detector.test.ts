@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { readJournalLines, replayJournal } from './journal-replay.js';
 import { ballyTransition, detectTransition, JournalDetector, plausible, replayDetector, samTransition, type GameEvent, type JournalEvent } from './journal-detector.js';
-import { ballyLiveInputs, compileMap, createMapCorpus, decodeFinalScores, decodeGameState, descriptorOffsets, gameStateOffsets, highScoreOffsets, watchOffsets, type CompiledMap, type GameState, type JsonObject } from './maps.js';
+import { ballyLiveInputs, compileMap, createMapCorpus, decodeFinalScores, decodeGameState, descriptorOffsets, gameStateOffsets, highScoreOffsets, samBallCounter, watchOffsets, type CompiledMap, type GameState, type JsonObject } from './maps.js';
 import { engineSlope } from './attestation-types.js';
 
 const repo = (p: string) => fileURLToPath(new URL(`../../../${p}`, import.meta.url));
@@ -168,38 +168,54 @@ describe('mm_109c 2026-10-25: hook 0.4.0 on real VPX (two games, one engine line
 describe('Stern SAM: games from NVRAM alone (B10, owner\'s rig 2026-10-25/26)', () => {
   const samLookup = async () => {
     const maps = new Map<string, CompiledMap | null>();
-    for (const rom of ['acd_170h', 'twd_160h']) maps.set(rom, await corpus.mapFor(rom));
+    for (const rom of ['acd_170h', 'twd_160h', 'mtl_180h']) maps.set(rom, await corpus.mapFor(rom));
     return (rom: string) => maps.get(rom) ?? null;
   };
   const order = (events: JournalEvent[]) => games(events).filter((e) => e.kind !== 'current_scores').map((e) => e.kind);
 
-  it('acd_170h: three games end with their scores (the third a 2-player game), the fourth is abandoned at exit', async () => {
+  const balls = (n: number): string[] => Array.from({ length: n }, () => 'ball_end');
+
+  it('acd_170h: three games end with their scores (the third a 2-player game), the fourth is abandoned at exit; every drained ball is a ball end (C18.2)', async () => {
     const { lines } = loadFixture('fixtures/nvram/acd_170h/2026-10-25-1');
     const { events, detector } = replayDetector(lines, { mapFor: await samLookup() });
-    expect(order(events)).toEqual(['game_start', 'game_end', 'game_start', 'game_end', 'game_start', 'game_end', 'game_start', 'game_abandoned']);
+    expect(order(events)).toEqual(['game_start', ...balls(3), 'game_end', 'game_start', ...balls(3), 'game_end', 'game_start', ...balls(6), 'game_end', 'game_start', ...balls(1), 'game_abandoned']);
     const ends = ofKind(events, 'game_end');
     expect(ends.map((e) => e.scores.slice(0, e.players ?? 1))).toEqual([[20030090], [4518000], [2675390, 10649390]]);
     expect(ends.map((e) => e.players)).toEqual([1, 1, 2]);
-    expect(detector.summary()).toMatchObject({ exited: true, inGame: false, torn: 0, counts: { ball_end: 0 } });
+    // The 2-player game: the balls go in turn, player 1's then player 2's.
+    const third = ofKind(events, 'ball_end').slice(6, 12);
+    expect(third.map((e) => [e.player, e.ball])).toEqual([[1, 1], [2, 1], [1, 2], [2, 2], [1, 3], [2, 3]]);
+    expect(detector.samBallAudit).toBe(0x26a8);
+    expect(detector.summary()).toMatchObject({ exited: true, inGame: false, torn: 0, counts: { ball_end: 13 } });
   });
 
   it('twd_160h: a different score address, the same record; the quit game posts nothing', async () => {
     const { lines } = loadFixture('fixtures/nvram/twd_160h/2026-10-26-1');
-    const { events } = replayDetector(lines, { mapFor: await samLookup() });
-    expect(order(events)).toEqual(['game_start', 'game_end', 'game_start', 'game_end', 'game_start', 'game_abandoned']);
+    const { events, detector } = replayDetector(lines, { mapFor: await samLookup() });
+    expect(order(events)).toEqual(['game_start', ...balls(3), 'game_end', 'game_start', ...balls(6), 'game_end', 'game_start', 'game_abandoned']);
+    expect(ofKind(events, 'ball_end').slice(0, 3).map((e) => [e.player, e.ball])).toEqual([[1, 1], [1, 2], [1, 3]]);
+    expect(detector.samBallAudit).toBe(0x27e0);
     const ends = ofKind(events, 'game_end');
     expect(ends.map((e) => e.scores.slice(0, e.players ?? 1))).toEqual([[8853730], [2275720, 5470620]]);
     expect(ofKind(events, 'game_start').map((e) => e.t)).toEqual([expect.closeTo(8.76, 1), expect.closeTo(146.12, 1), expect.closeTo(306.57, 1)]);
     expect(ofKind(events, 'game_abandoned')[0].scores[0]).toBe(608660);
   });
 
-  it('only the watched bytes (what an imported table journals) give the same games', async () => {
+  it('only the watched bytes of a patch from before C18.2 (the map\'s, no balls-played audit) give the same games and no ball end', async () => {
     const lookup = await samLookup();
     const map = lookup('twd_160h');
     if (!map) throw new Error('no map');
     const watch = new Set(gameStateOffsets(map));
     const { lines } = loadFixture('fixtures/nvram/twd_160h/2026-10-26-1');
+    // A watched journal has one snapshot, at hook time; this unwatched recording also has the periodic ones.
+    let snapshotSeen = false;
     const filtered = lines.flatMap((l) => {
+      if (l.includes('"table_loaded"')) snapshotSeen = false;
+      if (l.includes('"nvram_full"')) {
+        if (snapshotSeen) return [];
+        snapshotSeen = true;
+        return [l];
+      }
       if (!l.includes('"nvram_delta"')) return [l];
       const e = JSON.parse(l) as { t: number; d: [number, number, number][] };
       const d = e.d.filter(([o]) => watch.has(o));
@@ -207,7 +223,44 @@ describe('Stern SAM: games from NVRAM alone (B10, owner\'s rig 2026-10-25/26)', 
     });
     const { events } = replayDetector(filtered, { mapFor: lookup });
     expect(ofKind(events, 'game_end').map((e) => e.scores[0])).toEqual([8853730, 2275720]);
+    expect(ofKind(events, 'ball_end')).toEqual([]);
     expect(filtered.length).toBeLessThan(lines.length / 2);
+  });
+
+  it('C18.2: the map\'s watched bytes plus the audit\'s 16 (what a C18.2 patch journals) give every ball end', async () => {
+    const lookup = await samLookup();
+    const map = lookup('twd_160h');
+    if (!map) throw new Error('no map');
+    const watch = new Set([...gameStateOffsets(map), ...Array.from({ length: 16 }, (_, i) => 0x27e0 + i)]);
+    const { lines } = loadFixture('fixtures/nvram/twd_160h/2026-10-26-1');
+    let snapshotSeen = false;
+    const filtered = lines.flatMap((l) => {
+      if (l.includes('"table_loaded"')) snapshotSeen = false;
+      if (l.includes('"nvram_full"')) {
+        if (snapshotSeen) return [];
+        snapshotSeen = true;
+        return [l];
+      }
+      if (!l.includes('"nvram_delta"')) return [l];
+      const e = JSON.parse(l) as { t: number; d: [number, number, number][] };
+      const d = e.d.filter(([o]) => watch.has(o));
+      return d.length ? [JSON.stringify({ event: 'nvram_delta', t: e.t, n: d.length, d })] : [];
+    });
+    const { events } = replayDetector(filtered, { mapFor: lookup });
+    expect(order(events)).toEqual(['game_start', ...balls(3), 'game_end', 'game_start', ...balls(6), 'game_end', 'game_start', 'game_abandoned']);
+  });
+
+  it('C18.2 mtl_180h, the unattended recording of 2026-12-04: two 1-player games and a 2-player game, every ball end in turn order', async () => {
+    const { lines } = loadFixture('fixtures/nvram/mtl_180h/2026-12-04-1');
+    const { events, detector } = replayDetector(lines, { mapFor: await samLookup() });
+    expect(order(events)).toEqual(['game_start', ...balls(3), 'game_end', 'game_start', ...balls(3), 'game_end', 'game_start', ...balls(6), 'game_end']);
+    expect(detector.samBallAudit).toBe(0x2700);
+    const be = ofKind(events, 'ball_end');
+    expect(be.map((e) => [e.player, e.ball])).toEqual([[1, 1], [1, 2], [1, 3], [1, 1], [1, 2], [1, 3], [1, 1], [2, 1], [1, 2], [2, 2], [1, 3], [2, 3]]);
+    // Each rise comes at the drain, before the game's end: the last ball's end is about 2.8 s ahead of game_end.
+    const ends = ofKind(events, 'game_end');
+    expect(ends.map((e) => e.scores.slice(0, e.players ?? 1))).toEqual([[1798460], [1643520], [1453600, 1199800]]);
+    expect(ends.map((e, i) => e.t - be[[2, 5, 11][i]!]!.t).every((dt) => dt > 1 && dt < 5)).toBe(true);
   });
 });
 
@@ -272,11 +325,11 @@ describe('C18: Spider-Man Vault Edition (smanve_101, Stern SAM), the match night
   });
 
   /**
-   * Not a detector rule: the recorded evidence for what could be one (`fixtures/README.md`, "Stern SAM ball ends").
-   * The two SAM recordings that kept every NVRAM byte (B10) each hold one audit record that goes up by one when a
-   * ball drains, before the bonus is added. Its address differs per ROM, and the hook does not journal it.
+   * The recorded evidence behind C18.2's rule (`fixtures/README.md`, "Stern SAM ball ends"). The two SAM recordings that
+   * kept every NVRAM byte (B10) each hold one audit record that goes up by one when a ball drains, before the bonus is
+   * added. Its address differs per ROM; its place in the audit table does not (`samBallCounter`).
    */
-  it('evidence for a follow-up: on acd_170h and twd_160h one audit record rises once per ball; on smanve_101 a candidate reads 0, 3, 6, 8 at the four table loads', async () => {
+  it('evidence: on acd_170h and twd_160h one audit record rises once per ball; on smanve_101 it reads 0, 3, 6, 8 at the four table loads; samBallCounter finds all three from the NVRAM alone', async () => {
     const mapFor = await lookup();
     const risesPerGame = (base: string, offset: number): number[] => {
       const d = new JournalDetector({ mapFor });
@@ -307,9 +360,11 @@ describe('C18: Spider-Man Vault Edition (smanve_101, Stern SAM), the match night
         .map((l) => samRecord(Uint8Array.from((JSON.parse(l) as { bytes: number[] }).bytes), 0x2440)),
     );
     expect(snapshots).toEqual([0, 3, 6, 8]);
-    // And it is not among the bytes the hook journals during a game, on any of the three.
-    for (const [rom, offset] of [['acd_170h', 0x26a8], ['twd_160h', 0x27e0], ['smanve_101', 0x2440]] as const) {
-      expect(watchOffsets(mapFor(rom)!).some((o) => o >= offset && o < offset + 16)).toBe(false);
+    for (const [base, offset] of [['fixtures/nvram/acd_170h/2026-10-25-1', 0x26a8], ['fixtures/nvram/twd_160h/2026-10-26-1', 0x27e0], ['fixtures/nvram/smanve_101/2026-11-05-1', 0x2440]] as const) {
+      const first = loadFixture(base).lines.find((l) => l.includes('"nvram_full"'));
+      expect(samBallCounter(Uint8Array.from((JSON.parse(first!) as { bytes: number[] }).bytes)), base).toBe(offset);
+      // The map's own watch list never had it: the import adds it from the ROM's .nv (C18.2).
+      expect(watchOffsets(mapFor(base.split('/')[2]!)!).some((o) => o >= offset && o < offset + 16)).toBe(false);
     }
   });
 });

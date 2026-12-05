@@ -39,6 +39,11 @@ export interface Manifest {
    * table still posts at close.
    */
   partial?: string[];
+  /**
+   * C18.2, recipe A: the NVRAM offset of the Stern SAM balls-played audit the sidecar journals (its 16 bytes are on the
+   * watch list); null when the ROM is not SAM or had no `.nv` to find it in. Absent in manifests written before C18.2.
+   */
+  samBallCounter?: number | null;
   /** ISO 8601. */
   renderedAt: string;
   /** The verification launch (§7); `null` until a table verifies on first play. */
@@ -68,6 +73,7 @@ export function isManifest(v: unknown): v is Manifest {
     isRecord(v['anchors']) &&
     Array.isArray(v['warnings']) &&
     (v['partial'] === undefined || Array.isArray(v['partial'])) &&
+    (v['samBallCounter'] === undefined || v['samBallCounter'] === null || typeof v['samBallCounter'] === 'number') &&
     typeof v['renderedAt'] === 'string' &&
     (v['verified'] === null || isRecord(v['verified']))
   );

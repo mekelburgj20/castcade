@@ -951,6 +951,7 @@ async function main(): Promise<void> {
     manifestDir,
     libSource,
     watchOffsetsFor: (rom) => tables.watchOffsetsFor(rom),
+    samBallCounterFor: (rom) => tables.samBallCounterFor(rom),
     liveSupportFor: (rom) => tables.liveSupportFor(rom),
     exclusive: (fn) => tables.exclusive(fn),
     log: (line) => logger.info(line),

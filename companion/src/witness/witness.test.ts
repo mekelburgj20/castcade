@@ -1264,7 +1264,7 @@ describe('createWitness: live mode (a table with a Castcade sidecar posts every 
     const SMAN_CMD = `"C:\\VPX\\VPinballX64.exe" -Play "${SMAN_PATH}"`;
     const SMAN_JOURNAL = '/journal/Spider-Man_Classic_Stern_2007_VPW_Mod_2.1.jsonl';
     const SMAN_STAMP = '"session":"2026-11-21T00:02:03"';
-    const SAM_REASON = "on Stern SAM the ball in play and the player up are out of Castcade's reach (CPU RAM). The scores and the end of the game are read, the end of a ball is not; the host passes each turn by hand (Pass the turn)";
+    const SAM_REASON = "on Stern SAM the end of a ball is read from the machine's balls-played audit, which this table's patch does not watch yet: Castcade finds it once the table has been played and closed once, then re-makes the patch (reopen the table). The scores and the end of the game are read; until then the host passes each turn by hand (Pass the turn)";
 
     /** The table as the import leaves it: the file, a sidecar, and (unless `manifest` is false) the manifest that names its ROM. */
     function smanHarness(manifest = true, logs: string[] = []) {
@@ -1331,6 +1331,41 @@ describe('createWitness: live mode (a table with a Castcade sidecar posts every 
       await h.launch(SMAN_CMD, 31);
       await h.until(() => h.witness.status().captureMode === 'live');
       expect(h.witness.status()).toMatchObject({ captureMode: 'live', ballEnds: null, ballEndsNote: null });
+      h.fs.put(SMAN_JOURNAL, smanJournalAt(h.clock.now() + 4000).split('\n').slice(0, 4).join('\n') + '\n');
+      await h.poll();
+      await h.until(() => h.witness.status().ballEnds === false);
+      expect(h.witness.status()).toMatchObject({ captureMode: 'live', ballEnds: false, ballEndsNote: SAM_REASON });
+    });
+
+    /** C18.2: the manifest of a 0.3.3 patch that watches the ROM's balls-played audit (at 0x2440 on smanve_101). */
+    function samBallManifest(h: ReturnType<typeof smanHarness>): void {
+      const path = manifestPathFor(manifestDirFor('/data'), SMAN_TABLE);
+      const m = JSON.parse(h.fs.text(path)!) as Record<string, unknown>;
+      h.fs.put(path, JSON.stringify({ ...m, recipeVersion: '0.3.3', samBallCounter: 0x2440 }));
+    }
+
+    it('C18.2: a patch that watches the balls-played audit is promised ball ends when live mode arms and when it loads', async () => {
+      const logs: string[] = [];
+      const h = smanHarness(true, logs);
+      samBallManifest(h);
+      await h.witness.start();
+      await h.launch(SMAN_CMD, 31);
+      await h.until(() => h.witness.status().captureMode === 'live');
+      expect(h.witness.status()).toMatchObject({ captureMode: 'live', ballEnds: true, ballEndsNote: null });
+      h.fs.put(SMAN_JOURNAL, smanJournalAt(h.clock.now() + 4000).replace('"recipe_version":"0.3.2"', '"recipe_version":"0.3.3"').split('\n').slice(0, 4).join('\n') + '\n');
+      await h.poll();
+      await h.until(() => logs.some((l) => l.includes('balls-played audit')));
+      expect(h.witness.status()).toMatchObject({ captureMode: 'live', ballEnds: true, ballEndsNote: null });
+      expect(logs.filter((l) => l.includes('balls-played audit'))).toEqual([`witness: ${SMAN_TABLE}: ball ends are read from the Stern SAM balls-played audit (ROM smanve_101, NVRAM offset 0x2440)`]);
+    });
+
+    it('C18.2: a table that loads on an older patch than its manifest is not promised ball ends (VPX ran the patch it had)', async () => {
+      const h = smanHarness(true);
+      samBallManifest(h);
+      await h.witness.start();
+      await h.launch(SMAN_CMD, 31);
+      await h.until(() => h.witness.status().ballEnds === true);
+      // The night's journal says recipe 0.3.2: that patch watches no audit, whatever the manifest says now.
       h.fs.put(SMAN_JOURNAL, smanJournalAt(h.clock.now() + 4000).split('\n').slice(0, 4).join('\n') + '\n');
       await h.poll();
       await h.until(() => h.witness.status().ballEnds === false);
