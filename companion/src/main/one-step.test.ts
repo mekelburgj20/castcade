@@ -129,6 +129,8 @@ function world(
   let watching: boolean | undefined;
   let picker: { id: string; name: string } | null = null;
   let openFacts: { sha256?: string; tableInfo?: { tableName: string } } = {};
+  /** A17.14: `WitnessStatus.tableInEditor` for the open table (undefined: not said, as a witness from before). */
+  let editorState: boolean | null | undefined;
   const noCopy: boolean[] = [];
   const launched: string[] = [];
   /** I11.4.2: every launch with the options it was given (null: the plain A14 launch). */
@@ -225,6 +227,7 @@ function world(
         currentTable: open,
         ...(followed !== undefined ? { gamesSeen: open === null ? null : followed } : {}),
         ...(watching !== undefined ? { watching } : {}),
+        ...(editorState !== undefined ? { tableInEditor: open === null ? null : editorState } : {}),
         currentPid: open === null ? null : vpxPid,
         vpxOpen: vpxOpen ?? (open === null ? 0 : 1),
         currentIdentity: open !== null && (o.openPath || Object.keys(openFacts).length > 0) ? { filePath: o.openPath ?? null, ...openFacts } : null,
@@ -319,6 +322,12 @@ function world(
     /** Review of PR 139: what the witness itself read of the open file. */
     async facts(f: { sha256?: string; tableInfo?: { tableName: string } }) {
       openFacts = f;
+      witnessCbs.forEach((cb) => cb({ currentTable: open }));
+      await flush();
+    },
+    /** A17.14: the open table goes back to VPX's editor (its game window closed: true), is played again (false), or is not known (null). */
+    async editor(on: boolean | null) {
+      editorState = on;
       witnessCbs.forEach((cb) => cb({ currentTable: open }));
       await flush();
     },
@@ -2927,5 +2936,156 @@ describe("the final review: in a lobby that has a table, a PC whose open table i
     expect((await w.one.openLink(LINK, { trusted: true })).notice).toBe('You are already in this lobby.');
     expect((await w.one.openLink('castcade://join/ABCDEF', { trusted: false })).notice).toBe('That link is for another lobby: leave this one first, then open the link again.');
     await expect(w.one.joinLink(LINK)).rejects.toThrow('You are already in this lobby.');
+  });
+});
+
+describe("A17.14: a table in VPX's editor is not an open table to play (the owner's two-PC lobby, 2026-12-04)", () => {
+  const AFM_OPEN = 'Attack from Mars';
+  const NOW_MB = "The lobby's table is now Monster Bash.";
+  const inLobby = async (o: Parameters<typeof world>[0] = {}, open: string | null = AFM_OPEN, first = 'Attack from Mars') => {
+    const w = world({ followed: true, ...o });
+    if (open !== null) await w.table(open);
+    await w.pick(fingerprint(first));
+    await w.one.openLink(LINK, { trusted: true });
+    return w;
+  };
+
+  it("the owner's case: the person picks the very table that sits in VPX's editor: VPX is asked to close, and the table is started when it has", async () => {
+    // Attack from Mars was played and its game window closed; VPX stays open with it in the editor. The lobby's table is Monster Bash.
+    const w = await inLobby({}, AFM_OPEN, 'Monster Bash');
+    await w.editor(true);
+    expect(w.closes).toEqual([]);
+    const took = await w.one.pick(AFM.vpxPath);
+    expect(took.role).toBe('client');
+    await w.pick(w.picks[0]!.game);
+    // Not "a copy that is open, so nothing is started": VPX holds no game, so it is asked to close.
+    expect(w.closes.map((c) => [c.table, c.pid])).toEqual([[AFM_OPEN, 4242]]);
+    expect(w.closes[0]!.mayClose()).toBe(true);
+    expect(w.launched).toEqual([]);
+    expect(w.logs).not.toContain("launch: Attack from Mars is open and is a copy of the lobby's Attack from Mars; nothing is closed or started");
+    expect(w.logs).toContain("launch: Attack from Mars is in VPX's editor (its game was closed): VPX (pid 4242) is asked to close, and Attack from Mars is started when it has");
+    expect(w.one.status().change).toMatchObject({ state: 'closing', table: 'Attack from Mars', open: AFM_OPEN, detail: expect.stringContaining("Attack from Mars is open in VPX's editor, not playing: closing VPX; Attack from Mars opens next.") as unknown });
+    // VPX closes (its editor closes when no player runs): the table is started, as a match table is.
+    await w.closed();
+    expect(w.launched).toEqual([AFM.vpxPath]);
+    expect(w.one.status().launch).toMatchObject({ state: 'starting', table: AFM.tableId });
+    await w.editor(false);
+    await w.table(AFM_OPEN);
+    expect(w.one.status().launch).toMatchObject({ state: 'running', table: AFM_OPEN });
+    expect(w.closes).toHaveLength(1);
+  });
+
+  it('a change heard live with "Change tables for me" on, while the old table sits in the editor: closed and the new one started, with no wait for a game, its ending or its initials', async () => {
+    // A game ended a moment ago with a score that makes the list (the initials would be waited for), then the game
+    // window was closed: no initials can be entered in an editor.
+    const w = await inLobby({ qualifying: [5_000] });
+    await w.game({ inGame: true });
+    await w.game({ inGame: false, scores: [5_000] });
+    await w.editor(true);
+    await w.pick(fingerprint('Monster Bash'));
+    expect(w.closes.map((c) => c.table)).toEqual([AFM_OPEN]);
+    expect(w.closes[0]!.mayClose()).toBe(true);
+    await w.closed();
+    expect(w.launched).toEqual([MB.vpxPath]);
+
+    // A game on: the change waits; the player quits it to the editor (the game is abandoned): closed at once.
+    const g = await inLobby();
+    await g.game({ inGame: true });
+    await g.pick(fingerprint('Monster Bash'));
+    expect(g.closes).toEqual([]);
+    expect(g.one.status().change?.state).toBe('own_game');
+    await g.game({ inGame: false, scores: [1_000] });
+    await g.editor(true);
+    expect(g.closes.map((c) => c.table)).toEqual([AFM_OPEN]);
+    await g.closed();
+    expect(g.launched).toEqual([MB.vpxPath]);
+
+    // A table whose games would not be seen (gamesSeen false: a Stern SAM machine, a partial patch) holds no game in the editor either.
+    const sam = await inLobby({ followed: false });
+    await sam.editor(true);
+    await sam.pick(fingerprint('Monster Bash'));
+    expect(sam.closes.map((c) => c.table)).toEqual([AFM_OPEN]);
+
+    // Played again before the request: the rules of a table that plays hold (here: a game begins, nothing more is asked).
+    const back = await inLobby();
+    await back.editor(true);
+    await back.pick(fingerprint('Monster Bash'));
+    expect(back.closes).toHaveLength(1);
+    await back.editor(false);
+    await back.game({ inGame: true });
+    expect(back.closes[0]!.mayClose()).toBe(false);
+
+    // Two VPX open: Castcade still cannot tell which one to ask, editor or not.
+    const two = await inLobby();
+    await two.editor(true);
+    await two.vpx(2);
+    await two.pick(fingerprint('Monster Bash'));
+    expect(two.closes).toEqual([]);
+    expect(two.one.status().change?.state).toBe('close_it');
+  });
+
+  it('"Change tables for me" off: offered, said plainly; Open it closes VPX and starts the table', async () => {
+    const off = await inLobby({ changeTablesForMe: false });
+    await off.editor(true);
+    await off.pick(fingerprint('Monster Bash'));
+    expect(off.closes).toEqual([]);
+    expect(off.launched).toEqual([]);
+    expect(off.one.status().change).toEqual({
+      state: 'offered',
+      table: 'Monster Bash',
+      open: AFM_OPEN,
+      detail: `${NOW_MB} Attack from Mars is open in VPX's editor, not playing. Open it: Castcade closes VPX and opens Monster Bash.`,
+    });
+    expect(off.changes.at(-1)).toEqual(['offered', off.one.status().change!.detail]);
+    await off.one.openPick();
+    expect(off.closes.map((c) => c.table)).toEqual([AFM_OPEN]);
+    expect(off.one.status().change?.detail).toBe(`${NOW_MB} Attack from Mars is open in VPX's editor, not playing: closing VPX; Monster Bash opens next.`);
+    await off.closed();
+    expect(off.launched).toEqual([MB.vpxPath]);
+  });
+
+  it("this PC's copy of the lobby's table in the editor is offered, never kept as open or started by itself; played again, it is kept", async () => {
+    // A join by link beside it: no auto case, so the offer.
+    const j = world({ followed: true });
+    await j.table(AFM_OPEN);
+    await j.editor(true);
+    await j.pick(fingerprint('Attack from Mars'));
+    await j.one.openLink(LINK, { trusted: true });
+    expect(j.closes).toEqual([]);
+    expect(j.launched).toEqual([]);
+    expect(j.one.status().change).toEqual({
+      state: 'offered',
+      table: 'Attack from Mars',
+      open: AFM_OPEN,
+      detail: "The lobby's table is Attack from Mars, and Attack from Mars is open in VPX's editor on this PC, not playing. Open it: Castcade closes VPX and opens Attack from Mars.",
+    });
+    expect(j.copies.at(-1) ?? null).toBeNull();
+    // Open it: VPX is asked to close, and the table is started.
+    await j.one.openPick();
+    expect(j.closes.map((c) => c.table)).toEqual([AFM_OPEN]);
+    await j.closed();
+    expect(j.launched).toEqual([AFM.vpxPath]);
+
+    // The game window of the copy that is used closes: it is offered; Play in VPX again: it is the copy, and nothing is offered or closed.
+    const w = await inLobby();
+    expect(w.one.status().launch.detail).toBe('Using the table that is already open: Attack from Mars');
+    expect(w.copies.at(-1)).toEqual({ pick: 'Attack from Mars', open: AFM_OPEN });
+    await w.editor(true);
+    expect(w.one.status().change).toMatchObject({ state: 'offered', table: 'Attack from Mars', open: AFM_OPEN });
+    expect(w.copies.at(-1)).toBeNull();
+    expect(w.closes).toEqual([]);
+    await w.editor(false);
+    expect(w.one.status().change).toBeNull();
+    expect(w.copies.at(-1)).toEqual({ pick: 'Attack from Mars', open: AFM_OPEN });
+    expect(w.closes).toEqual([]);
+    expect(w.launched).toEqual([]);
+    expect(w.logs).toContain("launch: Attack from Mars has left VPX's editor and is played: it is this PC's copy of the lobby's Attack from Mars, so nothing is closed or started");
+  });
+
+  it('changeWords: an editor-only table reads plainly; a table that plays reads as before', () => {
+    expect(changeWords('offered', 'Monster Bash', AFM_OPEN, null, null, true)).toBe(`${NOW_MB} Attack from Mars is open in VPX's editor, not playing. Open it: Castcade closes VPX and opens Monster Bash.`);
+    expect(changeWords('offered', 'Monster Bash', AFM_OPEN)).toBe(`${NOW_MB} Open it: Castcade closes Attack from Mars and opens Monster Bash.`);
+    expect(changeWords('closing', 'Monster Bash', AFM_OPEN, null, null, true)).toBe(`${NOW_MB} Attack from Mars is open in VPX's editor, not playing: closing VPX; Monster Bash opens next.`);
+    expect(changeWords('offered', 'Monster Bash', null, 'here', null, true)).toBe("The lobby's table is Monster Bash, and no table is open on this PC. Open it: Castcade opens Monster Bash.");
   });
 });

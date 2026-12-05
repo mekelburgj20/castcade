@@ -344,6 +344,12 @@ interface LiveSession {
   quietUntil: number | null;
   /** The current `table_loaded` belongs to this VPX process (not an earlier session in the same file). */
   accepted: boolean;
+  /**
+   * A17.14: the journal said `table_exit` after the accepted `table_loaded`: the player (the game window) ended and,
+   * while this VPX process stays open, the table sits in VPX's editor, where no game can be played. False again at
+   * the next accepted `table_loaded` (Play pressed in the editor).
+   */
+  exited: boolean;
   recipe: string | null;
   rom: string | null;
   /** When the hook initialised, from its session stamp; journal `t` values are seconds after this. */
@@ -570,6 +576,7 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     ballEnds: null,
     ballEndsNote: null,
     gamesSeen: null,
+    tableInEditor: null,
     currentPid: null,
     currentVpxExe: null,
     vpxOpen: 0,
@@ -991,6 +998,9 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     // (Review of PR 139: and only while the witness is watching. Paused, no journal line is read, and a game begun
     // since the pause is not seen.)
     status.gamesSeen = !active ? null : status.watching && following && live !== null && live.accepted && live.recipe !== null && liveBallEnds === true && wholePatch;
+    // A17.14: the open table went back to VPX's editor (the journal's `table_exit` after this process's `table_loaded`,
+    // and the process is still open). Known only from the journal: on a VR rig the player window has no title (C14).
+    status.tableInEditor = !active || live === null || !status.watching || !live.accepted || live.stopped ? null : live.exited;
     status.currentPid = active?.launch.pid ?? null;
     status.currentVpxExe = active?.launch.exe ?? null;
     status.vpxOpen = sessions.size;
@@ -1623,6 +1633,7 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
       stopped: false,
       quietUntil: null,
       accepted: false,
+      exited: false,
       recipe: null,
       rom: null,
       loadedAtMs: null,
@@ -1880,6 +1891,8 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
         return;
       }
       if (readKey) session.liveRead.add(readKey);
+      // A17.14: the player is up (again): the table is out of the editor.
+      live.exited = false;
       live.loadedAtMs = stampMs ?? clock.now() - ev.t * 1000;
       live.lastGameStartMs = null;
       live.sessionStamp = ev.session ?? null;
@@ -1962,6 +1975,18 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
           ? `witness: ${live.tableId}: Midnight Madness is ${ev.setting.enabled ? 'ON' : 'OFF'} on this table (adjustment ${ev.setting.adjustment}, read from the table's NVRAM)`
           : `witness: ${live.tableId}: the Midnight Madness adjustment cannot be read right now`,
       );
+      emitStatus();
+      return;
+    }
+    if (ev.kind === 'table_exit') {
+      // A17.14: the player ended (the detector has already turned a game still open into `game_abandoned`). The VPX
+      // process may stay open with the table in its editor, where no game can be played; a VPX that is quitting is
+      // gone a moment later. While this journal is being let go of (`stopLive`: the process ended, or the editor loaded
+      // another table) nothing more is said.
+      live.exited = true;
+      if (live.stopped) return;
+      log(`witness: ${live.tableId}: the game window closed (table_exit); while this VPX stays open, the table is in its editor and no game can be played on it`);
+      refreshTableStatus();
       emitStatus();
       return;
     }
