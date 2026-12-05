@@ -39,6 +39,12 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
   `witness/witness.ts` (`onJournalOpened`), `witness/journal-pipe.ts` (`onOpened`).
 - **A game the close-time read already posted is never posted again** (B36): when live mode starts after that read, the
   games of the journal that started before it are followed without a post and without a game-start report.
+- **Originals that carry their own copy of VPX's `controller.vbs` are patched** (C22). Such a script holds
+  `CreateObject("VPinMAME.Controller")` in its inline `LoadVPinMAME`, so the classifier took it for a ROM table, read
+  its `cGameName` (a FlexDMD / PuP folder name) as the ROM, and Patch my tables refused it with "no NVRAM map for this
+  ROM". That line now counts only when the table asks the copy for VPinMAME (`LoadVPM`, `LoadVPMALT`,
+  `LoadController "VPM"`); a table that calls `LoadEM` is an original and gets recipe B. On the owner's rig: Blood
+  Machines 2.0, Black Knight: Sword of Rage and Die Hard Trilogy (VPW 2023). `patcher/classify.ts`.
 
 ## [0.2.53] — 2026-12-03
 

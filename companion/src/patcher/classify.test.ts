@@ -123,6 +123,59 @@ describe('classifyScript', () => {
     expect(r.facts.rom).toBeNull();
   });
 
+  describe('C22: an inline copy of controller.vbs', () => {
+    // Blood Machines 2.0 (VPW): controller.vbs pasted into the script, `LoadEM` called, `cGameName` a FlexDMD folder name.
+    const inline = (call: string): string[] => [
+      'Option Explicit',
+      'Const cGameName = "bloodmach"',
+      'Dim Controller, Score(4)',
+      'Sub LoadEM',
+      '\tLoadController("EM")',
+      'End Sub',
+      'Sub LoadVPM(VPMver, VBSfile, VBSver)',
+      '\tLoadController("VPM")',
+      'End Sub',
+      'Sub LoadVPMALT(VPMver, VBSfile, VBSver)',
+      '\tLoadController("VPMALT")',
+      'End Sub',
+      'Sub LoadVPinMAME',
+      '\tSet Controller = CreateObject("VPinMAME.Controller")',
+      'End Sub',
+      'Sub LoadController(TableType)',
+      '\tIf TableType = "VPM" Then LoadVPinMAME',
+      'End Sub',
+      'Sub Table1_Init()',
+      `\t${call}`,
+      'End Sub',
+      'Sub Table1_KeyDown(ByVal keycode)',
+      'End Sub',
+      'Sub ResetForNewGame()',
+      'End Sub',
+      'Sub AddScore(points)',
+      'End Sub',
+      'Sub EndOfGame()',
+      'End Sub',
+    ];
+
+    it('an original that calls LoadEM is not a ROM table (class B, no ROM)', () => {
+      const r = classifyScript(crlf(inline('LoadEM')));
+      expect(r.cls).toBe('B');
+      expect(r.facts.rom).toBeUndefined();
+    });
+
+    it('the same copy is class A when the table asks it for VPinMAME', () => {
+      for (const call of ['LoadVPM "01560000", "WPC.VBS", 3.26', 'LoadVPMALT "01560000", "WPC.VBS", 3.26', 'LoadController "VPM"', 'LoadVPinMAME']) {
+        const r = classifyScript(crlf(inline(call)));
+        expect(r.cls, call).toBe('A');
+        expect(r.facts.rom, call).toBe('bloodmach');
+      }
+    });
+
+    it('a CreateObject("VPinMAME.Controller") outside the copy is class A as before', () => {
+      expect(classifyScript(crlf(inline('Set Controller = CreateObject("VPinMAME.Controller")'))).cls).toBe('A');
+    });
+  });
+
   it('a JPSalas-style original is class B', () => {
     const r = classifyScript(crlf(ORIGINAL_B_SCRIPT));
     expect(r.cls).toBe('B');

@@ -133,6 +133,28 @@ function findLastLine(lines: readonly string[], rx: RegExp): number {
   return at;
 }
 
+/** The loaders of VPX's `controller.vbs`, which some originals paste into their own script instead of loading it. */
+const CONTROLLER_VBS_PROCS = /^(LoadEM|LoadPROC|LoadVPM|LoadVPMALT|LoadVBSFiles|LoadVPinMAME|LoadController)$/i;
+const CREATE_VPM = /CreateObject\s*\(\s*"VPinMAME\.Controller"\s*\)/i;
+/** A statement that asks `controller.vbs` for VPinMAME: `LoadVPMALT ...`, `LoadVPinMAME`, `LoadController "VPM"` / `("VPMALT")`. */
+const ASKS_FOR_VPM = /^\s*(?:Call\s+)?(?:LoadVPMALT\b|LoadVPinMAME\b|LoadController\s*\(?\s*"VPM(?:ALT)?")/i;
+
+/**
+ * The script creates a VPinMAME controller. C22: a `CreateObject("VPinMAME.Controller")` inside an inline copy of
+ * `controller.vbs` (its `LoadVPinMAME` sub) runs only when the table asks that copy for VPinMAME; an original that
+ * calls `LoadEM` from it (Blood Machines, VPW) never creates one, and its `cGameName` is a FlexDMD / PuP folder name,
+ * not a ROM. (`LoadVPM` itself is the caller's test.)
+ */
+function createsVpinmame(lines: readonly string[], ctx: readonly LineContext[]): boolean {
+  let inline = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (!CREATE_VPM.test(stripComment(lines[i] ?? ''))) continue;
+    if (!CONTROLLER_VBS_PROCS.test(ctx[i]?.procName ?? '')) return true;
+    inline = true;
+  }
+  return inline && lines.some((l, i) => !CONTROLLER_VBS_PROCS.test(ctx[i]?.procName ?? '') && ASKS_FOR_VPM.test(stripComment(l)));
+}
+
 export function classifyScript(text: string): ClassifyResult {
   if (looksUtf16(text)) {
     return { cls: 'X', facts: { reason: 'script is UTF-16 text, not the ANSI VPX writes; re-save the table from the VPX editor' } };
@@ -166,9 +188,9 @@ export function classifyLines(lines: readonly string[]): ClassifyResult {
   };
   facts.scoreServer = findLine(lines, /CreateObject\s*\(\s*"VPinball\.ScoreServer"/) >= 0 || hasIdent(lines, 'SetScoresArray');
 
+  const ctx = lineContexts(lines);
   const loadVpm = findLine(lines, /^\s*LoadVPM\b/);
-  const vpmCtrl = findLine(lines, /CreateObject\s*\(\s*"VPinMAME\.Controller"\s*\)/) >= 0;
-  if (loadVpm >= 0 || vpmCtrl) {
+  if (loadVpm >= 0 || createsVpinmame(lines, ctx)) {
     facts.loadVpmLine = lineNo(loadVpm);
     let rom: string | null = null;
     const rx = /\bcGameName\s*=\s*"([^"]+)"/i;
@@ -183,7 +205,6 @@ export function classifyLines(lines: readonly string[]): ClassifyResult {
     return { cls: 'A', facts };
   }
 
-  const ctx = lineContexts(lines);
   const start = findFirstSub(lines, START_SUBS);
   const end = findFirstSub(lines, END_SUBS);
   facts.subs = { AddScore: findFirstSub(lines, ['AddScore']), start, end, ballEnd: findFirstSub(lines, BALL_END_SUBS) };
