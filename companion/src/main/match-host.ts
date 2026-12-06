@@ -2435,6 +2435,12 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       },
       // A16.2: the witness knows the machine's high-score list (a test witness may not).
       highScoreQualifies: (score) => witness.highScoreQualifies?.(score) ?? false,
+      // A16.3: every other player is shown in 3D here, so a finished game's ending can wait under the watch.
+      spentWatched: (): boolean => {
+        const a: Active | null = active;
+        const v = a !== null && a.controller === controller ? a.stream?.status() : undefined;
+        return settings.watch3d === 'auto' && v?.fork === 'ready' && v.players.length > 0 && v.players.every((x) => x.mode === '3d');
+      },
     });
     controller.onChange(() => emit());
     noteBallEnds(controller, witness.status());

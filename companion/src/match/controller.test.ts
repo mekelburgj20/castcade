@@ -1991,6 +1991,43 @@ describe('A10 + A11 (2026-11-02): the series and the start from the host table',
     void clock;
   });
 
+  it('A16.3 (2026-12-05): where every other player is shown in 3D, no unlock window: the table follows the lock, and the ending is still never reported', async () => {
+    const s = await rig(2, game, undefined, { spentWatched: () => true });
+    const { host, H, C } = s;
+    host.start();
+    await flush();
+    H.ctl.feed(gameStart);
+    H.ctl.feed(scores(500));
+    H.ctl.feed(ballEnd(1));
+    H.ctl.feed(scores(500));
+    await flush();
+    C.ctl.feed(gameStart);
+    C.ctl.feed(scores(700));
+    C.ctl.feed(ballEnd(1));
+    C.ctl.feed(scores(700));
+    await flush();
+    // The host's last ball; the machine's own game runs on (bonus, initials). The client's last ball is next.
+    H.ctl.feed(scores(1500));
+    H.ctl.feed(ballEnd(2));
+    H.ctl.feed(scores(1500));
+    await flush();
+    expect(host.state.players['h']).toMatchObject({ score: 1500, status: 'finished' });
+    expect(H.logs.some((l) => l.includes('it waits, paused, while this PC watches in 3D'))).toBe(true);
+    expect(H.logs.some((l) => l.includes('the table stays unlocked until it ends'))).toBe(false);
+    // Locked while the client plays: the fork watches the client, and the ending waits under it.
+    expect(H.ctl.status()).toMatchObject({ myTurn: false, locked: true });
+    // What that game says meanwhile is not the match's; its end is nothing.
+    const gameOvers: string[] = [];
+    host.on('gameOver', (m) => gameOvers.push(m.from));
+    H.ctl.feed(scores(1_700));
+    H.ctl.feed(gameEnd(1_700));
+    await flush();
+    expect(gameOvers).toEqual([]);
+    expect(host.state.players['h']).toMatchObject({ score: 1500, status: 'finished' });
+    expect(H.logs.some((l) => l.includes("the table's finished game ended; nothing reported for it"))).toBe(true);
+    expect(H.ctl.status().locked).toBe(true);
+  });
+
   it('A16: a table game that never ends keeps the table unlocked for three minutes only; a new game on it ends the wait at once', async () => {
     const s = await rig(1);
     const { host, clock, H, C } = s;
