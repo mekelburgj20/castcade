@@ -175,9 +175,12 @@ function videoHelper() {
   return {
     helper,
     sinks: () => sent.filter((c) => c.cmd === 'sink').map((c) => c.kind as string),
-    // I11.5.2: the PuP sink as `ring <token>`, `window` or `none`, and the PuP source's kind, in order.
-    pupSinks: () => sent.filter((c) => c.cmd === 'pupsink').map((c) => (c.kind === 'ring' ? `ring ${String(c.token)}` : (c.kind as string))),
-    pupSources: () => sent.filter((c) => c.cmd === 'pupsource').map((c) => c.kind as string),
+    // I11.5.2: the backglass PuP sink as `ring <token>`, `window` or `none`, and its source's kind, in order.
+    pupSinks: () => sent.filter((c) => c.cmd === 'pupsink' && c.track === undefined).map((c) => (c.kind === 'ring' ? `ring ${String(c.token)}` : (c.kind as string))),
+    pupSources: () => sent.filter((c) => c.cmd === 'pupsource' && c.track === undefined).map((c) => c.kind as string),
+    // I11.5.2.5: the same for the DMD track.
+    dmdSinks: () => sent.filter((c) => c.cmd === 'pupsink' && c.track === 'dmd').map((c) => (c.kind === 'ring' ? `ring ${String(c.token)}` : (c.kind as string))),
+    dmdSources: () => sent.filter((c) => c.cmd === 'pupsource' && c.track === 'dmd').map((c) => c.kind as string),
     pupCommands: () => sent.filter((c) => c.cmd === 'pupsink' || c.cmd === 'pupsource'),
   };
 }
@@ -195,6 +198,8 @@ interface Seat {
   /** I11.5.2: the helper's PuP sink and source, in order (a rig with `video`). */
   pupSinks: () => string[];
   pupSources: () => string[];
+  dmdSinks: () => string[];
+  dmdSources: () => string[];
   pupCommands: () => Cmd[];
   stream3d: Stream3dHost;
   saved: { text: string | null };
@@ -246,7 +251,7 @@ function seat(hub: Hub, name: string, o: SeatOptions = {}): Seat {
     freePort: async () => ++port,
     ports: { read: () => saved.text, write: (text) => void (saved.text = text) },
     // I11.5.2: the `pup` ring, as the shell tells it to the fork after each hello (a rig with the helper only).
-    ...(o.video ? { pupRing: () => 'PUPring_ABCDEFG' } : {}),
+    ...(o.video ? { pupRing: () => 'PUPring_ABCDEFG', dmdRing: () => 'DMDring_ABCDEFG' } : {}),
     ...(o.startWaitMs !== undefined ? { startWaitMs: o.startWaitMs } : {}),
     ...(o.forkReconnectGraceMs !== undefined ? { forkReconnectGraceMs: o.forkReconnectGraceMs } : {}),
   });
@@ -277,7 +282,7 @@ function seat(hub: Hub, name: string, o: SeatOptions = {}): Seat {
     // The real signalling over the match socket, as the shell wires it: the tunnel's signals ride MEDIA_SIGNAL.
     signalling: (role, id) => matchSignalling(role, id),
     stream3d,
-    ...(video ? { nativeVideo: { helper: video.helper as never, sendRing: 'SENDring_ABCDEFG', recvRing: 'RECVring_ABCDEFG', pupRing: 'PUPring_ABCDEFG' } } : {}),
+    ...(video ? { nativeVideo: { helper: video.helper as never, sendRing: 'SENDring_ABCDEFG', recvRing: 'RECVring_ABCDEFG', pupRing: 'PUPring_ABCDEFG', dmdRing: 'DMDring_ABCDEFG' } } : {}),
     ...o.extra,
   });
   hosts.push(mh);
@@ -291,6 +296,8 @@ function seat(hub: Hub, name: string, o: SeatOptions = {}): Seat {
     sinks: () => video?.sinks() ?? [],
     pupSinks: () => video?.pupSinks() ?? [],
     pupSources: () => video?.pupSources() ?? [],
+    dmdSinks: () => video?.dmdSinks() ?? [],
+    dmdSources: () => video?.dmdSources() ?? [],
     pupCommands: () => video?.pupCommands() ?? [],
     stream3d,
     saved,
@@ -981,13 +988,14 @@ describe('the state stream inside a match (I11.4.2)', () => {
       ['Chuck', { fork: false, video: true }],
     ])) as { seats: [Seat, Seat, Seat]; forks: Record<string, Fork> };
     // Each fork heard of the ring first thing after its hello.
-    await until(() => fh!.got.length > 0 && fk!.got.length > 0, 5000, 'the first line to each fork');
-    expect(fh!.got[0]).toBe('pup PUPring_ABCDEFG');
-    expect(fk!.got[0]).toBe('pup PUPring_ABCDEFG');
+    await until(() => fh!.got.length > 1 && fk!.got.length > 1, 5000, 'the first lines to each fork');
+    expect(fh!.got.slice(0, 2)).toEqual(['pup PUPring_ABCDEFG', 'dmd DMDring_ABCDEFG']);
+    expect(fk!.got.slice(0, 2)).toEqual(['pup PUPring_ABCDEFG', 'dmd DMDring_ABCDEFG']);
     // The lobby: every table is open, so the helper has the backglass to capture (sent only at this PC's turn); nobody is up, so no sink.
     for (const s of [H, K, C]) {
-      await until(() => s.pupSources().at(-1) === 'wgc', 5000, `${s.name}'s pup source`);
+      await until(() => s.pupSources().at(-1) === 'wgc' && s.dmdSources().at(-1) === 'wgc', 5000, `${s.name}'s pup and dmd sources`);
       expect(s.pupSinks().filter((x) => x !== 'none')).toEqual([]);
+      expect(s.dmdSinks().filter((x) => x !== 'none')).toEqual([]);
     }
     expect(H.pupCommands().find((c) => c.cmd === 'pupsource')).toEqual({ cmd: 'pupsource', kind: 'wgc', titles: TITLES, width: 1280, height: 720, fps: 24 });
     // The host's ball: Krobs (a desktop watching in 3D) lays the host's backglass over its own; Chuck (a headset
@@ -995,24 +1003,35 @@ describe('the state stream inside a match (I11.4.2)', () => {
     await H.mh.start();
     await until(() => watching(K) === H.id());
     await until(() => K.pupSinks().at(-1) === 'window', 5000, "Krobs' window over its backglass");
-    expect(K.pupCommands().filter((c) => c.cmd === 'pupsink').at(-1)).toEqual({ cmd: 'pupsink', kind: 'window', over: TITLES });
+    expect(K.pupCommands().filter((c) => c.cmd === 'pupsink' && c.track === undefined).at(-1)).toEqual({ cmd: 'pupsink', kind: 'window', over: TITLES });
+    await until(() => K.dmdSinks().at(-1) === 'window', 5000, "Krobs' window over its DMD");
+    expect(K.pupCommands().filter((c) => c.cmd === 'pupsink' && c.track === 'dmd').at(-1)).toEqual({ cmd: 'pupsink', track: 'dmd', kind: 'window', over: ['Virtual DMD', 'pygame', 'PUPSCREEN1', 'formDMD', 'PUPSCREEN5'] });
     expect(C.pupSinks().filter((x) => x !== 'none')).toEqual([]);
+    expect(C.dmdSinks().filter((x) => x !== 'none')).toEqual([]);
     expect(H.pupSinks().filter((x) => x !== 'none')).toEqual([]);
+    expect(H.dmdSinks().filter((x) => x !== 'none')).toEqual([]);
+    // The fork draws the watched pictures: what it says is logged.
+    fk!.say('dmd showing 1280x320', 'pup showing 1280x720');
+    await until(() => K.lines.includes("stream3d: VPX: dmd showing 1280x320 (the watched player's DMD picture)") && K.lines.includes("stream3d: VPX: pup showing 1280x720 (the watched player's backglass picture)"));
     // Krobs' ball: the host's headset watches it in 3D and its frames go to the ring its fork draws; Krobs' own sink is none.
     await endBall(H, 1, 1000);
     await until(() => watching(H) === K.id());
     await until(() => H.pupSinks().at(-1) === 'ring PUPring_ABCDEFG', 5000, "the host's pup ring");
-    await until(() => K.pupSinks().at(-1) === 'none', 5000, "Krobs' own turn");
+    await until(() => H.dmdSinks().at(-1) === 'ring DMDring_ABCDEFG', 5000, "the host's dmd ring");
+    await until(() => K.pupSinks().at(-1) === 'none' && K.dmdSinks().at(-1) === 'none', 5000, "Krobs' own turn");
     expect(C.pupSinks().filter((x) => x !== 'none')).toEqual([]);
+    expect(C.dmdSinks().filter((x) => x !== 'none')).toEqual([]);
     // Chuck's ball: a 2D turn for everyone (no fork there): the headset of the host shows none, the desktop the window.
     await endBall(K, 1, 900);
     await until(() => up(C, 1));
-    await until(() => H.pupSinks().at(-1) === 'none', 5000, 'the host off the ring');
-    await until(() => K.pupSinks().at(-1) === 'window', 5000, "Krobs' window for Chuck");
+    await until(() => H.pupSinks().at(-1) === 'none' && H.dmdSinks().at(-1) === 'none', 5000, 'the host off the rings');
+    await until(() => K.pupSinks().at(-1) === 'window' && K.dmdSinks().at(-1) === 'window', 5000, "Krobs' windows for Chuck");
     // Leaving: the source and sink go.
     await K.mh.leave();
     expect(K.pupSources().at(-1)).toBe('none');
     expect(K.pupSinks().at(-1)).toBe('none');
+    expect(K.dmdSources().at(-1)).toBe('none');
+    expect(K.dmdSinks().at(-1)).toBe('none');
   }, 40_000);
 
   it("D6: a PC with 3D watch off and no fork opens no tunnel; the tunnel's reports do not make the match host send its status", async () => {

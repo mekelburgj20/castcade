@@ -1073,7 +1073,8 @@ async function main(): Promise<void> {
   // media setting `videoPath` is `native`; a missing helper only means the Electron video path, as 0.2.36. The two
   // frame-ring tokens are fresh per companion start (§6.1: a stale layer in a running VPX never meets a new helper's ring).
   // I11.5.2 (pup-video.md §4): and a third, `pup`: the helper → the Castcade VPX build, the watched player's backglass.
-  const videoRings = { sendRing: ringToken(), recvRing: ringToken(), pupRing: ringToken() };
+  // I11.5.2.5 (§7): and a fourth, `dmd`: the watched player's DMD picture.
+  const videoRings = { sendRing: ringToken(), recvRing: ringToken(), pupRing: ringToken(), dmdRing: ringToken() };
   if (features.match) try {
     const exe = resolveVideoHelper({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, companionDir });
     videoHelper = createVideoHelper({ exe, log: (line) => logger.info(line) });
@@ -1096,6 +1097,7 @@ async function main(): Promise<void> {
       iceServers: () => iceServers(mediaSettings.get()),
       // I11.5.2: the `pup` ring, told to the fork after each hello; none with the backglass picture off or no helper.
       pupRing: () => (videoHelper && mediaSettings.get().pupVideo === 'auto' ? videoRings.pupRing : null),
+      dmdRing: () => (videoHelper && mediaSettings.get().pupVideo === 'auto' ? videoRings.dmdRing : null),
       tunnel: (o) => createTunnelEnd(o),
       freePort: freeLoopbackPort,
       ports: {

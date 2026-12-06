@@ -44,7 +44,7 @@ export interface MediaSettings {
   videoMaxKbps: number;
   /**
    * I11.5.2 (2026-12-06, docs/design/pup-video.md §4): the backglass picture (a PuP pack's backglass screen or a B2S
-   * backglass) as a second video track: `auto` sends this PC's to the others while it is up and shows theirs while they
+   * backglass) and, from I11.5.2.5 (§7), the DMD, as two more video tracks: `auto` sends this PC's to the others while it is up and shows theirs while they
    * are; `off` sends none and shows none. Native video only.
    */
   pupVideo: PupVideo;
