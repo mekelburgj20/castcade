@@ -18,6 +18,7 @@
 #include "libyuv/scale.h"
 #include "media/base/media_constants.h"
 #include "modules/video_coding/codecs/h264/include/h264_globals.h"
+#include "modules/video_coding/codecs/vp8/include/vp8.h"
 #include "modules/video_coding/codecs/interface/common_constants.h"
 #include "modules/video_coding/include/video_codec_interface.h"
 #include "modules/video_coding/include/video_error_codes.h"
@@ -227,8 +228,11 @@ class AvEncoder final : public webrtc::VideoEncoder {
 class AvEncoderFactory final : public webrtc::VideoEncoderFactory {
  public:
   explicit AvEncoderFactory(const CodecOptions& o) : o_(o) {}
-  std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override { return H264Formats(); }
-  std::unique_ptr<webrtc::VideoEncoder> Create(const webrtc::Environment&, const webrtc::SdpVideoFormat& format) override {
+  std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override { return VideoFormats(); }
+  std::unique_ptr<webrtc::VideoEncoder> Create(const webrtc::Environment& env, const webrtc::SdpVideoFormat& format) override {
+    // I11.5.2: VP8 is the PuP track's codec alone (peer.cpp sets each m-line's codec preference): libwebrtc's own
+    // libvpx, software, so the PuP encoders never take a GPU encoder session.
+    if (format.name == "VP8") return webrtc::CreateVp8Encoder(env);
     if (format.name != "H264") return nullptr;
     return std::make_unique<AvEncoder>(o_);
   }
@@ -354,8 +358,11 @@ class AvDecoder final : public webrtc::VideoDecoder {
 class AvDecoderFactory final : public webrtc::VideoDecoderFactory {
  public:
   explicit AvDecoderFactory(const CodecOptions& o) : o_(o) {}
-  std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override { return H264Formats(); }
-  std::unique_ptr<webrtc::VideoDecoder> Create(const webrtc::Environment&, const webrtc::SdpVideoFormat& format) override {
+  std::vector<webrtc::SdpVideoFormat> GetSupportedFormats() const override { return VideoFormats(); }
+  std::unique_ptr<webrtc::VideoDecoder> Create(const webrtc::Environment& env, const webrtc::SdpVideoFormat& format) override {
+    // I11.5.2: the PuP track. libvpx's decoder returns its pictures to libwebrtc as usual; the PuP receiver's track
+    // sink takes them (peer.cpp), so nothing of the PuP track reaches `o_.sink`, the main sink.
+    if (format.name == "VP8") return webrtc::CreateVp8Decoder(env);
     if (format.name != "H264") return nullptr;
     return std::make_unique<AvDecoder>(o_);
   }
@@ -371,6 +378,13 @@ std::vector<webrtc::SdpVideoFormat> H264Formats() {
   return {H264Format(webrtc::H264Profile::kProfileHigh, webrtc::H264Level::kLevel5_1),
           H264Format(webrtc::H264Profile::kProfileMain, webrtc::H264Level::kLevel5_1),
           H264Format(webrtc::H264Profile::kProfileConstrainedBaseline, webrtc::H264Level::kLevel5_1)};
+}
+
+std::vector<webrtc::SdpVideoFormat> VideoFormats() {
+  // H.264 first, as before 0.3.0 (the main m-line's payload types keep their order); VP8 last, for the PuP m-line.
+  std::vector<webrtc::SdpVideoFormat> v = H264Formats();
+  v.push_back(webrtc::SdpVideoFormat::VP8());
+  return v;
 }
 
 std::unique_ptr<webrtc::VideoEncoderFactory> CreateEncoderFactory(const CodecOptions& o) {

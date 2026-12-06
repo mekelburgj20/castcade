@@ -4,9 +4,12 @@
  *
  *   send ring  layer → helper   the eye the layer scaled into the box (the picture this rig sends)
  *   recv ring  helper → layer   the decoded picture of the player who is up (what theater shows)
+ *   pup ring   helper → fork    the decoded PuP backglass picture of the player who is up (I11.5.2, castcade-video
+ *                               0.3.0; docs/design/pup-video.md §2: the VPX fork draws it while it watches; at most
+ *                               1280x720)
  *
  * Names: "Local\\castcade-video-<role>-<token>" for the section and "...-<token>-event" for the event, where <role> is
- * "send" or "recv" and <token> is the string the companion hands both sides (it owns the names; a fresh token per
+ * "send", "recv" or "pup" and <token> is the string the companion hands both sides (it owns the names; a fresh token per
  * companion start so a stale layer in a running VPX never meets a new helper's ring). The creator (the producer)
  * sizes the section; the consumer opens it read-only and checks magic, version and size before touching a slot.
  *

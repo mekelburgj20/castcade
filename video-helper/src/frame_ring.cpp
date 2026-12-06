@@ -16,7 +16,7 @@ std::wstring RingEventName(const std::string& role, const std::string& token) {
 
 namespace {
 bool TokenOk(const std::string& role, const std::string& token) {
-  if (role != "send" && role != "recv") return false;
+  if (role != "send" && role != "recv" && role != "pup") return false;  // pup: I11.5.2, the PuP picture (helper → fork)
   if (token.empty() || token.size() > 64) return false;
   for (char c : token)
     if (!isalnum((unsigned char)c) && c != '-' && c != '_') return false;

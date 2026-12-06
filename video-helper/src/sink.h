@@ -22,6 +22,7 @@ struct SinkConfig {
   // `sink` command may set it (`width`, `height`); the default holds any eye up to 2048x2048 (50 MB of section).
   uint32_t max_width = 2048, max_height = 2048;
   WindowOptions window;  // the window kind's title, placement, topmost
+  std::string role = "recv";  // the ring's role: "recv" (the main sink) or "pup" (I11.5.2, the PuP sink)
 };
 const char* SinkKindName(SinkConfig::Kind k);
 

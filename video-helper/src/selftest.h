@@ -2,6 +2,8 @@
 // peers streaming the bench picture to each other through real libwebrtc on the loopback adapter.
 #pragma once
 
+#include <string>
+
 // `--ring-selftest`: a send ring as producer, consumed in the same process at 60 fps for 3 s; prints produced /
 // consumed / skipped. Non-zero when the counts do not add up.
 int RunRingSelftest();
@@ -20,3 +22,8 @@ int RunControllerSelftest();
 // presented count and the mean upload / upload+present time. `warp` skips the hardware device (what a GPU-less CI
 // runner falls back to on its own). Non-zero when the window did not open or nothing was presented.
 int RunWindowSelftest(int seconds, bool warp);
+
+// I11.5.2 test tools (testtools.cpp; tools/drive-pup.mjs drives them): a window of the given title with changing
+// content (`--test-window`), and the consumer side of one or more rings with a per-ring summary (`--ring-watch`).
+int RunTestWindow(const std::string& title, int seconds, int width, int height, int r, int g, int b);
+int RunRingWatch(const std::string& specs, int seconds);

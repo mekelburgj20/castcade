@@ -18,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 class Json;
 struct SourceConfig;
@@ -33,6 +34,12 @@ struct WgcWindow {
 // EnumWindows: the largest visible, uncloaked, unminimised top-level window of `pid` (0: any process) whose title
 // contains `title` (case-insensitive; empty: any title) and whose client area is not empty. false when there is none.
 bool FindWgcWindow(int pid, const std::string& title, WgcWindow* out);
+
+// I11.5.2 (`pupsource`, `pupsink over`): the first of `names`, in their order, found as the exact title of a top-level
+// window (case-insensitive), else as its exact class name (case-insensitive); visible, not minimised, not cloaked,
+// with a client area, not one of this process's own windows; the largest such window when several share the name.
+// *matched = the entry of `names` that matched. false when none is there.
+bool FindNamedWindow(const std::vector<std::string>& names, WgcWindow* out, std::string* matched);
 
 // GraphicsCaptureSession::IsSupported() behind the activation factories: false (with why) where WGC cannot run
 // (Windows before 1903, or no desktop session to compose from: CI).
