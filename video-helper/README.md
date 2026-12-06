@@ -81,12 +81,14 @@ castcade-video.exe --window-selftest [--seconds 5] [--warp]   the sink window fe
                                          window's CI smoke; --warp skips the hardware device, what a GPU-less runner
                                          falls back to on its own)
 castcade-video.exe --test-window <title> [--width 640 --height 360] [--color r,g,b] [--noise] [--seconds 30]
-                                         (test tool, I11.5.2) a window of that title and class CastcadeTestPupWindow,
-                                         one colour (magenta by default) with a moving white bar, bottom right of the
-                                         primary display, never activated; --noise draws a drifting colour field and a
+                           [--class CastcadeTestPupWindow] [--left]
+                                         (test tool, I11.5.2) a window of that title and class, one colour (magenta by
+                                         default) with a moving white bar, bottom right of the primary display (--left:
+                                         bottom left), never activated; --noise draws a drifting colour field and a
                                          noise block instead (a load for the encoder); what tools/drive-pup.mjs captures
 castcade-video.exe --ring-watch role:token[,role:token...] [--seconds 10]   (test tool) consume those rings and
-                                         print one JSON summary line each: opened, frames, magenta, other, torn, sizes
+                                         print one JSON summary line each: opened, frames, magenta, cyan, other (neither),
+                                         torn, sizes
 ```
 
 Exit codes as the audio helper: 0 normal (also after `quit` or stdin EOF), 2 the helper cannot run here (no H.264
@@ -114,15 +116,15 @@ Commands (companion → helper):
 | `cmd` | Fields | Meaning |
 |---|---|---|
 | `ice` | `servers: [{urls: [..], username?, credential?}]` | The ICE servers for every peer made after this (the companion's STUN list and TURN entry, media-settings.ts). |
-| `peer` | `id` (the remote player's id), `initiator: bool` | Make a PeerConnection for that remote player with one `sendrecv` video transceiver (H.264 only, packetization mode 1), and from 0.3.0 a second one for the PuP track (VP8 only; "What 0.3.0 adds" below). The initiator makes the offer now; the other waits for it. One PC per pair for the whole match; the only renegotiation is an ICE restart ("Connectivity" below): the initiator offers again, the answerer answers any offer. |
+| `peer` | `id` (the remote player's id), `initiator: bool` | Make a PeerConnection for that remote player with one `sendrecv` video transceiver (H.264 only, packetization mode 1), and from 0.3.0 a second and a third, the backglass and the DMD tracks (VP8 only; "What 0.3.0 adds" below). The initiator makes the offer now; the other waits for it. One PC per pair for the whole match; the only renegotiation is an ICE restart ("Connectivity" below): the initiator offers again, the answerer answers any offer. |
 | `signal` | `id`, `kind: offer \| answer \| ice`, `sdp?`, `candidate?` (`{candidate, sdpMid, sdpMLineIndex}`) | The remote side's signal for that peer, relayed from `MEDIA_SIGNAL` with `channel: "video"`. |
 | `close` | `id` | Close that peer. |
 | `source` | `kind: ring \| bench \| wgc \| none`, `token?`, `pid?`, `title?`, `width`, `height`, `fps` | Where the frames this rig sends come from: the `send` ring named by the token (the layer fills it), a synthetic bench picture, the VPX window itself captured by the helper (`wgc`, D10.6: see below), or nothing. |
 | `send` | `on: bool` | Whether this rig is sending now (the player up): the encoder runs and the video sender is active; off = the track is paused (the transceiver stays). |
 | `rungs` | `max_kbps`, `pin?: int \| null` | The ladder ceiling (this rig's; the host-wide one is D10.5.1) and an optional manual pin to one rung; absent or null = the controller chooses (D10.5, below). |
 | `sink` | `kind: ring \| window \| none`, `token?`; window only, all optional: `title`, `topmost: bool`, `monitor: int`, `x, y, width, height` | Where decoded frames go: the `recv` ring (the layer draws it), a window the helper opens itself (desktop watchers, D10.4; "The window" below), or nowhere. The last `sink` wins. |
-| `pupsource` | `kind: wgc \| none`, `titles: [string]`, `width`, `height`, `fps` | 0.3.0. The window sent on the PuP track (the backglass of the player up): the first of `titles` found, exact title (case-insensitive) first, then exact class name; visible, not minimised, not cloaked, non-empty client area, not this process; the largest of several. Searched again every second while missing. Held to 1280x720 and 24 fps (a larger ask is lowered, not refused). Sent only while `send on` and the window is being captured. `none` stops it. |
-| `pupsink` | `kind: ring \| window \| none`, `token?`; window: `over?: [string]`, `title?`, `topmost?`, `x?, y?, width?, height?` | 0.3.0. Where decoded PuP frames go: the `pup` ring (the fork draws it), a window of the helper's own (desktop watchers), or nowhere. `over`: titles as in `pupsource`; the window is placed exactly over the first such window of this PC, borderless and topmost, and follows it once a second; none found = the given rect or a default one. The window is shown only while PuP frames arrive (hidden 2 s after the last). The last `pupsink` wins. |
+| `pupsource` | `track?: backglass \| dmd` (absent = `backglass`), `kind: wgc \| none`, `titles: [string]`, `width`, `height`, `fps` | 0.3.0. The window sent on that track (the backglass or the DMD of the player up): the first of `titles` found, exact title (case-insensitive) first, then exact class name; visible, not minimised, not cloaked, non-empty client area, not this process; the largest of several. Searched again every second while missing. Held to 1280x720 and 24 fps (backglass) or 30 fps (DMD); a larger ask is lowered, not refused. Sent only while `send on` and the window is being captured. `none` stops it. Each track has its own source; another `track` is `bad_command`. |
+| `pupsink` | `track?: backglass \| dmd` (absent = `backglass`), `kind: ring \| window \| none`, `token?`; window: `over?: [string]`, `title?`, `topmost?`, `x?, y?, width?, height?` | 0.3.0. Where decoded frames of that track go: its ring (`pup` for the backglass, `dmd` for the DMD; the fork draws them), a window of the helper's own (desktop watchers), or nowhere. `over`: titles as in `pupsource`; the window is placed exactly over the first such window of this PC (its own idle backglass or DMD), borderless and topmost, and follows it once a second; none found = the given rect or a default one. The window is shown only while frames arrive (hidden 2 s after the last). Default title `Castcade — backglass` / `Castcade — DMD`. Each track has its own sink; the last `pupsink` of a track wins. |
 | `quit` | | Close everything and exit 0. Closing stdin does the same. |
 
 Events (helper → companion):
@@ -132,12 +134,12 @@ Events (helper → companion):
 | `ready` | `version`, `encoder` (the probe's choice: `h264_nvenc` / `h264_amf` / `h264_qsv` / `libx264`), `decoder` |
 | `signal` | `id`, `kind`, `sdp?`, `candidate?` — to be wrapped in `MEDIA_SIGNAL {channel: "video", to: id}` |
 | `peer` | `id`, `ice: new \| checking \| connected \| completed \| failed \| disconnected \| closed`, `pair?` (the selected candidate pair's types and addresses, for the Match tab's connectivity line); D10.3.5: `restarts?` (ICE restarts in the current stuck spell, present once ≥ 1; a `connected` carries the count it took), `restarts_exhausted?: true` (with `ice: failed`: the watchdog gave up, "Connectivity" below) |
-| `stats` | once a second: `id`, `dir: send \| recv`, `fps`, `kbps`, `width`, `height`, `rtt_ms?`, `loss_pct?`, `bwe_kbps?`, `enc_us?`, `dec_us?`, `freeze_ms?`, `encoder?`, `decoder?`, `quality_limitation?`; `send` also `rung`, `rung_kbps`, `rung_fps`, `ctrl`, `queue_ms`, `dropped?`, `peer_decode_fps?` (D10.5); from 0.3.0 a `pup` object when the PuP track moved frames that second: `{dir, fps, kbps, width, height, codec, enc_us?}` on `send`, `{…, dec_us?}` on `recv` |
+| `stats` | once a second: `id`, `dir: send \| recv`, `fps`, `kbps`, `width`, `height`, `rtt_ms?`, `loss_pct?`, `bwe_kbps?`, `enc_us?`, `dec_us?`, `freeze_ms?`, `encoder?`, `decoder?`, `quality_limitation?`; `send` also `rung`, `rung_kbps`, `rung_fps`, `ctrl`, `queue_ms`, `dropped?`, `peer_decode_fps?` (D10.5); from 0.3.0 a `pup` object (the backglass track) and a `dmd` object (the DMD track), each present when that track moved frames that second: `{dir, fps, kbps, width, height, codec, enc_us?}` on `send`, `{…, dec_us?}` on `recv` |
 | `rung` | D10.5, on each change of the rung applied to the frames sent to `id`: `rung` (1–6), `width`, `height`, `fps`, `kbps`, `reason: start \| probe \| down:loss \| down:rtt \| down:bwe \| down:fps \| down:receiver \| up \| pin \| ceiling` |
 | `source` | `kind`, `state: ok \| missing \| dead`, `fps_in` — the source's health; `window?` (wgc) the window captured |
 | `sink` | `kind: window`, `state: open \| closed`, `driver: hardware \| warp`, `x`, `y`, `width`, `height` (the window rect; `closed` = the watcher closed it, the sink is `none` from then on) |
-| `pupsource` | 0.3.0: `kind`, `state: ok \| missing \| none`, `window?` (the title or class name that matched), `width?`, `height?` (the size sent, after the fit), `fps_in` — on each change and once a second while set |
-| `pupsink` | 0.3.0: `kind`, `state: open \| closed \| hidden`; window: `driver`, `x`, `y`, `width`, `height`. `ring` answers `open`, `none` answers `closed`; a window says `hidden` when made and 2 s after the last picture, `open` at the first picture after that (with the rect it was placed at), `closed` when the watcher closed it |
+| `pupsource` | 0.3.0: `track`, `kind`, `state: ok \| missing \| none`, `window?` (the title or class name that matched), `width?`, `height?` (the size sent, after the fit), `fps_in` — on each change and once a second while set |
+| `pupsink` | 0.3.0: `track`, `kind`, `state: open \| closed \| hidden`; window: `driver`, `x`, `y`, `width`, `height`. `ring` answers `open`, `none` answers `closed`; a window says `hidden` when made and 2 s after the last picture, `open` at the first picture after that (with the rect it was placed at), `closed` when the watcher closed it |
 | `error` | `code` (`bad_command`, `peer_unknown`, `ring_open_failed`, `encoder_failed`, …), `text` |
 | `log` | `level: info \| warn`, `text` |
 
@@ -199,46 +201,59 @@ Events (helper → companion):
   rung whose kbps exceeds it. `pin` 1–6 holds that rung (bounded by the ceiling) and switches the controller off; `null`
   or absent hands the choice back to the controller, which carries on from the pinned rung (no second probe).
 
-### What 0.3.0 adds: the PuP track (I11.5.2.1, `docs/design/pup-video.md` §2)
+### What 0.3.0 adds: the backglass and DMD tracks (I11.5.2.1 / I11.5.2.5, `docs/design/pup-video.md` §2, §7)
 
-- **Two m-lines, one negotiation.** At `Start` the initiator adds the PuP transceiver (`sendrecv`, stream
-  `castcade-pup`) after the main one, so the first offer carries both; the answerer `AddTrack`s a PuP track, which
-  JSEP pairs with the offer's second m-line. Nothing renegotiates when a PuP window comes or goes: the PuP encoding's
-  `active` follows `send on` AND the `pupsource` being `ok`. The PuP m-line's `mid` is read after each local and
-  remote description (`PuP m-line mid N` / `none` on stderr).
-- **Told apart by codec.** The PuP transceiver's codec preferences are VP8 (+ rtx) only; the main one stays H.264
-  only. VP8 is libwebrtc's own libvpx (`CreateVp8Encoder` / `CreateVp8Decoder`, software), added to the formats both
-  factories list after the H.264 ones, so the main m-line's payload types are those of 0.2.1. The VP8 decoder hands
-  its frames back to libwebrtc as usual and a `VideoSinkInterface` on the PuP receiver's track converts them to the
-  PuP sink; our H.264 decoder still writes the main sink only. The PuP encoders stay off the GPU's encoder sessions.
-- **Limits on the PuP track only:** fit inside 1280x720 (aspect kept, never upscaled), at most 24 fps,
-  `max_bitrate_bps` 1500 kbps, `bitrate_priority` 0.25 (the main track keeps 1.0, so the PuP gets the smaller share
-  of a tight estimate), degradation preference `BALANCED` (libwebrtc may lower the PuP's size and rate). The main
-  track's `DISABLED`, ladder and controller are unchanged; the controller never sees the PuP.
-- **An older helper (0.2.1).** As answerer it rejects the VP8-only second m-line (`m=video 0`), the PuP has no
-  `mid`, and `send on` logs `pup send on (no PuP m-line negotiated: an older helper)`. As initiator its offer has
-  one m-line; our PuP `AddTrack` transceiver stays unassociated and is never sent. The main video is the same both ways.
-- **The `pup` ring:** `Local\castcade-video-pup-<token>`, CVR1 as `recv`, the helper the producer, maxima 1280x720.
-- **The PuP window** (`pupsink window`): the sink window with `autohide`: made hidden, shown without activation
+- **Three m-lines, one negotiation.** At `Start` the initiator adds, after the main transceiver, the backglass
+  transceiver (`sendrecv`, stream `castcade-pup`) and then the DMD transceiver (stream `castcade-dmd`), so the first
+  offer has main (H.264), backglass (VP8), DMD (VP8) in that order; the answerer `AddTrack`s a backglass track and
+  then a DMD track, which JSEP pairs with the offer's second and third m-lines. The order is the wire contract. Each
+  extra track has its own source, sink, sender and receiver (`ExtraTrack` in `src/peer.h`). Nothing renegotiates when
+  a window comes or goes: an extra encoding's `active` follows `send on` AND that track's `pupsource` being `ok`. The
+  extra m-lines' `mid`s are read after each local and remote description (`PuP m-line mid 1`, `DMD m-line mid 2`, or
+  `none` on stderr). Should one extra track fail to be added, no later one is (an answerer's later track would pair
+  with the wrong m-line); the main track never depends on them.
+- **Told apart by codec and mid.** The extra transceivers' codec preferences are VP8 (+ rtx) only; the main one stays
+  H.264 only. VP8 is libwebrtc's own libvpx (`CreateVp8Encoder` / `CreateVp8Decoder`, software), added to the formats
+  both factories list after the H.264 ones, so the main m-line's payload types are those of 0.2.1. The VP8 decoder
+  hands its frames back to libwebrtc as usual and a `VideoSinkInterface` on each extra receiver's track converts them
+  to that track's sink; our H.264 decoder still writes the main sink only. Stats are split by `mid`. The extra
+  encoders stay off the GPU's encoder sessions.
+- **Limits, on the extra tracks only:** fit inside 1280x720 (aspect kept, never upscaled); backglass at most 24 fps
+  and 1500 kbps, DMD at most 30 fps and 800 kbps (`max_framerate`, `max_bitrate_bps`); `bitrate_priority` 0.25 each
+  (the main track keeps 1.0, so the extras get the smaller share of a tight estimate); degradation preference
+  `BALANCED` (libwebrtc may lower their size and rate). The main track's `DISABLED`, ladder and controller are
+  unchanged; the controller never sees the extras.
+- **An older helper (0.2.1).** As answerer it rejects both VP8-only m-lines (`m=video 0`), the extras have no `mid`,
+  and `send on` logs `pup send on (no PuP m-line negotiated: an older helper)` and the same for `dmd`. As initiator
+  its offer has one m-line; our extra `AddTrack` transceivers stay unassociated and are never sent. The main video is
+  the same both ways.
+- **The `pup` and `dmd` rings:** `Local\castcade-video-pup-<token>` and `Local\castcade-video-dmd-<token>`, CVR1 as
+  `recv`, the helper the producer, maxima 1280x720.
+- **The extra windows** (`pupsink window`): the sink window with `autohide`: made hidden, shown without activation
   at the first picture, hidden 2 s after the last; borderless, topmost, `WM_MOUSEACTIVATE` → `MA_NOACTIVATE`, no
   full-screen toggle, no waiting text; with `over` it sits on the DWM frame bounds of the first matching window
-  (searched as `pupsource` does) and follows it every second. Default title `Castcade — backglass`.
+  (searched as `pupsource` does) and follows it every second. One window per track.
 - **`CASTCADE_VIDEO_LOOPBACK_ONLY=1`** (test only; the companion never sets it): every peer gathers on the loopback
   adapter alone, so a test of a freshly built exe raises no Windows Firewall prompt. `drive-pup.mjs` sets it.
 
-**Proof (`tools/drive-pup.mjs`, §5 point 1).** One `--test-window` (the stand-in PuP window), two helpers A
-(initiator) and B (answerer) on loopback, a bench main source, `pupsource wgc` on the test window, `recv` and `pup`
-rings drained by `--ring-watch`. Passes when each main ring gets the other's frames and none of them is PuP-coloured,
-each `pup` ring gets only PuP-coloured frames at the window's size or below, both `pup` stats are VP8, and no error
-other than `bad_command`. `--by-class` matches by class name, `--window` gives B a `pupsink window` over the test
-window, `--old <exe> --old-role initiator|answerer` runs one side as an older helper (then: no PuP either way, main
-video unchanged), `--noise` is the 1280x720 encoder load. On the owner's rig (RTX 3090), 10 s runs: main 293 frames
-each way at 1016x1080; PuP 207 frames each way, all magenta, 640x360, VP8 21.3 fps, 23 kbps (a flat picture); the
-window shown at the test window's exact rect and hidden again; both 0.2.1 roles pass.
+**Proof (`tools/drive-pup.mjs`, §5 point 1 and §7).** Two `--test-window`s: the backglass `PUPSCREEN2` (magenta,
+640x360) and the DMD `formDMD` (cyan, 512x128), names from the design's two lists (not `Virtual DMD`: a test VPX's
+real `Virtual DMD` windows were open on the rig, and the largest window of a name wins). Two helpers A (initiator)
+and B (answerer) on loopback, a bench main source, `pupsource wgc` for each track on its test window, `recv`, `pup`
+and `dmd` rings drained by `--ring-watch`. Passes when each main ring gets the other's frames and none of them is
+magenta or cyan, each `pup` ring only magenta frames and each `dmd` ring only cyan frames at their window's size or
+below, each source matched its own test window, the `pup` and `dmd` stats are VP8, and no error other than
+`bad_command`. `--by-class` matches by class name, `--window` gives B a window sink per track over its test window,
+`--old <exe> --old-role initiator|answerer` runs one side as an older helper (then: no extras either way, main video
+unchanged), `--noise` is the 1280x720 encoder load on the backglass. On the owner's rig (RTX 3090), 10 s runs: main
+292 frames each way at 1016x1080; backglass 209 frames each way, all magenta, 640x360, VP8 21 fps, 24 kbps; DMD 210
+frames each way, all cyan, 512x128, VP8 21 fps (the test window's paint rate), 13 kbps (flat pictures); the windows
+shown at their test windows' exact rects and hidden again; both 0.2.1 roles pass with three m-lines offered.
 
-**Cost (`--noise`, 1280x720, 25 s):** balanced degradation took the PuP 1280x720 → 960x540 (about 5 s) → 640x360
-(about 10 s), then 21–22 fps at 1.2–1.4 Mbps. VP8 encode 1.6–2.0 ms a frame at 640x360 (2.8–3.2 ms at 1280x720):
-about 4 % of one core per watcher at 21 fps. Decode 0.8–1.5 ms. The main track held 30 fps at 4.8 Mbps meanwhile.
+**Cost (`--noise` on the backglass, 20–25 s):** balanced degradation took it 1280x720 → 960x540 (about 5 s) →
+640x360 (about 10 s), then 21–22 fps at 1.2–1.4 Mbps. VP8 encode 1.6–2.0 ms a frame at 640x360 (2.8–3.2 ms at
+1280x720): about 4 % of one core per watcher at 21 fps; decode 0.8–1.5 ms. The DMD track beside it: 0.1–0.3 ms a
+frame at 512x128. The main track held 30 fps at about 5 Mbps meanwhile.
 
 ### The ladder and the controller (D10.5; `src/ladder.{h,cpp}`, `src/controller.{h,cpp}`)
 
@@ -390,8 +405,8 @@ GDI into a bitmap and uploaded as a texture; no DirectWrite / Direct2D interop).
 layer's `send` ring (`Local\castcade-video-send-<token>` and `…-event`, read/write for the `reading` field, read-only
 with the post-use check alone when the producer is elevated); `RingProducer` creates the `recv` ring (slot = seq %
 slots, stepping past the consumer's slot; seq = 0 while writing; the producer's heartbeat every publish and every
-200 ms idle; a matching existing section is adopted); from 0.3.0 a second `RingProducer` makes the `pup` ring
-(`Local\castcade-video-pup-<token>`) for `pupsink ring`. The decoded picture is converted into the slot in place. The
+200 ms idle; a matching existing section is adopted); from 0.3.0 two more `RingProducer`s make the `pup` ring
+(`Local\castcade-video-pup-<token>`) and the `dmd` ring (`Local\castcade-video-dmd-<token>`) for `pupsink ring`. The decoded picture is converted into the slot in place. The
 tool that feeds a send ring and drains a recv ring from the layer's side is `vr-layer/tools/ring_feed.cpp`.
 
 ## Pixel formats and colour

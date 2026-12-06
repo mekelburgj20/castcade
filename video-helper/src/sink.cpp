@@ -23,7 +23,7 @@ bool Sink::Configure(const SinkConfig& cfg, std::string* error) {
   }
   cfg_ = cfg;
   warned_size_ = false;
-  const char* who = cfg.role == "pup" ? "pupsink" : "sink";
+  const char* who = cfg.role == "pup" ? "pupsink" : cfg.role == "dmd" ? "dmdsink" : "sink";
   if (cfg.kind == SinkConfig::Kind::kRing) {
     if (!ring_.Create(cfg.role, cfg.token, cfg.max_width, cfg.max_height, error)) {
       cfg_.kind = SinkConfig::Kind::kNone;

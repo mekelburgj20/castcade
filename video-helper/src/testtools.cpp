@@ -1,13 +1,13 @@
 // castcade-video: two small tools for the two-helper rehearsal of the PuP track (I11.5.2; tools/drive-pup.mjs), no
 // libwebrtc in either:
-//   --test-window <title> [--seconds n] [--width w --height h] [--color r,g,b]
-//       a top-level window of that title (class `CastcadeTestPupWindow`) filled with one colour and a white bar that
-//       moves 30 times a second (WGC only delivers a window that changes). Shown without taking the focus, in the
-//       bottom-right corner of the primary work area. Exits after `seconds` (default 30).
+//   --test-window <title> [--seconds n] [--width w --height h] [--color r,g,b] [--class name] [--left]
+//       a top-level window of that title (class `CastcadeTestPupWindow`, or --class) filled with one colour and a white
+//       bar that moves 30 times a second (WGC only delivers a window that changes). Shown without taking the focus, in
+//       the bottom-right corner of the primary work area (--left: bottom-left). Exits after `seconds` (default 30).
 //   --ring-watch <role>:<token>[,<role>:<token>...] [--seconds n]
-//       the consumer side of each ring (role send / recv / pup), opened as soon as its producer made it; per ring one
-//       JSON line at the end: frames, the sizes seen, and how many frames were mostly magenta (the test window's
-//       default colour) or not, from a 16x16 sample grid of each frame.
+//       the consumer side of each ring (role send / recv / pup / dmd), opened as soon as its producer made it; per ring
+//       one JSON line at the end: frames, the sizes seen, and how many frames were mostly magenta (the backglass test
+//       window's colour), mostly cyan (the DMD test window's) or neither, from a 16x16 sample grid of each frame.
 //   (--test-window --noise: a drifting colour field with a noise block instead, for measuring the PuP encoder.)
 #include <windows.h>
 
@@ -111,15 +111,16 @@ LRESULT CALLBACK TestWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 }  // namespace
 
-int RunTestWindow(const std::string& title, int seconds, int width, int height, int r, int g, int b, bool noise) {
+int RunTestWindow(const std::string& title, int seconds, int width, int height, int r, int g, int b, bool noise, const std::string& cls, bool left) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   const HINSTANCE inst = GetModuleHandleW(nullptr);
+  const std::wstring wcls = WideFromUtf8(cls.empty() ? "CastcadeTestPupWindow" : cls);
   WNDCLASSEXW wc{};
   wc.cbSize = sizeof wc;
   wc.lpfnWndProc = TestWndProc;
   wc.hInstance = inst;
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-  wc.lpszClassName = L"CastcadeTestPupWindow";
+  wc.lpszClassName = wcls.c_str();
   if (!RegisterClassExW(&wc)) {
     fprintf(stderr, "castcade-video: RegisterClassEx failed\n");
     return 1;
@@ -131,7 +132,7 @@ int RunTestWindow(const std::string& title, int seconds, int width, int height, 
   const DWORD ex = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
   RECT work{};
   SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-  const int x = work.right - width - 16, y = work.bottom - height - 16;
+  const int x = left ? work.left + 16 : work.right - width - 16, y = work.bottom - height - 16;
   const std::wstring wt = WideFromUtf8(title);
   HWND h = CreateWindowExW(ex, wc.lpszClassName, wt.c_str(), style, x, y, width, height, nullptr, nullptr, inst, &st);
   if (!h) {
@@ -159,7 +160,7 @@ int RunTestWindow(const std::string& title, int seconds, int width, int height, 
 int RunRingWatch(const std::string& specs, int seconds) {
   struct Watch {
     std::string role, token;
-    std::atomic<int64_t> frames{0}, magenta{0}, other{0}, torn{0};
+    std::atomic<int64_t> frames{0}, magenta{0}, cyan{0}, other{0}, torn{0};
     std::mutex mu;
     std::set<std::pair<uint32_t, uint32_t>> sizes;
     bool opened = false;
@@ -198,14 +199,15 @@ int RunRingWatch(const std::string& specs, int seconds) {
         }
         RingConsumer::Frame f;
         if (!ring.Acquire(100, &f)) continue;
-        // A 16x16 grid of samples: mostly magenta (R and B high, G low) or not.
-        int64_t mag = 0, n = 0;
+        // A 16x16 grid of samples: mostly magenta (R and B high, G low), mostly cyan (G and B high, R low), or neither.
+        int64_t mag = 0, cyan = 0, n = 0;
         for (int gy = 0; gy < 16; gy++)
           for (int gx = 0; gx < 16; gx++) {
             const uint32_t x = (f.width - 1) * gx / 15, y = (f.height - 1) * gy / 15;
             const uint8_t* p = f.bgra + static_cast<size_t>(y) * f.stride + static_cast<size_t>(x) * 4;
             n++;
             if (p[2] > 170 && p[1] < 90 && p[0] > 170) mag++;
+            if (p[2] < 90 && p[1] > 170 && p[0] > 170) cyan++;
           }
         const uint32_t fw = f.width, fh = f.height;
         if (!ring.Release()) {
@@ -214,6 +216,7 @@ int RunRingWatch(const std::string& specs, int seconds) {
         }
         w->frames++;
         if (mag * 10 >= n * 6) w->magenta++;  // 60 % of the samples (the moving white bar covers the rest)
+        else if (cyan * 10 >= n * 6) w->cyan++;
         else w->other++;
         std::lock_guard<std::mutex> l(w->mu);
         w->sizes.insert({fw, fh});
@@ -225,7 +228,7 @@ int RunRingWatch(const std::string& specs, int seconds) {
   for (auto& w : watches) {
     Json j = Json::Object();
     j.Set("ring", Json::String(w->role + ":" + w->token)).Set("opened", Json::Bool(w->opened));
-    j.Set("frames", Json::Int(w->frames)).Set("magenta", Json::Int(w->magenta)).Set("other", Json::Int(w->other)).Set("torn", Json::Int(w->torn));
+    j.Set("frames", Json::Int(w->frames)).Set("magenta", Json::Int(w->magenta)).Set("cyan", Json::Int(w->cyan)).Set("other", Json::Int(w->other)).Set("torn", Json::Int(w->torn));
     Json sizes = Json::Array();
     for (const auto& s : w->sizes) sizes.Push(Json::String(std::to_string(s.first) + "x" + std::to_string(s.second)));
     j.Set("sizes", sizes);

@@ -11,7 +11,7 @@
 
 #include "../include/castcade_frame_ring.h"
 
-// Section and event names for a role ("send" / "recv" / "pup", I11.5.2) and the companion's token.
+// Section and event names for a role ("send" / "recv" / "pup", I11.5.2 / "dmd", I11.5.2.5) and the companion's token.
 std::wstring RingSectionName(const std::string& role, const std::string& token);
 std::wstring RingEventName(const std::string& role, const std::string& token);
 

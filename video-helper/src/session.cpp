@@ -45,24 +45,27 @@ class Session {
     source_ = std::make_unique<Source>(
         [this](const webrtc::scoped_refptr<webrtc::NV12Buffer>& buf, int64_t) { pf_.PushFrame(buf); },
         [this](const std::string& state) { EmitSource(state); });
-    // I11.5.2: the PuP source (its own Source on the same conversion path) and the PuP sink (its own Sink; every
-    // peer's PuP receiver writes it, never the main sink).
-    pf_.SetPupSink(&pup_sink_);
-    pup_source_ = std::make_unique<Source>(
-        [this](const webrtc::scoped_refptr<webrtc::NV12Buffer>& buf, int64_t) { pf_.PushPupFrame(buf); },
-        [this](const std::string& state) {
-          pup_live_ = state == "ok";
-          UpdatePupActive();
-          EmitPupSource(state);
-        },
-        "pup source");
-    pup_sink_.SetWindowEvents([this](const std::string& state, const WindowPlacement& p, const std::string& driver) {
-      Json j = Json::Object();
-      j.Set("event", Json::String("pupsink")).Set("kind", Json::String("window")).Set("state", Json::String(state));
-      j.Set("driver", Json::String(driver));
-      j.Set("x", Json::Int(p.x)).Set("y", Json::Int(p.y)).Set("width", Json::Int(p.width)).Set("height", Json::Int(p.height));
-      ipc_.Emit(j);
-    });
+    // I11.5.2 / I11.5.2.5: per extra track (backglass, DMD) a source (its own Source on the same conversion path) and
+    // a sink (its own Sink; every peer's receiver of that track writes it, never the main sink).
+    for (int t = 0; t < kExtraTracks; t++) {
+      pf_.SetExtraSink(t, &extra_sink_[t]);
+      extra_source_[t] = std::make_unique<Source>(
+          [this, t](const webrtc::scoped_refptr<webrtc::NV12Buffer>& buf, int64_t) { pf_.PushExtraFrame(t, buf); },
+          [this, t](const std::string& state) {
+            extra_live_[t] = state == "ok";
+            UpdateExtraActive(t);
+            EmitPupSource(t, state);
+          },
+          std::string(kExtraSpec[t].key) + " source");
+      extra_sink_[t].SetWindowEvents([this, t](const std::string& state, const WindowPlacement& p, const std::string& driver) {
+        Json j = Json::Object();
+        j.Set("event", Json::String("pupsink")).Set("track", Json::String(kExtraSpec[t].track));
+        j.Set("kind", Json::String("window")).Set("state", Json::String(state));
+        j.Set("driver", Json::String(driver));
+        j.Set("x", Json::Int(p.x)).Set("y", Json::Int(p.y)).Set("width", Json::Int(p.width)).Set("height", Json::Int(p.height));
+        ipc_.Emit(j);
+      });
+    }
     // The window sink's `open` / `closed` (the latter from the window thread when the watcher closes it: the
     // companion learns the sink is gone and where the window was).
     sink_.SetWindowEvents([this](const std::string& state, const WindowPlacement& p, const std::string& driver) {
@@ -196,7 +199,7 @@ class Session {
       return;
     }
     peer->SetSendActive(send_on_);
-    peer->SetPupActive(send_on_ && pup_live_);
+    for (int t = 0; t < kExtraTracks; t++) peer->SetExtraActive(t, send_on_ && extra_live_[t]);
     InitRung(*peer);
   }
 
@@ -277,19 +280,35 @@ class Session {
     LogLine("send %s", send_on_ ? "on" : "off");
     source_->SetEnabled(send_on_);
     for (auto& p : Peers()) p->SetSendActive(send_on_);
-    pup_source_->SetEnabled(send_on_);
-    UpdatePupActive();
+    for (int t = 0; t < kExtraTracks; t++) {
+      extra_source_[t]->SetEnabled(send_on_);
+      UpdateExtraActive(t);
+    }
   }
 
-  // ---- I11.5.2: the PuP track (docs/design/pup-video.md §2) ----
+  // ---- I11.5.2 / I11.5.2.5: the extra tracks, backglass and DMD (docs/design/pup-video.md §2, §7) ----
 
-  // The PuP sender of every peer: active while this rig sends and the PuP window is being captured.
-  void UpdatePupActive() {
-    const bool on = send_on_ && pup_live_;
-    for (auto& p : Peers()) p->SetPupActive(on);
+  // Extra track t's sender on every peer: active while this rig sends and that track's window is being captured.
+  void UpdateExtraActive(int t) {
+    const bool on = send_on_ && extra_live_[t];
+    for (auto& p : Peers()) p->SetExtraActive(t, on);
+  }
+
+  // `track: backglass | dmd` (absent = backglass); -1 and a bad_command for anything else.
+  int TrackOf(const Json& c, const char* cmd) {
+    const Json* tr = c.Get("track");
+    if (!tr || tr->is_null()) return kBackglass;
+    if (tr->is_string())
+      for (int t = 0; t < kExtraTracks; t++)
+        if (tr->as_string() == kExtraSpec[t].track) return t;
+    ipc_.EmitError("bad_command", std::string(cmd) + ": track is backglass or dmd");
+    return -1;
   }
 
   void CmdPupSource(const Json& c) {
+    const int t = TrackOf(c, "pupsource");
+    if (t < 0) return;
+    const ExtraSpec& spec = kExtraSpec[t];
     const std::string kind = c.GetString("kind");
     SourceConfig cfg;
     if (kind == "none") {
@@ -298,33 +317,36 @@ class Session {
       cfg.kind = SourceConfig::Kind::kWgc;
       const Json* titles = c.Get("titles");
       if (titles && titles->is_array())
-        for (const Json& t : titles->items())
-          if (t.is_string() && !t.as_string().empty()) cfg.titles.push_back(t.as_string());
+        for (const Json& s : titles->items())
+          if (s.is_string() && !s.as_string().empty()) cfg.titles.push_back(s.as_string());
       if (cfg.titles.empty()) return ipc_.EmitError("bad_command", "pupsource wgc: titles must be a non-empty array of strings");
-      // Design §1: fit inside 1280x720, 24 fps at most; a larger ask is held to those.
-      cfg.width = std::min(kPupMaxWidth, c.GetInt("width", kPupMaxWidth));
-      cfg.height = std::min(kPupMaxHeight, c.GetInt("height", kPupMaxHeight));
-      cfg.fps = std::min(kPupMaxFps, c.GetInt("fps", kPupMaxFps));
+      // Design §1 / §7: fit inside the track's box, at most its rate; a larger ask is held to those.
+      cfg.width = std::min(spec.max_width, c.GetInt("width", spec.max_width));
+      cfg.height = std::min(spec.max_height, c.GetInt("height", spec.max_height));
+      cfg.fps = std::min(spec.max_fps, c.GetInt("fps", spec.max_fps));
       if (cfg.width < 64 || cfg.height < 64 || cfg.fps < 1) return ipc_.EmitError("bad_command", "pupsource wgc: bad width / height / fps");
     } else {
       return ipc_.EmitError("bad_command", "pupsource: kind is wgc or none");
     }
     std::string names;
-    for (const auto& t : cfg.titles) names += (names.empty() ? "" : ", ") + t;
-    LogLine("pupsource: %s%s", kind.c_str(), cfg.titles.empty() ? "" : (" [" + names + "] " + std::to_string(cfg.width) + "x" + std::to_string(cfg.height) + " @" + std::to_string(cfg.fps)).c_str());
-    pup_live_ = false;  // Configure restarts the search (or stops it); the state callback says when it is live again
-    UpdatePupActive();
-    pup_source_->Configure(cfg);
-    pup_source_->SetEnabled(send_on_);
-    EmitPupSource(pup_source_->state());
+    for (const auto& s : cfg.titles) names += (names.empty() ? "" : ", ") + s;
+    LogLine("pupsource %s: %s%s", spec.track, kind.c_str(), cfg.titles.empty() ? "" : (" [" + names + "] " + std::to_string(cfg.width) + "x" + std::to_string(cfg.height) + " @" + std::to_string(cfg.fps)).c_str());
+    extra_live_[t] = false;  // Configure restarts the search (or stops it); the state callback says when it is live again
+    UpdateExtraActive(t);
+    extra_source_[t]->Configure(cfg);
+    extra_source_[t]->SetEnabled(send_on_);
+    EmitPupSource(t, extra_source_[t]->state());
   }
 
   void CmdPupSink(const Json& c) {
+    const int t = TrackOf(c, "pupsink");
+    if (t < 0) return;
+    const ExtraSpec& spec = kExtraSpec[t];
     const std::string kind = c.GetString("kind");
     SinkConfig cfg;
-    cfg.role = "pup";
-    cfg.max_width = kPupMaxWidth;
-    cfg.max_height = kPupMaxHeight;
+    cfg.role = spec.key;  // the ring role: "pup" | "dmd"
+    cfg.max_width = spec.max_width;
+    cfg.max_height = spec.max_height;
     if (kind == "ring") cfg.kind = SinkConfig::Kind::kRing;
     else if (kind == "window") cfg.kind = SinkConfig::Kind::kWindow;
     else if (kind == "none") cfg.kind = SinkConfig::Kind::kNone;
@@ -335,12 +357,13 @@ class Session {
     } else if (cfg.kind == SinkConfig::Kind::kWindow) {
       cfg.window.autohide = true;
       cfg.window.title = c.GetString("title");
+      if (cfg.window.title.empty()) cfg.window.title = t == kDmd ? "Castcade \xE2\x80\x94 DMD" : "Castcade \xE2\x80\x94 backglass";
       const Json* top = c.Get("topmost");
       cfg.window.topmost = top && top->is_bool() && top->as_bool();
       const Json* over = c.Get("over");
       if (over && over->is_array())
-        for (const Json& t : over->items())
-          if (t.is_string() && !t.as_string().empty()) cfg.window.over.push_back(t.as_string());
+        for (const Json& s : over->items())
+          if (s.is_string() && !s.as_string().empty()) cfg.window.over.push_back(s.as_string());
       if (c.Has("x") && c.Has("y") && c.Has("width") && c.Has("height"))
         cfg.window.placement = WindowPlacement{c.GetInt("x", 0), c.GetInt("y", 0), c.GetInt("width", 0), c.GetInt("height", 0)};
       else if (c.Has("width") && c.Has("height")) {
@@ -349,27 +372,29 @@ class Session {
       }
     }
     std::string err;
-    if (!pup_sink_.Configure(cfg, &err)) {
-      if (cfg.kind == SinkConfig::Kind::kWindow) ipc_.EmitError("window_open_failed", "pup window: " + err);
-      else ipc_.EmitError("ring_open_failed", "pup ring " + cfg.token + ": " + err);
+    if (!extra_sink_[t].Configure(cfg, &err)) {
+      if (cfg.kind == SinkConfig::Kind::kWindow) ipc_.EmitError("window_open_failed", std::string(spec.key) + " window: " + err);
+      else ipc_.EmitError("ring_open_failed", std::string(spec.key) + " ring " + cfg.token + ": " + err);
       return;
     }
     if (cfg.kind == SinkConfig::Kind::kWindow) return;  // the window's own events: `hidden` now, `open` at a picture
     Json j = Json::Object();
-    j.Set("event", Json::String("pupsink")).Set("kind", Json::String(SinkKindName(cfg.kind)));
+    j.Set("event", Json::String("pupsink")).Set("track", Json::String(spec.track)).Set("kind", Json::String(SinkKindName(cfg.kind)));
     j.Set("state", Json::String(cfg.kind == SinkConfig::Kind::kRing ? "open" : "closed"));
     ipc_.Emit(j);
   }
 
-  void EmitPupSource(const std::string& state) {
-    const SourceConfig cfg = pup_source_->config();
-    const Source::Readout r = pup_source_->Snapshot();
+  void EmitPupSource(int t, const std::string& state) {
+    Source& src = *extra_source_[t];
+    const SourceConfig cfg = src.config();
+    const Source::Readout r = src.Snapshot();
     Json j = Json::Object();
-    j.Set("event", Json::String("pupsource")).Set("kind", Json::String(SourceKindName(cfg.kind))).Set("state", Json::String(state));
-    const std::string matched = pup_source_->matched();
+    j.Set("event", Json::String("pupsource")).Set("track", Json::String(kExtraSpec[t].track));
+    j.Set("kind", Json::String(SourceKindName(cfg.kind))).Set("state", Json::String(state));
+    const std::string matched = src.matched();
     if (!matched.empty()) j.Set("window", Json::String(matched));
     int w = 0, h = 0;
-    pup_source_->out_size(&w, &h);
+    src.out_size(&w, &h);
     if (w > 0 && h > 0) j.Set("width", Json::Int(w)).Set("height", Json::Int(h));
     j.Set("fps_in", Json::Number(std::round(r.fps_in * 10) / 10));
     ipc_.Emit(j);
@@ -528,7 +553,8 @@ class Session {
       SinkConfig scfg;
       if (emit) {
         if (source_ && source_->config().kind != SourceConfig::Kind::kNone) EmitSource(source_->state());
-        if (pup_source_ && pup_source_->config().kind != SourceConfig::Kind::kNone) EmitPupSource(pup_source_->state());
+        for (int t = 0; t < kExtraTracks; t++)
+          if (extra_source_[t] && extra_source_[t]->config().kind != SourceConfig::Kind::kNone) EmitPupSource(t, extra_source_[t]->state());
         sr = sink_.Snapshot();
         scfg = sink_.config();
       }
@@ -562,16 +588,18 @@ class Session {
       if (!s.encoder_implementation.empty()) j.Set("encoder", Json::String(s.encoder_implementation));
       if (!s.quality_limitation_reason.empty()) j.Set("quality_limitation", Json::String(s.quality_limitation_reason));
       AddRungStats(peer, j);
-      // I11.5.2: the PuP track, when it sent in this second.
-      if (s.pup.out && p.pup.out && s.pup.frames_sent > p.pup.frames_sent) {
+      // I11.5.2 / I11.5.2.5: each extra track (`pup` = backglass, `dmd`), when it sent in this second.
+      for (int t = 0; t < kExtraTracks; t++) {
+        const StatsSnapshot::Extra &sx = s.extra[t], &px = p.extra[t];
+        if (!(sx.out && px.out && sx.frames_sent > px.frames_sent)) continue;
         Json u = Json::Object();
-        u.Set("dir", Json::String("send")).Set("fps", Json::Int(static_cast<int64_t>(s.pup.frames_sent) - p.pup.frames_sent));
-        u.Set("kbps", Json::Int(static_cast<int64_t>(((s.pup.bytes_sent + s.pup.header_bytes_sent) - (p.pup.bytes_sent + p.pup.header_bytes_sent)) * 8 / 1000)));
-        u.Set("width", Json::Int(s.pup.out_width)).Set("height", Json::Int(s.pup.out_height));
-        u.Set("codec", Json::String(s.pup.out_codec.empty() ? "VP8" : s.pup.out_codec));
-        if (s.pup.frames_encoded > p.pup.frames_encoded)
-          u.Set("enc_us", Json::Int(static_cast<int64_t>((s.pup.total_encode_time_s - p.pup.total_encode_time_s) * 1e6 / (s.pup.frames_encoded - p.pup.frames_encoded))));
-        j.Set("pup", u);
+        u.Set("dir", Json::String("send")).Set("fps", Json::Int(static_cast<int64_t>(sx.frames_sent) - px.frames_sent));
+        u.Set("kbps", Json::Int(static_cast<int64_t>(((sx.bytes_sent + sx.header_bytes_sent) - (px.bytes_sent + px.header_bytes_sent)) * 8 / 1000)));
+        u.Set("width", Json::Int(sx.out_width)).Set("height", Json::Int(sx.out_height));
+        u.Set("codec", Json::String(sx.out_codec.empty() ? "VP8" : sx.out_codec));
+        if (sx.frames_encoded > px.frames_encoded)
+          u.Set("enc_us", Json::Int(static_cast<int64_t>((sx.total_encode_time_s - px.total_encode_time_s) * 1e6 / (sx.frames_encoded - px.frames_encoded))));
+        j.Set(kExtraSpec[t].key, u);
       }
       ipc_.Emit(j);
       // recv
@@ -598,15 +626,17 @@ class Session {
         r.Set("presented_fps", Json::Number(std::round(sr.presented_fps * 10) / 10));
         r.Set("present_us", Json::Int(static_cast<int64_t>(sr.present_us)));
       }
-      // I11.5.2: the PuP track, when it received in this second.
-      if (s.pup.in && p.pup.in && s.pup.frames_decoded > p.pup.frames_decoded) {
+      // I11.5.2 / I11.5.2.5: each extra track, when it received in this second.
+      for (int t = 0; t < kExtraTracks; t++) {
+        const StatsSnapshot::Extra &sx = s.extra[t], &px = p.extra[t];
+        if (!(sx.in && px.in && sx.frames_decoded > px.frames_decoded)) continue;
         Json u = Json::Object();
-        u.Set("dir", Json::String("recv")).Set("fps", Json::Int(static_cast<int64_t>(s.pup.frames_decoded) - p.pup.frames_decoded));
-        u.Set("kbps", Json::Int(static_cast<int64_t>(((s.pup.bytes_received + s.pup.header_bytes_received) - (p.pup.bytes_received + p.pup.header_bytes_received)) * 8 / 1000)));
-        u.Set("width", Json::Int(s.pup.in_width)).Set("height", Json::Int(s.pup.in_height));
-        u.Set("codec", Json::String(s.pup.in_codec.empty() ? "VP8" : s.pup.in_codec));
-        u.Set("dec_us", Json::Int(static_cast<int64_t>((s.pup.total_decode_time_s - p.pup.total_decode_time_s) * 1e6 / (s.pup.frames_decoded - p.pup.frames_decoded))));
-        r.Set("pup", u);
+        u.Set("dir", Json::String("recv")).Set("fps", Json::Int(static_cast<int64_t>(sx.frames_decoded) - px.frames_decoded));
+        u.Set("kbps", Json::Int(static_cast<int64_t>(((sx.bytes_received + sx.header_bytes_received) - (px.bytes_received + px.header_bytes_received)) * 8 / 1000)));
+        u.Set("width", Json::Int(sx.in_width)).Set("height", Json::Int(sx.in_height));
+        u.Set("codec", Json::String(sx.in_codec.empty() ? "VP8" : sx.in_codec));
+        u.Set("dec_us", Json::Int(static_cast<int64_t>((sx.total_decode_time_s - px.total_decode_time_s) * 1e6 / (sx.frames_decoded - px.frames_decoded))));
+        r.Set(kExtraSpec[t].key, u);
       }
       ipc_.Emit(r);
       // D10.5: what we see of their picture, back to them over the feedback channel (their controller's receiver inputs).
@@ -643,23 +673,24 @@ class Session {
     for (auto& p : peers) p->Close();
     peers.clear();
     if (source_) source_->Stop();
-    if (pup_source_) pup_source_->Stop();
+    for (auto& x : extra_source_)
+      if (x) x->Stop();
     std::string err;
     sink_.Configure(SinkConfig{}, &err);
-    pup_sink_.Configure(SinkConfig{}, &err);
+    for (auto& x : extra_sink_) x.Configure(SinkConfig{}, &err);
     pf_.Shutdown();
     source_.reset();
-    pup_source_.reset();
+    for (auto& x : extra_source_) x.reset();
   }
 
   ProbeResult probe_;
   Ipc ipc_;
   PeerFactory pf_;
   Sink sink_;
-  Sink pup_sink_;                        // I11.5.2
+  Sink extra_sink_[kExtraTracks];                        // I11.5.2 / I11.5.2.5, by ExtraTrack
   std::unique_ptr<Source> source_;
-  std::unique_ptr<Source> pup_source_;   // I11.5.2
-  std::atomic<bool> pup_live_{false};    // the PuP source is capturing its window
+  std::unique_ptr<Source> extra_source_[kExtraTracks];   // I11.5.2 / I11.5.2.5, by ExtraTrack
+  std::atomic<bool> extra_live_[kExtraTracks] = {};      // that track's source is capturing its window
   std::mutex mu_;
   std::mutex ctrl_mu_;  // D10.5: the controllers are stepped one at a time
   std::map<std::string, std::shared_ptr<Peer>> peers_;

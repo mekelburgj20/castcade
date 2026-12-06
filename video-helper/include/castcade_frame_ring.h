@@ -7,9 +7,11 @@
  *   pup ring   helper → fork    the decoded PuP backglass picture of the player who is up (I11.5.2, castcade-video
  *                               0.3.0; docs/design/pup-video.md §2: the VPX fork draws it while it watches; at most
  *                               1280x720)
+ *   dmd ring   helper → fork    the decoded DMD picture of the player who is up (I11.5.2.5, pup-video.md §7; as the
+ *                               pup ring, at most 1280x720)
  *
  * Names: "Local\\castcade-video-<role>-<token>" for the section and "...-<token>-event" for the event, where <role> is
- * "send", "recv" or "pup" and <token> is the string the companion hands both sides (it owns the names; a fresh token per
+ * "send", "recv", "pup" or "dmd" and <token> is the string the companion hands both sides (it owns the names; a fresh token per
  * companion start so a stale layer in a running VPX never meets a new helper's ring). The creator (the producer)
  * sizes the section; the consumer opens it read-only and checks magic, version and size before touching a slot.
  *

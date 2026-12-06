@@ -13,6 +13,8 @@
 // never meet: our H.264 decoder writes the main sink, the VP8 decoder hands its frames back to libwebrtc and a sink on
 // the PuP receiver's track writes the PuP sink. One PuP source for every peer (PeerFactory), degradation `balanced`,
 // 1500 kbps and 24 fps at most; the sender is active while `send on` and the PuP source is live.
+// I11.5.2.5 (§7): the DMD picture is a third m-line built the same way (VP8, 800 kbps, 30 fps). The two are the "extra
+// tracks", indexed by ExtraTrack in m-line order; each has its own source, sink, sender and receiver.
 #pragma once
 
 #include <atomic>
@@ -91,22 +93,33 @@ struct StatsSnapshot {
   double total_decode_time_s = 0, total_freezes_duration_s = 0, jitter_buffer_delay_s = 0;
   uint64_t jitter_buffer_emitted_count = 0;
   std::string decoder_implementation;
-  // I11.5.2: the PuP m-line's own counters (the fields above are the main track's alone).
-  struct Pup {
-    bool out = false, in = false;  // an outbound / inbound stats object exists for the PuP m-line
+  // I11.5.2 / I11.5.2.5: each extra m-line's own counters, by ExtraTrack (the fields above are the main track's alone).
+  struct Extra {
+    bool out = false, in = false;  // an outbound / inbound stats object exists for that m-line
     uint64_t bytes_sent = 0, header_bytes_sent = 0, bytes_received = 0, header_bytes_received = 0;
     uint32_t frames_sent = 0, frames_encoded = 0, frames_decoded = 0, out_width = 0, out_height = 0, in_width = 0, in_height = 0;
     double total_encode_time_s = 0, total_decode_time_s = 0;
     std::string out_codec, in_codec;  // "VP8" (the codec stats' mime type without "video/")
-  } pup;
+  } extra[2];
 };
 
-// I11.5.2: the PuP track's limits (design §1): no ladder, libwebrtc's own adaptation within these.
-constexpr int kPupMaxKbps = 1500;
-constexpr int kPupMaxFps = 24;
-constexpr int kPupMaxWidth = 1280, kPupMaxHeight = 720;
-// Below the main track's 1.0: when the estimate cannot carry both maxima, the main track gets the larger share.
-constexpr double kPupBitratePriority = 0.25;
+// I11.5.2 / I11.5.2.5: the extra tracks, in m-line order after the main one (the order is the wire contract: an
+// initiator's offer has main, backglass, DMD; the answerer's AddTrack transceivers pair with them in that order).
+enum ExtraTrack : int { kBackglass = 0, kDmd = 1 };
+constexpr int kExtraTracks = 2;
+struct ExtraSpec {
+  const char* track;  // the protocol's `track` value: "backglass" | "dmd"
+  const char* key;    // the stats object, the ring role, the stream id suffix and the log prefix: "pup" | "dmd"
+  const char* label;  // in log lines: "PuP" | "DMD"
+  int max_kbps, max_fps, max_width, max_height;
+  // Below the main track's 1.0: when the estimate cannot carry every maximum, the main track gets the larger share.
+  double bitrate_priority;
+};
+// Design §1 and §7: no ladder, libwebrtc's own adaptation (`balanced`) within these.
+constexpr ExtraSpec kExtraSpec[kExtraTracks] = {
+    {"backglass", "pup", "PuP", 1500, 24, 1280, 720, 0.25},
+    {"dmd", "dmd", "DMD", 800, 30, 1280, 720, 0.25},
+};
 
 // What the other side says about the picture it gets from us (the `castcade-feedback` channel, once a second).
 struct PeerFeedback {
@@ -131,27 +144,27 @@ class PeerFactory {
   webrtc::Thread* signaling_thread() { return sig_.get(); }
   // The source's frames, to every peer's sender track (encoded by each active sender's own encoder).
   void PushFrame(const webrtc::scoped_refptr<webrtc::NV12Buffer>& nv12);
-  // I11.5.2: the PuP source (an adapted track source: libwebrtc's `balanced` adaptation may scale or drop) and where
-  // every peer's decoded PuP pictures go (set before the peers are made; may be null).
-  webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> pup_source();
-  void PushPupFrame(const webrtc::scoped_refptr<webrtc::NV12Buffer>& nv12);
-  void SetPupSink(DecodedSink* sink) { pup_sink_ = sink; }
-  DecodedSink* pup_sink() const { return pup_sink_; }
+  // I11.5.2 / I11.5.2.5: each extra track's source (an adapted track source: libwebrtc's `balanced` adaptation may
+  // scale or drop) and where every peer's decoded pictures of that track go (set before the peers are made; may be null).
+  webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> extra_source(int t);
+  void PushExtraFrame(int t, const webrtc::scoped_refptr<webrtc::NV12Buffer>& nv12);
+  void SetExtraSink(int t, DecodedSink* sink) { extra_sink_[t] = sink; }
+  DecodedSink* extra_sink(int t) const { return extra_sink_[t]; }
 
  private:
   std::unique_ptr<webrtc::Thread> net_, worker_, sig_;
   std::optional<webrtc::Environment> env_;
   webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> factory_;
   webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> source_;
-  webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> pup_source_;
-  DecodedSink* pup_sink_ = nullptr;
+  webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> extra_source_[kExtraTracks];
+  DecodedSink* extra_sink_[kExtraTracks] = {};
   CodecOptions codecs_;
   bool allow_loopback_ = false;
   bool loopback_only_ = false;  // CASTCADE_VIDEO_LOOPBACK_ONLY=1: test runs on a developer's rig (network_filter.h)
   bool ssl_ = false;
 };
 
-class PupReceiveSink;  // peer.cpp: the PuP receiver track's frames → the session's PuP sink
+class ExtraReceiveSink;  // peer.cpp: an extra receiver track's frames → the session's sink for that track
 
 class Peer final : public webrtc::PeerConnectionObserver, public webrtc::DataChannelObserver, public std::enable_shared_from_this<Peer> {
  public:
@@ -173,10 +186,10 @@ class Peer final : public webrtc::PeerConnectionObserver, public webrtc::DataCha
   void SetSendActive(bool on);
   // `rungs`: the live ceiling on the encoding (max_bitrate_bps).
   void SetMaxKbps(int max_kbps);
-  // I11.5.2: the PuP sender's encoding active or not (`send on` and a live PuP source).
-  void SetPupActive(bool on);
-  // The PuP m-line's mid once negotiated ("" before, or when the other side has no PuP track: an older helper).
-  std::string pup_mid();
+  // I11.5.2 / I11.5.2.5: extra track t's sender encoding active or not (`send on` and a live source of that track).
+  void SetExtraActive(int t, bool on);
+  // Extra track t's m-line mid once negotiated ("" before, or when the other side has no such track: an older helper).
+  std::string extra_mid(int t);
   // Asynchronous GetStats; the callback runs on the signaling thread.
   void GetStats(std::function<void(const StatsSnapshot&)> cb);
   void Close();
@@ -231,10 +244,11 @@ class Peer final : public webrtc::PeerConnectionObserver, public webrtc::DataCha
   void ScheduleWatch();
   void WatchTick();
   void EmitIce(const std::string& state, const Json& pair, int restarts, bool exhausted);
-  // I11.5.2: the PuP transceiver (the initiator adds it after the main one; the answerer adds a track the offer's second
-  // video m-line pairs with), VP8 only, `balanced`, inactive until SetPupActive; the receiver's track gets the sink.
-  bool AddPupTrack(std::string* error);
-  // Signaling thread, after each description is applied: the PuP m-line's mid (stats tell the two tracks apart by it).
+  // I11.5.2 / I11.5.2.5: extra track t's transceiver (the initiator adds it after the main one and the earlier extras;
+  // the answerer adds a track the offer's video m-line of the same position pairs with), VP8 only, `balanced`,
+  // inactive until SetExtraActive; the receiver's track gets that track's sink.
+  bool AddExtraTrack(int t, std::string* error);
+  // Signaling thread, after each description is applied: the extra m-lines' mids (stats tell the tracks apart by them).
   void CacheMids();
 
   PeerFactory& pf_;
@@ -247,13 +261,15 @@ class Peer final : public webrtc::PeerConnectionObserver, public webrtc::DataCha
   webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> pcf_;
   webrtc::scoped_refptr<webrtc::PeerConnectionInterface> pc_;
   webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender_;
-  webrtc::scoped_refptr<webrtc::RtpSenderInterface> pup_sender_;
-  webrtc::scoped_refptr<webrtc::RtpTransceiverInterface> pup_transceiver_;
-  webrtc::scoped_refptr<webrtc::VideoTrackInterface> pup_rx_track_;
-  std::unique_ptr<PupReceiveSink> pup_rx_;
-  std::mutex pup_mu_;                   // pup_sender_ against Close() (SetPupActive runs on two threads)
-  std::atomic<bool> pup_ready_{false};  // AddPupTrack finished: SetPupActive (also called from the PuP source's thread) may read the above
-  std::string pup_mid_;  // under mu_
+  struct ExtraState {
+    webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender;  // under extra_mu_ once ready
+    webrtc::scoped_refptr<webrtc::RtpTransceiverInterface> transceiver;
+    webrtc::scoped_refptr<webrtc::VideoTrackInterface> rx_track;
+    std::unique_ptr<ExtraReceiveSink> rx;
+    std::atomic<bool> ready{false};  // AddExtraTrack finished: SetExtraActive (also called from that source's thread) may read the above
+    std::string mid;                 // under mu_
+  } extra_[kExtraTracks];
+  std::mutex extra_mu_;  // the extra senders against Close() (SetExtraActive runs on several threads)
   webrtc::scoped_refptr<webrtc::DataChannelInterface> dc_;
   bool remote_set_ = false;
   std::atomic<bool> closed_{false};

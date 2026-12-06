@@ -46,9 +46,10 @@ void Usage() {
          "                         --warp skips the hardware D3D11 device (what a GPU-less runner falls back to)\n"
          "  --test-window <title>  (I11.5.2 test) a window of that title, one colour (--color r,g,b, default magenta) and a\n"
          "                         moving white bar, --width x --height (default 640x360), for --seconds (default 30);\n"
-         "                         --noise: a drifting colour field and a noise block instead (encoder load)\n"
+         "                         --noise: a drifting colour field and a noise block instead (encoder load);\n"
+         "                         --class <name> (default CastcadeTestPupWindow); --left: bottom-left, not bottom-right\n"
          "  --ring-watch role:token[,role:token...]  (I11.5.2 test) consume rings for --seconds (default 10); one JSON\n"
-         "                         summary line per ring (frames, sizes, magenta / other)\n"
+         "                         summary line per ring (frames, sizes, magenta / cyan / other)\n"
          "bench options: --seconds 10 --width 1354 --height 1440 --fps 60 --kbps 20000 --gpu-load\n"
          "               --rate-policy limited|naive --rate-jitter 5 --encoder <name>\n",
          CASTCADE_VIDEO_VERSION);
@@ -84,8 +85,8 @@ int main(int argc, char** argv) {
   int wgc_pid = 0;
   std::string wgc_title;
   bool warp = false;
-  bool size_given = false, noise = false;
-  std::string test_title, ring_specs;
+  bool size_given = false, noise = false, left = false;
+  std::string test_title, test_class, ring_specs;
   int color[3] = {255, 0, 255};
   bool ok = true;
   for (int i = 1; i < argc; i++) {
@@ -109,6 +110,8 @@ int main(int argc, char** argv) {
     else if (a == "--warp") warp = true;
     else if (a == "--test-window") { mode = Mode::kTestWindow; test_title = need("--test-window"); }
     else if (a == "--noise") noise = true;
+    else if (a == "--class") test_class = need("--class");
+    else if (a == "--left") left = true;
     else if (a == "--ring-watch") { mode = Mode::kRingWatch; ring_specs = need("--ring-watch"); }
     else if (a == "--color") {
       if (sscanf(need("--color"), "%d,%d,%d", &color[0], &color[1], &color[2]) != 3) { fprintf(stderr, "castcade-video: --color r,g,b\n"); ok = false; }
@@ -146,7 +149,7 @@ int main(int argc, char** argv) {
     case Mode::kWgc: return RunWgcSelftest(wgc_pid, wgc_title, seconds > 0 ? seconds : 5);
     case Mode::kWindow: return RunWindowSelftest(seconds > 0 ? seconds : 5, warp);
     case Mode::kTestWindow:
-      return RunTestWindow(test_title, seconds > 0 ? seconds : 30, size_given ? bench.width : 640, size_given ? bench.height : 360, color[0], color[1], color[2], noise);
+      return RunTestWindow(test_title, seconds > 0 ? seconds : 30, size_given ? bench.width : 640, size_given ? bench.height : 360, color[0], color[1], color[2], noise, test_class, left);
     case Mode::kRingWatch: return RunRingWatch(ring_specs, seconds > 0 ? seconds : 10);
     case Mode::kProtocol: break;
   }
