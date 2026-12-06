@@ -7,6 +7,17 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+## [0.2.58] — 2026-12-05
+
+Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.57. The OpenXR layer goes to **0.9.1** (pipe
+protocol 6 still) and the table-sound helper to **castcade-audio 0.3.0**, both built by the tag, so VPX has to be
+restarted once for the layer; the hook library (0.6.0) and the recipes are unchanged, so no table is patched again.
+Released on the owner's word ("Merge and release"). Four fixes from the owner's Die Hard Trilogy match with Krobs of
+2026-12-05: A16.3 (#174), D8.10.3.2 (#175), D2.8.4 (#176) and D2.8.5 (#177). Held by unit tests, the layer's and the
+helper's own checks and two-page Electron harnesses; the checks on rigs are D8.10.3.1 and D2.8.5.1.
+
+Wire / journal: no score parameter, protocol message or journal change; the helper's `CAU1` frames are unchanged.
+
 ### Fixed
 
 - **The other player's last ball is in 3D** (A16.3, owner + Krobs, Die Hard Trilogy, 2026-12-05). After a player's
