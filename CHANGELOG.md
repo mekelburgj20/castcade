@@ -7,6 +7,23 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The table sound sent no longer drops with "My table while I play"** (D2.8.5; the owner, 0.2.57, two PCs in 3D
+  watch, Die Hard Trilogy: "we are not hearing each other's game or mechanical audio. We do hear our own though").
+  "My table while I play" sets the Windows session volume of VPX, which sits before the process-loopback tap, and the
+  tap's amplitude is exactly v² of the setting (measured with castcade-audio 0.2.0: 50 % is -12.0 dB, 25 % -24.1 dB,
+  10 % -40.0 dB); at the owner's 50 % the other player got the table at -12 dB, played it at 50 %, under a voice at
+  300 %. The companion now scales the tapped sound by 1 / v² once the helper says the level is in force, so the
+  others get the table at 100 % whatever its player hears of it (capped at +40 dB, the setting's floor of 10 %).
+  "Their table sound" plays through a GainNode on the panel page, as the voice does, so it goes to 300 % (Match tab
+  and in-game menu; the default stays 100 %). New `audio:` and `media:` lines say per turn where the table sound got
+  to: `audio: table sound tapped this turn: ...` (frames, peak and RMS as tapped and as sent), `media: table sound to
+  the panel page this turn: ...` (posted, dropped and why), `media: table sound sent this turn: ...` (frames, the
+  level into the encoder, packets per player) on the player's PC, and `media: table sound from <name>: ...` (level,
+  packets, whether and how loud it plays; on a change and at `turn over`) on the others'. Whether this was the whole
+  cause of the silence is not proven until those lines run on a two-PC night.
+
 ## [0.2.57] — 2026-12-05
 
 Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.56. It is a companion-only release, for both

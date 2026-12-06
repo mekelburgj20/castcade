@@ -222,6 +222,50 @@ describe('createTableAudioHelper (D2.8)', () => {
     expect(got).toEqual([2]);
   });
 
+  it('D2.8.5: once the helper says leveled, frames go out at 1 / v² (the table at 100 %); a line per turn and every 30 s', () => {
+    const s = setup();
+    const got: number[] = [];
+    s.ta.onFrame((pcm) => got.push(new Float32Array(pcm.buffer, pcm.byteOffset, pcm.byteLength / 4)[0]!));
+    s.ta.apply({ mutePid: null, tapPid: 9 });
+    const h = s.last();
+    const pcm = (x: number): Buffer => {
+      const b = Buffer.alloc(16);
+      b.write('CAU1', 0, 'latin1');
+      b.writeUInt32LE(8, 4);
+      b.writeFloatLE(x, 8);
+      b.writeFloatLE(-x, 12);
+      return b;
+    };
+    h.say('ready 0.2.0');
+    h.say('tap-on 9');
+    h.stdout.emit('data', pcm(0.125)); // no level: as tapped
+    s.ta.level(9, 50);
+    expect(h.stdin.lines.at(-1)).toBe('level 9 50');
+    h.stdout.emit('data', pcm(0.125)); // asked, not yet in force: as tapped
+    h.say('leveled 9 0'); // no session levelled yet: still as tapped
+    h.stdout.emit('data', pcm(0.125));
+    h.say('leveled 9 2');
+    h.stdout.emit('data', pcm(0.125)); // 0.125 x 4
+    expect(got).toEqual([0.125, 0.125, 0.125, 0.5]);
+    s.advance(2000);
+    h.say('tap-off');
+    expect(s.log).toHaveBeenCalledWith(
+      'audio: table sound tapped this turn: 4 frames (0.0 s of sound) in 2 s, peak -18.1 dBFS, RMS -18.1 dBFS; sent at peak -6.0 dBFS, RMS -11.3 dBFS (x4.00, +12.0 dB, undoing my table at 50 %)',
+    );
+    // The next turn: still levelled; a line 30 s after its first frame.
+    h.say('tap-on 9');
+    h.stdout.emit('data', pcm(0.25));
+    s.advance(30_000);
+    h.stdout.emit('data', pcm(0.25));
+    expect(got.slice(-2)).toEqual([1, 1]);
+    expect(s.log).toHaveBeenLastCalledWith(expect.stringMatching(/^audio: table sound tapped: 2 frames \(0\.0 s of sound\) in 30 s, peak -12\.0 dBFS/));
+    // Unlevelled: as tapped again.
+    s.ta.unlevel();
+    h.say('unleveled 9 2');
+    h.stdout.emit('data', pcm(0.25));
+    expect(got.at(-1)).toBe(0.25);
+  });
+
   it('tap-unavailable: muting carries on, the reason shows, no tap is asked for', () => {
     const s = setup();
     s.ta.apply({ mutePid: null, tapPid: 9 });

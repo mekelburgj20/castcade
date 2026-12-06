@@ -21,10 +21,11 @@ const state = (o: Partial<PanelState> = {}): PanelState => ({
 });
 
 describe('volumeGains (D2.10)', () => {
-  it('percent to gain: the voice 0–3 (a boost past 1), the table 0–1; defaults 1.5 and 1 for anything else', () => {
+  it('percent to gain: the voice and (D2.8.5) the table 0–3 (a boost past 1); defaults 1.5 and 1 for anything else', () => {
     expect(volumeGains({ voice: 150, table: 100 })).toEqual({ voice: 1.5, table: 1 });
     expect(volumeGains({ voice: 300, table: 40 })).toEqual({ voice: 3, table: 0.4 });
-    expect(volumeGains({ voice: 900, table: 250 })).toEqual({ voice: 3, table: 1 });
+    expect(volumeGains({ voice: 900, table: 250 })).toEqual({ voice: 3, table: 2.5 });
+    expect(volumeGains({ voice: 100, table: 900 })).toEqual({ voice: 1, table: 3 });
     expect(volumeGains({ voice: -20, table: -1 })).toEqual({ voice: 0, table: 0 });
     expect(volumeGains({ voice: Number.NaN, table: 'loud' as never })).toEqual({ voice: 1.5, table: 1 });
     expect(volumeGains(null)).toEqual({ voice: 1.5, table: 1 });

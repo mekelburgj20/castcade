@@ -86,7 +86,7 @@ describe('the in-game menu (D8.10, 2026-11-14)', () => {
     expect(run(top, ['menu', 'choose']).effects).toEqual([{ kind: 'volume', which: 'voice', to: 0 }]);
     expect(run(top, ['menu', 'menu', 'menu', 'left']).effects).toEqual([]);
     expect(run(top, ['menu', 'menu', 'menu', 'choose']).effects).toEqual([{ kind: 'volume', which: 'myTable', to: 20 }]);
-    expect(steppedVolume('theirTable', 95, 1, false)).toBe(100);
+    expect(steppedVolume('theirTable', 295, 1, false)).toBe(300);
     // A volume press keeps the menu open on its line.
     expect(run(f, ['menu', 'choose']).state).toMatchObject({ open: true, at: 'voice' });
   });

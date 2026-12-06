@@ -17,6 +17,7 @@ import { tallyText } from './scoreboard-page.js';
 import { kitCss } from './aw-kit.js';
 import { IN_JPEG_QUALITY } from './frame-clip.js';
 import { negotiationSource } from './rtc-signaling.js';
+import { TABLE_LOG_MS } from './table-sound-stats.js';
 
 /** The IPC channels between the panel page and the main process (`rtc-host.ts`). */
 export const PANEL_CHANNELS = {
@@ -608,12 +609,109 @@ export function tablePlays(s: PanelState | null, peer: MatchPlayerId, hear: bool
 export const VOLUME_NOTE_MS = 2000;
 
 /**
- * D2.10: the page's gains from a `PanelVolume` in percent: the voice 0–3 (past 1 is a boost, the GainNode's range is
- * open) and the table 0–1 (an element's volume); the defaults (150 %, 100 %) for a field that is not a finite number.
+ * D2.10: the page's gains from a `PanelVolume` in percent: the voice 0–3 and (D2.8.5, 2026-12-05) the table 0–3, both
+ * played through a GainNode, so past 1 is a boost (an element without Web Audio caps either at 1); the defaults
+ * (150 %, 100 %) for a field that is not a finite number.
  */
 export function volumeGains(v: Partial<PanelVolume> | null | undefined): { voice: number; table: number } {
   const gain = (x: unknown, max: number, dflt: number): number => (typeof x === 'number' && Number.isFinite(x) ? Math.min(max, Math.max(0, x / 100)) : dflt);
-  return { voice: gain(v ? v.voice : undefined, 3, 1.5), table: gain(v ? v.table : undefined, 1, 1) };
+  return { voice: gain(v ? v.voice : undefined, 3, 1.5), table: gain(v ? v.table : undefined, 3, 1) };
+}
+
+/** D2.8.5: the counters of the table track's RTP stream on one connection (cumulative, as `getStats()` gives them). */
+export interface TableRtp {
+  packets: number;
+  /** `totalAudioEnergy` and `totalSamplesDuration`: their deltas give the mean power of a window. */
+  energy: number;
+  duration: number;
+}
+
+/**
+ * D2.8.5: the table track's counters from a `getStats()` report's entries (plain objects). `in`: its inbound-rtp
+ * (packets received, the decoded audio's energy); `out`: the media source the encoder reads (energy) and the
+ * outbound-rtp fed by it (packets sent). Matched by `trackId`; with no match, the only entry of that kind (a sender's
+ * or a receiver's own report holds one). Null when there is none.
+ */
+export function tableRtpOf(stats: readonly unknown[], trackId: string | null, dir: 'in' | 'out'): TableRtp | null {
+  const num = (x: unknown): number => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
+  const all = stats.filter((s) => typeof s === 'object' && s !== null) as Array<Record<string, unknown>>;
+  const pick = (type: string): Record<string, unknown> | null => {
+    const of = all.filter((x) => x['type'] === type && x['kind'] === 'audio');
+    return of.find((x) => !!trackId && x['trackIdentifier'] === trackId) || (of.length === 1 ? of[0]! : null);
+  };
+  if (dir === 'in') {
+    const s = pick('inbound-rtp');
+    return s ? { packets: num(s['packetsReceived']), energy: num(s['totalAudioEnergy']), duration: num(s['totalSamplesDuration']) } : null;
+  }
+  const ms = pick('media-source');
+  const outs = all.filter((x) => x['type'] === 'outbound-rtp' && x['kind'] === 'audio');
+  const out = (ms ? outs.find((x) => x['mediaSourceId'] === ms['id']) : null) || (outs.length === 1 ? outs[0]! : null);
+  if (!ms && !out) return null;
+  return { packets: out ? num(out['packetsSent']) : 0, energy: ms ? num(ms['totalAudioEnergy']) : 0, duration: ms ? num(ms['totalSamplesDuration']) : 0 };
+}
+
+/**
+ * D2.8.5: a window between two readings: the packets and the mean level in dBFS (10·log10 of energy over duration;
+ * -Infinity for silence, null when no audio was measured). A reading before the window that is ahead of this one (a new
+ * connection restarted the counters) counts as none.
+ */
+export function tableRtpDelta(now: TableRtp | null, before: TableRtp | null): { packets: number; energy: number; duration: number; dbfs: number | null } | null {
+  if (!now) return null;
+  const b = before && now.packets >= before.packets && now.duration >= before.duration && now.energy >= before.energy ? before : null;
+  const packets = now.packets - (b ? b.packets : 0);
+  const energy = now.energy - (b ? b.energy : 0);
+  const duration = now.duration - (b ? b.duration : 0);
+  return { packets: packets, energy: energy, duration: duration, dbfs: duration > 0 ? (energy > 0 ? 10 * Math.log10(energy / duration) : -Infinity) : null };
+}
+
+/** D2.8.5: `level -23 dBFS`, `silent (below -90 dBFS)`, or `level not measured`. */
+export function levelWords(db: number | null): string {
+  if (db === null) return 'level not measured';
+  if (!(db > -90)) return 'silent (below -90 dBFS)';
+  return 'level ' + Math.round(db) + ' dBFS';
+}
+
+/**
+ * D2.8.5: whether this page plays the up player's table, in words: `playing at 50 %`, or why not (their table sound
+ * switched off here, a gain of 0, a suspended audio engine, a paused or muted element).
+ */
+export function tableHeardText(p: { hear: boolean; via: 'gain' | 'element' | 'none'; gain: number; ctxState: string | null; paused: boolean; muted: boolean }): string {
+  const pct = Math.round(p.gain * 100);
+  if (!p.hear) return 'not played: their table sound is switched off on this PC';
+  if (p.via === 'none') return 'not played: no player for it yet';
+  if (p.paused) return 'not played: its element is paused';
+  if (p.via === 'gain') {
+    if (p.ctxState && p.ctxState !== 'running') return 'not played: the audio engine is ' + p.ctxState;
+    return pct > 0 ? 'playing at ' + pct + ' %' : 'not played: their table sound is at 0 %';
+  }
+  if (p.muted) return 'not played: its element is muted';
+  return pct > 0 ? 'playing at ' + Math.min(100, pct) + ' % (element)' : 'not played: their table sound is at 0 %';
+}
+
+/**
+ * D2.8.5: the receiver's line for the up player's table (the page sends it to companion.log, prefixed `media: `):
+ * `table sound from Krobs: level -23 dBFS, 1234 packets in 10 s, playing at 50 %`, `table sound from Krobs: no packets
+ * in 10 s; playing at 50 %`; `end`: the turn's summary (`table sound from Krobs, turn over: ...`).
+ */
+export function tableInLine(name: string, seen: { track: boolean; packets: number | null; dbfs: number | null; seconds: number }, play: string, end: boolean): string {
+  const head = 'table sound from ' + name + (end ? ', turn over' : '') + ': ';
+  const secs = Math.max(0, Math.round(seen.seconds));
+  if (!seen.track) return head + 'no table track on the connection; ' + play;
+  if (seen.packets === null) return head + 'no stats from the connection; ' + play;
+  if (seen.packets <= 0) return head + 'no packets in ' + secs + ' s; ' + play;
+  return head + levelWords(seen.dbfs) + ', ' + seen.packets + ' packets in ' + secs + ' s, ' + play;
+}
+
+/**
+ * D2.8.5: the sender's line (every 30 s while sending, and at the end of the turn): the frames main posted and what
+ * became of them, the level at the encoder's input, the packets sent to each player.
+ */
+export function tableOutLine(t: { frames: number; dropped: number; why: string | null; seconds: number; dbfs: number | null; peers: Array<{ name: string; packets: number | null }> }, end: boolean): string {
+  const drop = t.dropped > 0 ? ', ' + t.dropped + ' dropped (' + (t.why || 'unknown') + ')' : '';
+  const peers = t.peers.length
+    ? 'packets ' + t.peers.map((p) => p.name + ' ' + (p.packets === null ? 'not measured' : p.packets)).join(', ')
+    : 'no connection to send on';
+  return 'table sound sent' + (end ? ' this turn' : '') + ': ' + t.frames + ' frame' + (t.frames === 1 ? '' : 's') + ' from the companion in ' + Math.max(0, Math.round(t.seconds)) + ' s' + drop + ', ' + levelWords(t.dbfs) + ' into the encoder, ' + peers;
 }
 
 /**
@@ -1381,7 +1479,7 @@ export function tableWorkletSource(): string {
   ].join('\n');
 }
 
-const HELPERS = [cameraCapture, isCameraCapture, cameraFrameSize, eyesKey, stereoSignal, videoBitrateFor, shortName, headerText, scoreText, stripRows, watchingText, tallyText, micText, videoPeer, stageText, videoCropRect, coverLookOf, paintFrame, stereoOf, feedSize, stallStep, trackRole, tablePlays, volumeGains, outgoingSdp, preferH264, bitrateHintsFor, withBitrateHints, icePairInfo, icePairText, iceUfrag, iceWatchStep, iceRestartName, noPathText, iceRoundStart, iceRoundSeen, iceCandidateIds, iceRoundLine, iceRoundOver, iceRoundSparse, iceRoundLook, iceRoundCandidate];
+const HELPERS = [cameraCapture, isCameraCapture, cameraFrameSize, eyesKey, stereoSignal, videoBitrateFor, shortName, headerText, scoreText, stripRows, watchingText, tallyText, micText, videoPeer, stageText, videoCropRect, coverLookOf, paintFrame, stereoOf, feedSize, stallStep, trackRole, tablePlays, volumeGains, tableRtpOf, tableRtpDelta, levelWords, tableHeardText, tableInLine, tableOutLine, outgoingSdp, preferH264, bitrateHintsFor, withBitrateHints, icePairInfo, icePairText, iceUfrag, iceWatchStep, iceRestartName, noPathText, iceRoundStart, iceRoundSeen, iceCandidateIds, iceRoundLine, iceRoundOver, iceRoundSparse, iceRoundLook, iceRoundCandidate];
 
 /** The page. `vr`: drawn offscreen for the headset (960x640) rather than as a 480x720 desktop window; same layout. */
 export function panelPageHtml(opts: { vr: boolean }): string {
@@ -1504,6 +1602,7 @@ const VIDEO = ${JSON.stringify(PANEL_VIDEO)};
 const FEED_FPS = ${VIDEO_FEED_MAX.fps};
 const STALL_MS = ${CAPTURE_STALL_MS};
 const STATS_MS = ${STATS_MS};
+const TABLE_LOG_MS = ${TABLE_LOG_MS};
 const ICE_WATCH = ${JSON.stringify(ICE_WATCH)};
 const ICE_ROUND_LOOK = ${JSON.stringify(ICE_ROUND_LOOK)};
 const TABLE_WORKLET = ${JSON.stringify(tableWorkletSource())};
@@ -2204,6 +2303,9 @@ function statsTick() {
   } else decodedLast = -1;
   feedSent = 0;
   void probePairs(true);
+  // D2.8.5: the table sound's lines (sent every 30 s, heard on a change).
+  if (tableOut && Date.now() - tableOut.since >= TABLE_LOG_MS) void tableOutReport(tableOut, false);
+  void tableInTick();
   if (capture === null && decoded === null) return;
   statsSeq++;
   stats = { seq: statsSeq, capture: capture, decoded: decoded, toLayer: toLayer };
@@ -2554,6 +2656,14 @@ function closeRemote(peer) {
   r.voiceSource = null;
   r.voiceGain = null;
   r.voiceTrack = null;
+  // D2.8.5: and so does its table's.
+  try { if (r.tableSource) r.tableSource.disconnect(); } catch (e) { /* gone */ }
+  try { if (r.tableGain) r.tableGain.disconnect(); } catch (e) { /* gone */ }
+  try { if (r.tableMeter) r.tableMeter.disconnect(); } catch (e) { /* gone */ }
+  r.tableSource = null;
+  r.tableGain = null;
+  r.tableMeter = null;
+  r.tableTrackNow = null;
   try { r.pc.close(); } catch (e) { /* closed */ }
   if (stageKey === 'peer:' + peer) stageKey = null;
 }
@@ -2567,7 +2677,7 @@ function openPeer(peer) {
   // encoder starts at the cap instead of ramping from a low guess. The cap itself stays with setParameters (applyBitrate).
   const setRemote = pc.setRemoteDescription.bind(pc);
   pc.setRemoteDescription = (d) => setRemote(d && typeof d.sdp === 'string' ? Object.assign({}, d, { sdp: withBitrateHints(d.sdp, bitrateHintsFor(wantedBitrate())) }) : d);
-  const r = { pc: pc, stream: new MediaStream(), audio: new Audio(), audioSender: null, videoSender: null, retry: null, tableStream: new MediaStream(), tableAudio: new Audio(), tableSender: null, watch: newWatch(peer), round: iceRoundStart(1, Date.now(), null, null), ids: null, pairKey: null, pairText: null, voiceSource: null, voiceGain: null, voiceTrack: null };
+  const r = { pc: pc, stream: new MediaStream(), audio: new Audio(), audioSender: null, videoSender: null, retry: null, tableStream: new MediaStream(), tableAudio: new Audio(), tableSender: null, watch: newWatch(peer), round: iceRoundStart(1, Date.now(), null, null), ids: null, pairKey: null, pairText: null, voiceSource: null, voiceGain: null, voiceTrack: null, tableSource: null, tableGain: null, tableMeter: null, tableTrackNow: null, tableVia: 'none', tableInSnap: null, tableOutSnap: null };
   r.audio.autoplay = true;
   r.audio.srcObject = r.stream;
   // D2.10: the voice plays through a GainNode (routeVoice, once its track is here) so it can go past 100 %; the element
@@ -2579,7 +2689,7 @@ function openPeer(peer) {
   r.tableAudio.autoplay = true;
   r.tableAudio.muted = true;
   r.tableAudio.srcObject = r.tableStream;
-  r.tableAudio.volume = gains.table;
+  r.tableAudio.volume = Math.min(1, gains.table);
   pc.addEventListener('track', (e) => {
     const t = e.track;
     if (trackRole(t.kind, (e.streams || []).map((s) => s.id)) === 'table') {
@@ -3156,14 +3266,67 @@ function setTableSend(on) {
   if (tableTrack) tableTrack.enabled = on;
   if (tableNode) tableNode.port.postMessage('flush');
   if (on && tableCtx && tableCtx.state !== 'running') void Promise.resolve(tableCtx.resume()).catch(() => undefined);
+  // D2.8.5: a turn of sending starts (the counters' baseline) or ends (its line).
+  if (on) {
+    tableOut = { since: Date.now(), frames: 0, dropped: 0, why: null };
+    void tableOutBaseline();
+  } else if (tableOut) {
+    const t = tableOut;
+    tableOut = null;
+    void tableOutReport(t, true);
+  }
+}
+/**
+ * D2.8.5 (2026-12-05): a peer's table plays as its voice does (routeVoice): its stream -> MediaStreamAudioSourceNode ->
+ * GainNode -> the context's destination, so "Their table" can go past 100 %. The gain is the table volume while that
+ * peer is up and hear is on (tablePlays), else 0. The element keeps the stream, muted and playing (Chromium feeds a
+ * remote track into Web Audio only while an element consumes it); without Web Audio the element plays it, unmuted only
+ * while that peer is up, at the table volume capped at 100 %. r.tableVia says which ('gain', 'element').
+ */
+function routeTableOf(id, r) {
+  const on = tablePlays(panel, id, tableHear);
+  const ctx = ensureAudioCtx();
+  const track = r.tableStream.getAudioTracks()[0] || null;
+  if (ctx && typeof ctx.createMediaStreamSource === 'function' && typeof ctx.createGain === 'function') {
+    try {
+      if (!r.tableGain) {
+        r.tableGain = ctx.createGain();
+        r.tableGain.connect(ctx.destination);
+        // D2.8.5: an AnalyserNode before the gain measures the table as received (tableInSample): the inbound-rtp's
+        // audio level stays at 0 when Web Audio, not WebRTC's own playout, plays the track.
+        if (typeof ctx.createAnalyser === 'function') {
+          r.tableMeter = ctx.createAnalyser();
+          r.tableMeter.fftSize = 2048;
+          r.tableMeter.connect(r.tableGain);
+        }
+      }
+      r.tableGain.gain.value = on ? gains.table : 0;
+      if (track && r.tableTrackNow !== track) {
+        try { if (r.tableSource) r.tableSource.disconnect(); } catch (e) { /* gone */ }
+        r.tableSource = ctx.createMediaStreamSource(r.tableStream);
+        r.tableSource.connect(r.tableMeter || r.tableGain);
+        r.tableTrackNow = track;
+      }
+      r.tableAudio.muted = true;
+      r.tableVia = 'gain';
+      if (on) {
+        if (r.tableAudio.paused !== false) void Promise.resolve(r.tableAudio.play()).catch(() => undefined);
+        if (ctx.state !== 'running') void Promise.resolve(ctx.resume()).catch(() => undefined);
+      }
+      return;
+    } catch (e) {
+      /* no Web Audio for this stream: the element plays it */
+    }
+  }
+  r.tableVia = 'element';
+  r.tableAudio.volume = Math.min(1, gains.table);
+  if (r.tableAudio.muted === !on) return;
+  r.tableAudio.muted = !on;
+  if (on) void Promise.resolve(r.tableAudio.play()).catch(() => undefined);
 }
 function routeTable() {
-  for (const [id, r] of remote) {
-    const on = tablePlays(panel, id, tableHear);
-    if (r.tableAudio.muted === !on) continue;
-    r.tableAudio.muted = !on;
-    if (on) void Promise.resolve(r.tableAudio.play()).catch(() => undefined);
-  }
+  for (const [id, r] of remote) routeTableOf(id, r);
+  tableInTurn();
 }
 ipcRenderer.on(C.tableAudio, (_e, f) => {
   tableHear = !(f && f.hear === false);
@@ -3171,12 +3334,155 @@ ipcRenderer.on(C.tableAudio, (_e, f) => {
   routeTable();
 });
 ipcRenderer.on(C.tablePcm, (_e, pcm) => {
-  if (!tableSend || !tableNode || !pcm || !pcm.byteLength) return;
+  if (!pcm || !pcm.byteLength) return;
+  if (!tableSend || !tableNode) {
+    if (tableOut) {
+      tableOut.dropped++;
+      tableOut.why = !tableSend ? 'not sending' : 'the table sound player has not started';
+    }
+    return;
+  }
+  if (tableOut) tableOut.frames++;
   // A copy into its own buffer (the IPC's view may sit at any offset), handed to the worklet without another copy.
   const copy = new Float32Array(pcm.byteLength >> 2);
   new Uint8Array(copy.buffer).set(new Uint8Array(pcm.buffer, pcm.byteOffset, copy.byteLength));
   tableNode.port.postMessage(copy.buffer, [copy.buffer]);
 });
+
+/**
+ * D2.8.5 (2026-12-05): proof, per turn, of where the table sound got to. Sending (tableOut, while main says send): the
+ * frames main posted, those dropped and why, the level at the encoder's input (the table track's media source) and
+ * the packets sent to each player; a line every TABLE_LOG_MS and one when the turn ends. Hearing (tableIn, the player
+ * up): whether their table track is here, its packets and level as received, and whether it plays; a line when that
+ * changes (checked every STATS_MS) and one when their turn ends. Counters are read from the sender's / receiver's own
+ * getStats (tableStatsOf) and compared with the reading before (r.tableOutSnap, r.tableInSnap). The level heard is the
+ * peer's AnalyserNode (r.tableMeter), sampled every second (tableInSample): the peak of each 43 ms look, averaged in
+ * power, which is how WebRTC's own audio level is made (so the sender's and the receiver's lines compare); the
+ * inbound-rtp's energy only where the element plays the track.
+ */
+let tableOut = null;
+let tableIn = null;
+async function tableStatsOf(r, dir) {
+  try {
+    let id = null;
+    let src = null;
+    if (dir === 'out') {
+      if (!r.tableSender) return null;
+      id = tableTrack ? tableTrack.id : null;
+      src = typeof r.tableSender.getStats === 'function' ? r.tableSender : r.pc;
+    } else {
+      const tt = r.tableStream.getAudioTracks()[0] || null;
+      if (!tt) return null;
+      id = tt.id;
+      const rc = typeof r.pc.getReceivers === 'function' ? r.pc.getReceivers().find((x) => x.track === tt) : null;
+      src = rc && typeof rc.getStats === 'function' ? rc : r.pc;
+    }
+    if (!src || typeof src.getStats !== 'function') return null;
+    const rep = await src.getStats();
+    return rep ? tableRtpOf(Array.from(rep.values()), id, dir) : null;
+  } catch (e) {
+    return null;
+  }
+}
+async function tableOutBaseline() {
+  for (const r of remote.values()) r.tableOutSnap = await tableStatsOf(r, 'out');
+}
+async function tableOutReport(t, end) {
+  const now = Date.now();
+  const seen = { frames: t.frames, dropped: t.dropped, why: t.why, seconds: (now - t.since) / 1000, dbfs: null, peers: [] };
+  t.since = now;
+  t.frames = 0;
+  t.dropped = 0;
+  t.why = null;
+  for (const [id, r] of remote) {
+    if (!r.tableSender) continue;
+    const snap = await tableStatsOf(r, 'out');
+    const d = tableRtpDelta(snap, r.tableOutSnap);
+    r.tableOutSnap = snap;
+    seen.peers.push({ name: peerName(id), packets: d ? d.packets : null });
+    if (seen.dbfs === null && d) seen.dbfs = d.dbfs;
+  }
+  logLine(tableOutLine(seen, end));
+}
+function tablePlayOf(id, r) {
+  return tableHeardText({ hear: tableHear, via: r.tableVia || 'none', gain: gains.table, ctxState: tableCtx ? tableCtx.state : null, paused: r.tableAudio.paused === true, muted: !!r.tableAudio.muted });
+}
+/** The player up changed (routeTable runs on every state): the turn before is summed up, the new one gets a baseline. */
+function tableInTurn() {
+  const who = panel ? videoPeer(panel) : null;
+  const peer = who && who !== 'self' && remote.has(who) ? who : null;
+  if (tableIn && tableIn.peer === peer) return;
+  if (tableIn) {
+    const t = tableIn;
+    tableIn = null;
+    void tableInEnd(t);
+  }
+  if (!peer) return;
+  const t = { peer: peer, since: Date.now(), at: Date.now(), key: null, play: '', track: false, packets: 0, energy: 0, duration: 0, probes: 0, winSq: 0, winN: 0, sq: 0, n: 0, buf: null };
+  tableIn = t;
+  const r = remote.get(peer);
+  void tableStatsOf(r, 'in').then((snap) => { if (tableIn === t) r.tableInSnap = snap; });
+}
+/** Every second while a peer is up: one look at their table as received (the peak of the analyser's window). */
+function tableInSample() {
+  const t = tableIn;
+  const r = t ? remote.get(t.peer) : null;
+  if (!t || !r || !r.tableMeter || !r.tableTrackNow || typeof r.tableMeter.getFloatTimeDomainData !== 'function') return;
+  if (!t.buf || t.buf.length !== r.tableMeter.fftSize) t.buf = new Float32Array(r.tableMeter.fftSize);
+  r.tableMeter.getFloatTimeDomainData(t.buf);
+  let peak = 0;
+  for (let i = 0; i < t.buf.length; i++) {
+    const a = Math.abs(t.buf[i]);
+    if (a > peak) peak = a;
+  }
+  t.winSq += peak * peak;
+  t.winN++;
+  t.sq += peak * peak;
+  t.n++;
+}
+setInterval(tableInSample, 1000);
+const powerDb = (sq, n) => (n > 0 ? (sq > 0 ? 10 * Math.log10(sq / n) : -Infinity) : null);
+/** One reading of the turn's peer: what came since the reading before, added to the turn. */
+async function tableInRead(t) {
+  const r = remote.get(t.peer);
+  if (!r) return null;
+  const tt = r.tableStream.getAudioTracks()[0] || null;
+  const snap = tt ? await tableStatsOf(r, 'in') : null;
+  const d = tableRtpDelta(snap, r.tableInSnap);
+  r.tableInSnap = snap;
+  const now = Date.now();
+  const seconds = (now - t.at) / 1000;
+  t.at = now;
+  t.track = !!tt;
+  t.play = tablePlayOf(t.peer, r);
+  t.probes++;
+  if (d) {
+    t.packets += d.packets;
+    t.energy += d.energy;
+    t.duration += d.duration;
+  }
+  const heard = powerDb(t.winSq, t.winN);
+  t.winSq = 0;
+  t.winN = 0;
+  return { track: !!tt, packets: d ? d.packets : null, dbfs: heard !== null ? heard : d ? d.dbfs : null, seconds: seconds };
+}
+async function tableInTick() {
+  const t = tableIn;
+  if (!t) return;
+  const seen = await tableInRead(t);
+  if (!seen) return;
+  const silent = seen.dbfs !== null && !(seen.dbfs > -90);
+  const key = (seen.track ? 1 : 0) + '|' + (seen.packets === null ? 'x' : seen.packets > 0 ? 1 : 0) + '|' + (silent ? 1 : 0) + '|' + t.play;
+  if (key === t.key) return;
+  t.key = key;
+  logLine(tableInLine(peerName(t.peer), seen, t.play, false));
+}
+async function tableInEnd(t) {
+  await tableInRead(t);
+  const heard = powerDb(t.sq, t.n);
+  const dbfs = heard !== null ? heard : powerDb(t.energy, t.duration);
+  logLine(tableInLine(peerName(t.peer), { track: t.track, packets: t.probes > 0 && t.track ? t.packets : null, dbfs: dbfs, seconds: (Date.now() - t.since) / 1000 }, t.play, true));
+}
 
 /**
  * D2.10 (2026-11-05): voice over the game. A peer's voice: its stream -> MediaStreamAudioSourceNode -> GainNode (the
@@ -3212,9 +3518,9 @@ function routeVoice(r) {
   r.audio.volume = Math.min(1, gains.voice);
 }
 function applyVolume() {
-  for (const r of remote.values()) {
+  for (const [id, r] of remote) {
     routeVoice(r);
-    r.tableAudio.volume = gains.table;
+    routeTableOf(id, r);
   }
 }
 ipcRenderer.on(C.volume, (_e, v) => {

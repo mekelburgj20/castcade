@@ -1231,13 +1231,13 @@ export function Match({ state }: { state: CastcadeState }) {
               onBlur={commitLevels}
             />
           </Field>
-          <Field label={`Their table sound (${theirTable ?? st.settings.othersTableVolume} %)`} htmlFor="match-their-table" help="The player up's table as you hear it, under their voice.">
+          <Field label={`Their table sound (${theirTable ?? st.settings.othersTableVolume} %)`} htmlFor="match-their-table" help="The player up's table as you hear it, under their voice; above 100 % is a boost.">
             <input
               id="match-their-table"
               type="range"
               className="cc-range"
               min={0}
-              max={100}
+              max={300}
               step={10}
               value={theirTable ?? st.settings.othersTableVolume}
               onChange={(e) => setTheirTable(Number(e.target.value))}

@@ -205,7 +205,7 @@ export interface MenuItem {
 /** The menu's volume lines: the range (percent) and the step of one press. */
 export const MENU_VOLUME: Record<MenuVolume, { min: number; max: number; step: number }> = {
   voice: { min: 0, max: 300, step: 25 },
-  theirTable: { min: 0, max: 100, step: 10 },
+  theirTable: { min: 0, max: 300, step: 10 },
   myTable: { min: 10, max: 100, step: 10 },
 };
 

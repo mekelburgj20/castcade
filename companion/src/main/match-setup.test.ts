@@ -42,12 +42,12 @@ const status = (over: Partial<WitnessStatus> = {}): WitnessStatus =>
 describe('match settings: voice over the game (D2.10)', () => {
   it('the three volumes: whole percents clamped to their ranges; defaults 150 / 100 / 100', () => {
     expect(DEFAULT_MATCH_SETTINGS).toMatchObject({ voiceVolume: 150, othersTableVolume: 100, myTableWhileUp: 100 });
-    expect(VOLUME_RANGE).toEqual({ voiceVolume: [0, 300], othersTableVolume: [0, 100], myTableWhileUp: [10, 100] });
+    expect(VOLUME_RANGE).toEqual({ voiceVolume: [0, 300], othersTableVolume: [0, 300], myTableWhileUp: [10, 100] });
     const s = patchMatchSettings(DEFAULT_MATCH_SETTINGS, { voiceVolume: 160.4, othersTableVolume: 55, myTableWhileUp: 80 });
     expect(s).toMatchObject({ voiceVolume: 160, othersTableVolume: 55, myTableWhileUp: 80 });
     expect(patchMatchSettings(DEFAULT_MATCH_SETTINGS, { voiceVolume: 999 }).voiceVolume).toBe(300);
     expect(patchMatchSettings(DEFAULT_MATCH_SETTINGS, { voiceVolume: -5 }).voiceVolume).toBe(0);
-    expect(patchMatchSettings(DEFAULT_MATCH_SETTINGS, { othersTableVolume: 140 }).othersTableVolume).toBe(100);
+    expect(patchMatchSettings(DEFAULT_MATCH_SETTINGS, { othersTableVolume: 340 }).othersTableVolume).toBe(300);
     expect(patchMatchSettings(DEFAULT_MATCH_SETTINGS, { myTableWhileUp: 0 }).myTableWhileUp).toBe(10);
     expect(patchMatchSettings(DEFAULT_MATCH_SETTINGS, { myTableWhileUp: 250 }).myTableWhileUp).toBe(100);
     // Not a number: the current value stays.

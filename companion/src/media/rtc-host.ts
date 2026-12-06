@@ -63,6 +63,7 @@ import { SCOREBOARD_CHANNEL, SCOREBOARD_READY_CHANNEL, SCOREBOARD_SIZE, scoreboa
 import { FRAME_SAVE_GRACE_MS, FRAME_SAVE_MAX, FRAME_SAVE_MS, createFrameSaver, playbackIndex, receivedFrameFrom, savedLine, type FrameSaver, type Playback, type SaveFramesResult } from './frame-clip.js';
 import { benchReadout, benchReportFrom, benchWords, type BenchPageReport, type BenchPath, type BenchSource } from './bench.js';
 import { UNCOVER_MS } from './stream-engine.js';
+import { createTablePostCounter } from './table-sound-stats.js';
 import { declaredStereo, type PreviewStereoSetting } from './preview-stereo.js';
 import { pickPlayfield, type VpxWindow, type WindowProbe } from './window-geometry.js';
 
@@ -633,6 +634,8 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
   let previewSetting: PreviewStereoSetting = 'auto';
   /** D2.8: the table-sound flags the match host gave (replayed to a new page), and the pid of the window being sent. */
   let tableFlags: TableAudioFlags | null = null;
+  /** D2.8.5: the helper's frames posted to the page or dropped, for a line per turn (and every 30 s). */
+  const tablePosts = createTablePostCounter(Date.now());
   let capturePidNow: number | null = null;
   /** D10.6: the title words the capture pick matched (`PLAYER_TITLE`, or the fallback window's own title). */
   let captureTitleNow: string | null = null;
@@ -1823,13 +1826,24 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
     },
     setTableAudio(flags) {
       if (tableFlags && tableFlags.send === flags.send && tableFlags.hear === flags.hear) return;
+      // D2.8.5: the end of this rig's sending is the end of its turn: what reached the page, said once.
+      if (tableFlags?.send && !flags.send) {
+        const line = tablePosts.end(Date.now());
+        if (line) log.info(line);
+      }
       tableFlags = { send: flags.send, hear: flags.hear };
       if (attached) toPage(PANEL_CHANNELS.tableAudio, tableFlags);
     },
     pushTableAudio(pcm) {
       // Straight to a ready page, never queued: a frame that cannot go now is useless later (100 a second).
-      if (!tableFlags?.send || !attached || !ready || !attachSent) return;
-      post(PANEL_CHANNELS.tablePcm, pcm);
+      const why = !tableFlags?.send ? 'not sending' : !attached ? 'no panel' : !ready || !attachSent ? 'page not ready' : null;
+      if (why) tablePosts.dropped(why);
+      else {
+        post(PANEL_CHANNELS.tablePcm, pcm);
+        tablePosts.posted();
+      }
+      const line = tablePosts.due(Date.now());
+      if (line) log.info(line);
     },
     capturePid: () => (attached ? capturePidNow : null),
     setVolume(v) {

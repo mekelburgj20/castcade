@@ -94,7 +94,7 @@ export interface MatchSettings {
    */
   /** The other players' voices as this rig plays them, 0–300 (above 100 is a boost: a GainNode on the panel page). */
   voiceVolume: number;
-  /** The up player's table sound as this rig plays it, 0–100 (the table element's volume). */
+  /** The up player's table sound as this rig plays it, 0–300 (above 100 is a boost: a GainNode on the panel page, D2.8.5). */
   othersTableVolume: number;
   /** This rig's own VPX session volume while this player is up, 10–100 (100 = untouched; the helper's `level`). */
   myTableWhileUp: number;
@@ -203,7 +203,7 @@ export const DEFAULT_MATCH_SETTINGS: MatchSettings = {
 export const MATCH_SETTINGS_VERSION = 2;
 
 /** D2.10: the three volume settings' ranges, in percent. */
-export const VOLUME_RANGE = { voiceVolume: [0, 300], othersTableVolume: [0, 100], myTableWhileUp: [10, 100] } as const;
+export const VOLUME_RANGE = { voiceVolume: [0, 300], othersTableVolume: [0, 300], myTableWhileUp: [10, 100] } as const;
 
 /** D2.10: a finite number rounded and clamped to `[lo, hi]`, else null. */
 export function cleanPercent(v: unknown, lo: number, hi: number): number | null {
