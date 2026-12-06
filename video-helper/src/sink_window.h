@@ -28,11 +28,21 @@ struct WindowOptions {
   std::optional<WindowPlacement> placement;   // a remembered rect; absent = 50 % of the display's height, centred
   std::optional<int> width, height;           // a size alone (no x, y): that size, centred on the display
   bool force_warp = false;                    // the selftest's --warp: skip the hardware device
+  // I11.5.2, the PuP window (`pupsink window`): shown only while pictures come (made hidden; shown without taking the
+  // focus at the first picture; hidden 2 s after the last), no "waiting" text, no full-screen toggle.
+  bool autohide = false;
+  // With autohide: window titles / class names (FindNamedWindow) of this PC's own PuP backglass. The window is put
+  // exactly over the first one found, borderless and topmost, and follows it once a second; none found = the
+  // placement above (or the default).
+  std::vector<std::string> over;
 };
 
 class WindowSink {
  public:
   using ClosedFn = std::function<void(const WindowPlacement& last)>;  // called on the window thread, once, user close only
+  // I11.5.2 (autohide): shown / hidden, with the window rect; called on the window thread. Set before Open.
+  using VisibilityFn = std::function<void(bool shown, const WindowPlacement& rect)>;
+  void SetVisibilityEvents(VisibilityFn fn) { on_visibility_ = std::move(fn); }
 
   WindowSink() = default;
   ~WindowSink();
@@ -77,9 +87,17 @@ class WindowSink {
   void OnFirstFrameSize(uint32_t w, uint32_t h);
   void TrackPlacement();
   intptr_t WndProc(void* hwnd, unsigned msg, uintptr_t wp, intptr_t lp);
+  // I11.5.2 (window thread): put the window over the `over` target if one is there; show it at a picture, hide it
+  // 2 s after the last.
+  void FollowTarget();
+  void SetShown(bool shown);
 
   std::thread thread_;
   ClosedFn on_closed_;
+  VisibilityFn on_visibility_;
+  std::vector<std::string> over_;  // window thread
+  bool autohide_ = false;          // window thread
+  bool shown_ = false;             // window thread
   std::atomic<bool> alive_{false};
   std::atomic<bool> closing_{false};        // Close() asked: no `closed` callback
   std::atomic<void*> hwnd_{nullptr};        // HWND, set by the window thread

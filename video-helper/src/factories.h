@@ -43,3 +43,5 @@ std::unique_ptr<webrtc::VideoDecoderFactory> CreateDecoderFactory(const CodecOpt
 
 // The H264 formats advertised (packetization-mode 1, level-asymmetry-allowed; High, Main, Constrained Baseline at 5.1).
 std::vector<webrtc::SdpVideoFormat> H264Formats();
+// What both factories advertise (I11.5.2, 0.3.0): the H264 formats, then VP8 (libwebrtc's libvpx) for the PuP track.
+std::vector<webrtc::SdpVideoFormat> VideoFormats();

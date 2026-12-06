@@ -1032,6 +1032,22 @@ export function Match({ state }: { state: CastcadeState }) {
               <option value="electron">Electron (0.2.36 path)</option>
             </select>
           </Field>
+          {/* I11.5.2 (2026-12-06, docs/design/pup-video.md §4, §7): the backglass and DMD pictures as two smaller videos. */}
+          <Field
+            label="Backglass and DMD video"
+            htmlFor="match-pup-video"
+            help={
+              <>
+                Send my backglass, PuP and DMD video to the other players, and show theirs. While you play, your PuP or B2S backglass and your DMD go to the
+                others, so they see your scores; while they play, theirs show where your own are. Native helper only. Takes effect at once.
+              </>
+            }
+          >
+            <select id="match-pup-video" className="cc-input" value={st.pupVideo} onChange={(e) => bridge.match.setPupVideo(e.target.value === 'off' ? 'off' : 'auto').then(setSt, () => undefined)}>
+              <option value="auto">On: send mine, show theirs</option>
+              <option value="off">Off: no backglass or DMD video</option>
+            </select>
+          </Field>
         </Panel>
 
         <Panel wide>

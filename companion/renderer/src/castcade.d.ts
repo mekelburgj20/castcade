@@ -721,6 +721,8 @@ interface MatchStatus {
   /** D10.5: the native video ladder's ceiling (media.json, kbps) and manual pin (1..6, null = auto; this run only). */
   videoMaxKbps: number;
   videoPin: number | null;
+  /** I11.5.2: media.json `pupVideo`: the backglass picture sent and shown (`auto`), or neither (`off`). */
+  pupVideo: 'auto' | 'off';
   locked: boolean;
   /** I11.4.2: the state stream of this match (who is shown in 3D, one line per other player); null with no match. */
   stream3d: Stream3dView | null;
@@ -863,6 +865,8 @@ interface CastcadeBridge {
     setTurn(turn: { url: string; username: string; credential: string | null } | null): Promise<MatchStatus>;
     /** D10.3: the spectator video path (native helper / Electron), used from the next match. */
     setVideoPath(path: 'native' | 'electron'): Promise<MatchStatus>;
+    /** I11.5.2: the backglass picture sent and shown (`auto`) or neither (`off`); saved, applied at once. */
+    setPupVideo(v: 'auto' | 'off'): Promise<MatchStatus>;
     /** D10.5: the native video quality: the ceiling (kbps, saved) and the pin (1..6 or null for auto; this run only). */
     setVideoRungs(rungs: { maxKbps?: number; pin?: number | null }): Promise<MatchStatus>;
     /** D2.6: the desktop match panel window (no-op in VR). */

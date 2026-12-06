@@ -143,6 +143,55 @@ bool FindWgcWindow(int pid, const std::string& title, WgcWindow* out) {
   return ctx.found;
 }
 
+namespace {
+struct NamedCandidate {
+  HWND hwnd;
+  int pid;
+  std::wstring title, cls;  // lower case
+  std::string title_utf8;
+  int w, h;
+};
+
+BOOL CALLBACK EnumNamedProc(HWND h, LPARAM l) {
+  auto* all = reinterpret_cast<std::vector<NamedCandidate>*>(l);
+  if (!IsWindowVisible(h) || IsIconic(h) || Cloaked(h)) return TRUE;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(h, &pid);
+  if (pid == GetCurrentProcessId()) return TRUE;  // never our own window (the PuP window sink sits over this name)
+  RECT r{};
+  if (!GetClientRect(h, &r) || r.right - r.left < 1 || r.bottom - r.top < 1) return TRUE;
+  wchar_t buf[512];
+  const int n = GetWindowTextW(h, buf, 512);
+  wchar_t cls[256];
+  const int c = GetClassNameW(h, cls, 256);
+  const std::wstring title(buf, n > 0 ? n : 0);
+  all->push_back(NamedCandidate{h, static_cast<int>(pid), Lower(title), Lower(std::wstring(cls, c > 0 ? c : 0)), Utf8FromWide(title.c_str()),
+                                static_cast<int>(r.right - r.left), static_cast<int>(r.bottom - r.top)});
+  return TRUE;
+}
+}  // namespace
+
+bool FindNamedWindow(const std::vector<std::string>& names, WgcWindow* out, std::string* matched) {
+  DpiAware();
+  std::vector<NamedCandidate> all;
+  EnumWindows(EnumNamedProc, reinterpret_cast<LPARAM>(&all));
+  for (const std::string& name : names) {
+    const std::wstring want = Lower(WideFromUtf8(name));
+    if (want.empty()) continue;
+    for (int pass = 0; pass < 2; pass++) {  // the title first, then the class name
+      const NamedCandidate* best = nullptr;
+      for (const NamedCandidate& c : all)
+        if ((pass == 0 ? c.title : c.cls) == want && (!best || static_cast<int64_t>(c.w) * c.h > static_cast<int64_t>(best->w) * best->h)) best = &c;
+      if (best) {
+        *out = WgcWindow{reinterpret_cast<uintptr_t>(best->hwnd), best->pid, best->title_utf8, best->w, best->h};
+        if (matched) *matched = name;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool WgcSupported(std::string* why) {
   RoInit ro;
   ComPtr<WGC::IGraphicsCaptureSessionStatics> statics;
@@ -365,16 +414,19 @@ void Source::RunWgc(SourceConfig cfg, uint64_t gen) {
   RoInit ro;
   std::string why;
   if (!WgcSupported(&why)) {
-    LogLine("source: wgc: %s", why.c_str());
+    LogLine("%s: wgc: %s", name_.c_str(), why.c_str());
     SetState("missing");
     while (live()) wait(1000);
     return;
   }
   const int64_t period_us = 1000000 / std::max(1, std::min(120, cfg.fps));
   std::string last_err;
+  const char* who = name_.c_str();
   while (live()) {
     WgcWindow win;
-    if (!FindWgcWindow(cfg.pid, cfg.title, &win)) {
+    std::string matched;
+    const bool found = cfg.titles.empty() ? FindWgcWindow(cfg.pid, cfg.title, &win) : FindNamedWindow(cfg.titles, &win, &matched);
+    if (!found) {
       SetState("missing");
       wait(1000);
       continue;
@@ -390,12 +442,17 @@ void Source::RunWgc(SourceConfig cfg, uint64_t gen) {
       if (due_us == 0) due_us = now;
       if (now < due_us - period_us / 4) return;
       due_us = std::max(due_us + period_us, now + period_us / 2);
+      int dw, dh;
+      FitBox(w, h, cfg.width, cfg.height, &dw, &dh);
+      {
+        std::lock_guard<std::mutex> l(mu_);  // the size it is (or would be) sent at, for the source events
+        out_w_ = dw;
+        out_h_ = dh;
+      }
       if (!enabled_) {
         Count(0);
         return;
       }
-      int dw, dh;
-      FitBox(w, h, cfg.width, cfg.height, &dw, &dh);
       const int64_t t0 = NowUs();
       auto buf = webrtc::NV12Buffer::Create(dw, dh);
       if (dw == w && dh == h) {
@@ -410,7 +467,7 @@ void Source::RunWgc(SourceConfig cfg, uint64_t gen) {
     }, &err);
     if (!started) {
       if (err != last_err) {
-        LogLine("source: wgc: %s: %s", WindowWords(win).c_str(), err.c_str());
+        LogLine("%s: wgc: %s: %s", who, WindowWords(win).c_str(), err.c_str());
         last_err = err;
       }
       SetState("missing");
@@ -418,8 +475,13 @@ void Source::RunWgc(SourceConfig cfg, uint64_t gen) {
       continue;
     }
     last_err.clear();
-    LogLine("source: wgc: capturing %s into a %dx%d box at %d fps", WindowWords(win).c_str(), cfg.width, cfg.height, cfg.fps);
+    LogLine("%s: wgc: capturing %s into a %dx%d box at %d fps%s", who, WindowWords(win).c_str(), cfg.width, cfg.height, cfg.fps,
+            matched.empty() ? "" : (" (matched \"" + matched + "\")").c_str());
     SetWindow(WindowWords(win));
+    {
+      std::lock_guard<std::mutex> l(mu_);
+      matched_ = matched;
+    }
     SetState("ok");
     const char* gone = nullptr;
     while (live() && !gone) {
@@ -433,7 +495,7 @@ void Source::RunWgc(SourceConfig cfg, uint64_t gen) {
     cap.Stop();
     SetWindow("");
     if (gone && live()) {
-      LogLine("source: wgc: the window is %s; looking again", gone);
+      LogLine("%s: wgc: the window is %s; looking again", who, gone);
       SetState("missing");
     }
   }

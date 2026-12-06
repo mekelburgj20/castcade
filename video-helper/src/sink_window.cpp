@@ -5,6 +5,7 @@
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
+#include <dwmapi.h>
 
 #include <algorithm>
 #include <condition_variable>
@@ -12,6 +13,7 @@
 #include <cstring>
 #include <memory>
 
+#include "source_wgc.h"
 #include "util.h"
 
 #pragma warning(push, 4)
@@ -22,8 +24,11 @@ namespace {
 
 constexpr wchar_t kClassName[] = L"CastcadeVideoWindow";
 constexpr UINT kMsgFrame = WM_APP + 1;      // a new frame is pending
+constexpr UINT kMsgShow = WM_APP + 2;       // I11.5.2: the hidden PuP window got a picture
 constexpr UINT_PTR kTimerId = 1;            // 250 ms: the "waiting" text, shown when no frame came for 3 s
 constexpr int64_t kWaitingAfterUs = 3000000;
+constexpr UINT_PTR kFollowTimerId = 2;      // I11.5.2: 1 s, the PuP window follows the window it covers
+constexpr int64_t kPupHideAfterUs = 2000000;  // I11.5.2: the PuP window hides 2 s after the last picture
 constexpr double kDefaultAspect = 1354.0 / 1440.0;  // the eye, until the first frame says otherwise
 
 // A full-screen triangle from SV_VertexID (no vertex buffer); the letterbox is the viewport.
@@ -367,16 +372,24 @@ intptr_t WindowSink::WndProc(void* h, unsigned msg, uintptr_t wp, intptr_t lp) {
       return 0;
     }
     case WM_KEYDOWN:
+      if (autohide_) return 0;  // the PuP window has no full screen of its own
       if (wp == VK_F11) ToggleFullscreen();
       else if (wp == VK_ESCAPE && gfx_ && gfx_->fullscreen) ToggleFullscreen();
       return 0;
     case WM_LBUTTONDBLCLK:
-      ToggleFullscreen();
+      if (!autohide_) ToggleFullscreen();
       return 0;
+    case WM_MOUSEACTIVATE:
+      if (autohide_) return MA_NOACTIVATE;  // a click on the PuP window never takes the focus from VPX
+      return (intptr_t)DefWindowProcW(hwnd, msg, (WPARAM)wp, (LPARAM)lp);
     case WM_TIMER:
-      if (wp == kTimerId && gfx_) {
+      if (wp == kTimerId && gfx_ && autohide_) {
+        if (shown_ && NowUs() - gfx_->last_frame_us > kPupHideAfterUs) SetShown(false);
+      } else if (wp == kTimerId && gfx_) {
         const bool waiting = !gfx_->have_frame || NowUs() - gfx_->last_frame_us > kWaitingAfterUs;
         if (waiting != gfx_->showing_waiting) Render();
+      } else if (wp == kFollowTimerId) {
+        FollowTarget();
       }
       return 0;
     case WM_CLOSE:
@@ -384,12 +397,18 @@ intptr_t WindowSink::WndProc(void* h, unsigned msg, uintptr_t wp, intptr_t lp) {
       return 0;
     case WM_DESTROY:
       KillTimer(hwnd, kTimerId);
+      KillTimer(hwnd, kFollowTimerId);
       hwnd_ = nullptr;
       PostQuitMessage(0);
       return 0;
     default:
       if (msg == kMsgFrame) {
         frame_posted_ = false;
+        Render();
+        return 0;
+      }
+      if (msg == kMsgShow) {
+        SetShown(true);
         Render();
         return 0;
       }
@@ -450,8 +469,11 @@ bool WindowSink::SetUp(const WindowOptions& o, std::string* error) {
   MONITORINFO mi{};
   mi.cbSize = sizeof mi;
   GetMonitorInfoW(mon, &mi);
-  const DWORD style = WS_OVERLAPPEDWINDOW;
-  const DWORD ex_style = o.topmost ? WS_EX_TOPMOST : 0;
+  // I11.5.2: the PuP window never takes the focus and stays off the taskbar; over a window it is borderless and topmost.
+  autohide_ = o.autohide;
+  over_ = o.autohide ? o.over : std::vector<std::string>();
+  const DWORD style = over_.empty() ? WS_OVERLAPPEDWINDOW : WS_POPUP;
+  const DWORD ex_style = (o.topmost || !over_.empty() ? WS_EX_TOPMOST : 0) | (autohide_ ? WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW : 0);
   int x, y, w, h;
   if (o.placement) {
     x = o.placement->x;
@@ -475,8 +497,9 @@ bool WindowSink::SetUp(const WindowOptions& o, std::string* error) {
     x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - w) / 2;
     y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - h) / 2;
   }
-  gfx_->topmost = o.topmost;
-  const std::wstring title = WideFromUtf8(o.title.empty() ? "Castcade \xE2\x80\x94 spectating" : o.title);
+  gfx_->topmost = o.topmost || !over_.empty();
+  if (!over_.empty()) gfx_->auto_size = false;  // the size is the covered window's
+  const std::wstring title = WideFromUtf8(o.title.empty() ? (autohide_ ? "Castcade \xE2\x80\x94 backglass" : "Castcade \xE2\x80\x94 spectating") : o.title);
   HWND hwnd = CreateWindowExW(ex_style, kClassName, title.c_str(), style, x, y, w, h, nullptr, nullptr, inst, this);
   if (!hwnd) {
     *error = "CreateWindowEx failed";
@@ -490,6 +513,19 @@ bool WindowSink::SetUp(const WindowOptions& o, std::string* error) {
     driver_ = gfx_->warp ? "warp" : "hardware";
   }
   hwnd_ = hwnd;
+  if (autohide_) {
+    // Made hidden: the first picture shows it (Render). Placed over its target now when that is there.
+    TrackPlacement();
+    SetTimer(hwnd, kTimerId, 250, nullptr);
+    if (!over_.empty()) {
+      FollowTarget();
+      SetTimer(hwnd, kFollowTimerId, 1000, nullptr);
+    }
+    gfx_->last_frame_us = NowUs();
+    LogLine("window: PuP window ready, hidden until a picture comes (%s, %dx%d at %d,%d%s)", gfx_->warp ? "WARP" : "hardware", w, h, x, y,
+            over_.empty() ? "" : ", over its target");
+    return true;
+  }
   ShowWindow(hwnd, SW_SHOWNORMAL);
   TrackPlacement();
   SetTimer(hwnd, kTimerId, 250, nullptr);
@@ -497,6 +533,40 @@ bool WindowSink::SetUp(const WindowOptions& o, std::string* error) {
   LogLine("window: open (%s, %dx%d at %d,%d%s)", gfx_->warp ? "WARP" : "hardware", w, h, x, y, o.topmost ? ", topmost" : "");
   Render();
   return true;
+}
+
+void WindowSink::FollowTarget() {
+  if (!gfx_ || !gfx_->hwnd || over_.empty()) return;
+  WgcWindow t;
+  std::string matched;
+  if (!FindNamedWindow(over_, &t, &matched)) return;  // none: stay where it is (the given rect or the default)
+  const HWND target = reinterpret_cast<HWND>(t.hwnd);
+  RECT r{};
+  if (FAILED(DwmGetWindowAttribute(target, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r)) || r.right <= r.left || r.bottom <= r.top) {
+    if (!GetWindowRect(target, &r)) return;
+  }
+  RECT cur{};
+  GetWindowRect(gfx_->hwnd, &cur);
+  if (cur.left == r.left && cur.top == r.top && cur.right == r.right && cur.bottom == r.bottom) return;
+  SetWindowPos(gfx_->hwnd, HWND_TOPMOST, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+  TrackPlacement();
+  LogLine("window: PuP window over \"%s\" (%s) at %ld,%ld %ldx%ld", t.title.c_str(), matched.c_str(), r.left, r.top, r.right - r.left, r.bottom - r.top);
+  if (shown_ && on_visibility_) on_visibility_(true, placement());
+}
+
+void WindowSink::SetShown(bool shown) {
+  if (!gfx_ || !gfx_->hwnd || shown == shown_) return;
+  shown_ = shown;
+  if (shown) {
+    if (!over_.empty()) FollowTarget();
+    SetWindowPos(gfx_->hwnd, gfx_->topmost ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  } else {
+    ShowWindow(gfx_->hwnd, SW_HIDE);
+  }
+  TrackPlacement();
+  const WindowPlacement p = placement();
+  LogLine("window: PuP window %s (%d,%d %dx%d)", shown ? "shown" : "hidden (no picture for 2 s)", p.x, p.y, p.width, p.height);
+  if (on_visibility_) on_visibility_(shown, p);
 }
 
 void WindowSink::TrackPlacement() {
@@ -579,6 +649,9 @@ void WindowSink::Render() {
   }
   // SetWindowPos sends WM_SIZE synchronously (which renders): never under mu_.
   if (resize_w) OnFirstFrameSize(resize_w, resize_h);
+  // I11.5.2: a hidden PuP window shows itself at a picture, from the message loop (showing moves and sizes it, which
+  // renders: not from inside this Render).
+  if (autohide_ && upload_us > 0 && !shown_) PostMessageW(g->hwnd, kMsgShow, 0, 0);
   // 2. Black, then the picture letterboxed (or the waiting text) through the viewport.
   RECT rc;
   GetClientRect(g->hwnd, &rc);
@@ -595,7 +668,7 @@ void WindowSink::Render() {
   ID3D11SamplerState* samplers[1] = {g->sampler.Get()};
   g->ctx->PSSetSamplers(0, 1, samplers);
   g->ctx->RSSetState(g->raster.Get());
-  const bool waiting = !g->have_frame || t0 - g->last_frame_us > kWaitingAfterUs;
+  const bool waiting = autohide_ ? !g->have_frame : (!g->have_frame || t0 - g->last_frame_us > kWaitingAfterUs);
   g->showing_waiting = waiting;
   if (!waiting && g->picture_srv) {
     const float scale = std::min(cw / (float)g->picture_w, ch / (float)g->picture_h);
@@ -627,6 +700,7 @@ bool WindowSink::Open(const WindowOptions& o, ClosedFn on_closed, std::string* e
   closing_ = false;
   alive_ = false;
   frame_posted_ = false;
+  shown_ = false;
   presented_ = upload_us_ = present_us_ = 0;
   {
     std::lock_guard<std::mutex> l(mu_);

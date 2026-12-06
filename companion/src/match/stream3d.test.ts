@@ -94,6 +94,17 @@ describe('the control connection, as read (§3)', () => {
     expect(parseControlLine('state playing\r')).toEqual({ kind: 'state', state: 'playing' });
   });
 
+  it('I11.5.2 / I11.5.2.5: the PuP and DMD lines of a fork that draws the watched backglass and DMD, exactly; anything near them is not one', () => {
+    expect(parseControlLine('pup showing 1280x720')).toEqual({ kind: 'pup', track: 'backglass', showing: { width: 1280, height: 720 } });
+    expect(parseControlLine('pup showing 640x480\r')).toEqual({ kind: 'pup', track: 'backglass', showing: { width: 640, height: 480 } });
+    expect(parseControlLine('pup none')).toEqual({ kind: 'pup', track: 'backglass', showing: null });
+    expect(parseControlLine('dmd showing 1280x320')).toEqual({ kind: 'pup', track: 'dmd', showing: { width: 1280, height: 320 } });
+    expect(parseControlLine('dmd none')).toEqual({ kind: 'pup', track: 'dmd', showing: null });
+    for (const bad of ['pup', 'pup showing', 'pup showing 1280', 'pup showing 1280x', 'pup showing x720', 'pup showing 1280x720 extra', 'pup showing 123456x1', 'pup none now', 'PUP none', 'pup off', 'pup tokenABC', 'dmd', 'dmd showing', 'dmd showing 128x', 'DMD none', 'dmd off', 'dmd none now']) {
+      expect(parseControlLine(bad), bad).toBeNull();
+    }
+  });
+
   it('refuses everything else', () => {
     for (const bad of [
       '',

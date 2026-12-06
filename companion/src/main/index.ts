@@ -797,6 +797,7 @@ function registerIpc(
     return mh().setTurn({ url: v.url, username: typeof v.username === 'string' ? v.username : '', credential: typeof v.credential === 'string' ? v.credential : null });
   });
   ipcMain.handle(IPC.matchSetVideoPath, (_e, path: unknown) => mh().setVideoPath(path === 'electron' ? 'electron' : 'native'));
+  ipcMain.handle(IPC.matchSetPupVideo, (_e, v: unknown) => mh().setPupVideo(v === 'off' ? 'off' : 'auto'));
   ipcMain.handle(IPC.matchSetVideoRungs, (_e, r: unknown) => {
     const v = (typeof r === 'object' && r !== null ? r : {}) as { maxKbps?: unknown; pin?: unknown };
     return mh().setVideoRungs({
@@ -1071,7 +1072,9 @@ async function main(): Promise<void> {
   // D10.3 (spectator-video-native.md §6.4): the native spectator video. The helper is spawned by the first match whose
   // media setting `videoPath` is `native`; a missing helper only means the Electron video path, as 0.2.36. The two
   // frame-ring tokens are fresh per companion start (§6.1: a stale layer in a running VPX never meets a new helper's ring).
-  const videoRings = { sendRing: ringToken(), recvRing: ringToken() };
+  // I11.5.2 (pup-video.md §4): and a third, `pup`: the helper → the Castcade VPX build, the watched player's backglass.
+  // I11.5.2.5 (§7): and a fourth, `dmd`: the watched player's DMD picture.
+  const videoRings = { sendRing: ringToken(), recvRing: ringToken(), pupRing: ringToken(), dmdRing: ringToken() };
   if (features.match) try {
     const exe = resolveVideoHelper({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, companionDir });
     videoHelper = createVideoHelper({ exe, log: (line) => logger.info(line) });
@@ -1092,6 +1095,9 @@ async function main(): Promise<void> {
       vpxExe: () => host.status().vpxExe ?? store.get().vpxExe ?? null,
       exists: async (p) => existsSync(p),
       iceServers: () => iceServers(mediaSettings.get()),
+      // I11.5.2: the `pup` ring, told to the fork after each hello; none with the backglass picture off or no helper.
+      pupRing: () => (videoHelper && mediaSettings.get().pupVideo === 'auto' ? videoRings.pupRing : null),
+      dmdRing: () => (videoHelper && mediaSettings.get().pupVideo === 'auto' ? videoRings.dmdRing : null),
       tunnel: (o) => createTunnelEnd(o),
       freePort: freeLoopbackPort,
       ports: {
