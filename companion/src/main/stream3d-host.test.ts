@@ -59,6 +59,8 @@ interface PcOptions {
   forkHelloWaitMs?: number;
   /** I11.5.2: this PC's `pup` ring as the shell gives it (null: the backglass picture is off). */
   pupRing?: () => string | null;
+  /** I11.5.2.5: this PC's `dmd` ring as the shell gives it. */
+  dmdRing?: () => string | null;
 }
 
 function pc(hub: TunnelHub, id: string, o: PcOptions = {}): Pc {
@@ -81,6 +83,7 @@ function pc(hub: TunnelHub, id: string, o: PcOptions = {}): Pc {
     ...(o.forkStartMs !== undefined ? { forkStartMs: o.forkStartMs } : {}),
     ...(o.forkHelloWaitMs !== undefined ? { forkHelloWaitMs: o.forkHelloWaitMs } : {}),
     ...(o.pupRing ? { pupRing: o.pupRing } : {}),
+    ...(o.dmdRing ? { dmdRing: o.dmdRing } : {}),
   });
   hosts.push(host);
   return { id, host, logs, saved, tunnel: () => hub.all.filter((t) => t.id === id).at(-1) as FakeTunnel };
@@ -616,6 +619,26 @@ describe('the fail-safes, over the real control connection', () => {
 });
 
 describe('the PuP ring (I11.5.2, docs/design/pup-video.md §3)', () => {
+  it('I11.5.2.5 (§7): `pup <token>` then `dmd <token>` after each hello; the setting off and on tells both; what the fork says of the DMD is logged', async () => {
+    const hub = new TunnelHub();
+    let on = true;
+    const a = pc(hub, 'a', { pupRing: () => (on ? 'PUPring_ABCDEFG' : null), dmdRing: () => (on ? 'DMDring_ABCDEFG' : null) });
+    const fa = await forkOf(a);
+    const s = a.host.open({ localId: 'a', setting: 'auto', sendSignal: () => undefined });
+    await until(() => fa.got.length >= 2);
+    expect(fa.got.slice(0, 2)).toEqual(['pup PUPring_ABCDEFG', 'dmd DMDring_ABCDEFG']);
+    expect(a.logs).toContain("stream3d: dmd DMDring_ABCDEFG told to VPX (this PC's DMD picture ring)");
+    await until(() => s.status().fork === 'ready');
+    fa.say('dmd showing 1280x320', 'dmd none');
+    await until(() => a.logs.includes("stream3d: VPX: dmd showing 1280x320 (the watched player's DMD picture)") && a.logs.includes('stream3d: VPX: dmd none (no watched DMD picture now)'));
+    on = false;
+    a.host.pupChanged();
+    on = true;
+    a.host.pupChanged();
+    await until(() => fa.got.length === 6);
+    expect(fa.got).toEqual(['pup PUPring_ABCDEFG', 'dmd DMDring_ABCDEFG', 'pup off', 'dmd off', 'pup PUPring_ABCDEFG', 'dmd DMDring_ABCDEFG']);
+  });
+
   it('`pup <token>` after each hello, before anything else; again on a new connection; `pup off` and back when the setting changes; what the fork says of it is logged', async () => {
     const hub = new TunnelHub();
     let ring: string | null = 'PUPring_ABCDEFG';

@@ -119,7 +119,7 @@ import { scoreboardWanted } from '../media/scoreboard-page.js';
 import { previewAdvice } from '../media/preview-stereo.js';
 import type { NativeVideoHook, RtcHost } from '../media/rtc-host.js';
 import { splitSignalling } from '../media/rtc-signaling.js';
-import { PUP_SOURCE_BOX, PUP_TITLES, type PupSink, type PupSource, type VideoHelper, type VideoSink } from '../media/video-helper.js';
+import { DMD_SOURCE_BOX, DMD_TITLES, PUP_SOURCE_BOX, PUP_TITLES, type PupSink, type PupSource, type PupTrack, type VideoHelper, type VideoSink } from '../media/video-helper.js';
 import { clampMaxKbps, clampPin, createVideoMesh, headsetVideoLine, THEATER_ON_RING, THEATER_RING_BACK_MS, THEATER_RING_EMPTY_MS, theaterPathStep, videoDirectPeers, type TheaterPathState, type VideoMesh, type VideoRungs } from '../media/video-mesh.js';
 import { clipFolderName, listClips, loadClip, type ClipSummary, type SaveFramesResult } from '../media/frame-clip.js';
 import { benchHint, benchRequestFrom, benchStep, liveRefusal, type BenchState, type BenchStatus, type BenchView } from '../media/bench.js';
@@ -599,8 +599,9 @@ export interface MatchHostOptions {
    * and the two frame-ring tokens of this companion run (`send`: the layer camera → the helper; `recv`: the helper →
    * the layer's theater), one pair per start. Absent → the Electron video path only. I11.5.2: `pupRing`, this run's
    * `pup` ring (the helper → the fork, which draws the watched player's backglass picture); absent → no ring sink.
+   * I11.5.2.5: `dmdRing`, the same for the DMD picture.
    */
-  nativeVideo?: { helper: VideoHelper; sendRing: string; recvRing: string; pupRing?: string };
+  nativeVideo?: { helper: VideoHelper; sendRing: string; recvRing: string; pupRing?: string; dmdRing?: string };
   /**
    * I11.4.2: the state stream inside a match (`main/stream3d-host.ts`): the control server the VPX fork connects to,
    * the tunnel and the 3D-or-2D decision. Absent → every match is 2D, as before.
@@ -2608,22 +2609,30 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
    *   fork draws no backglass outside VR, so a desktop's backglass is that window); on a headset without 3D
    *   nowhere in this iteration (the layer draws the main picture only, I11.5.2.6).
    * - `none` at this PC's own turn, between turns, and with the setting off.
+   * - I11.5.2.5 (§7): the DMD the same way, as a track of its own: its window list, 30 fps, its `dmd` ring; the window
+   *   sink lies over this PC's own DMD window. One setting (`pupVideo`) for both.
    */
   const syncPupVideo = (a: Active, mesh: VideoMesh): void => {
     const on = pupVideo() === 'auto';
     const tableOpen = isTableOpen(gameFingerprintFrom(witness.status(), RECIPE_VERSION));
-    const source: PupSource = on && tableOpen ? { kind: 'wgc', titles: [...PUP_TITLES], ...PUP_SOURCE_BOX } : { kind: 'none' };
-    mesh.setPupSource(source);
     const p = a.controller.panel();
     const me = a.engine.localId;
     const otherUp = (p.phase === 'playing' || pausedForPlayerUp(p)) && !p.myTurn && p.playerUp !== null && p.playerUp !== me;
-    const ring = opts.nativeVideo?.pupRing;
-    let sink: PupSink = { kind: 'none' };
-    if (on && otherUp) {
-      if (a.rig !== 'vr_headset') sink = { kind: 'window', over: [...PUP_TITLES] };
-      else if (ring && (a.stream?.showing3d() ?? false)) sink = { kind: 'ring', token: ring };
+    const in3d = a.stream?.showing3d() ?? false;
+    const each: Array<{ track: PupTrack; titles: readonly string[]; box: { width: number; height: number; fps: number }; ring: string | undefined }> = [
+      { track: 'backglass', titles: PUP_TITLES, box: PUP_SOURCE_BOX, ring: opts.nativeVideo?.pupRing },
+      { track: 'dmd', titles: DMD_TITLES, box: DMD_SOURCE_BOX, ring: opts.nativeVideo?.dmdRing },
+    ];
+    for (const t of each) {
+      const source: PupSource = on && tableOpen ? { kind: 'wgc', titles: [...t.titles], ...t.box } : { kind: 'none' };
+      mesh.setPupSource(source, t.track);
+      let sink: PupSink = { kind: 'none' };
+      if (on && otherUp) {
+        if (a.rig !== 'vr_headset') sink = { kind: 'window', over: [...t.titles] };
+        else if (t.ring && in3d) sink = { kind: 'ring', token: t.ring };
+      }
+      mesh.setPupSink(sink, t.track);
     }
-    mesh.setPupSink(sink);
     const grant = (a.controller.currentRole as HostMatch | ClientMatch).state.currentGrant?.grant ?? null;
     mesh.setTurn(grant ? `${p.playerUp ?? ''} ${grant.grantSeq}` : null);
   };
@@ -4697,7 +4706,7 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       const next: PupVideo = v === 'off' ? 'off' : 'auto';
       if (store.get().pupVideo !== next) {
         store.patch({ pupVideo: next });
-        log.info(`match: backglass picture ${next === 'auto' ? 'on (sent while you are up, theirs shown while they are)' : 'off (none sent, none shown)'} on the Match tab`);
+        log.info(`match: backglass and DMD pictures ${next === 'auto' ? 'on (sent while you are up, theirs shown while they are)' : 'off (none sent, none shown)'} on the Match tab`);
       }
       // At once: the running mesh (source and sink) and the fork on the control connection (`pup <token>` / `pup off`).
       if (active) syncNativeVideo(active);

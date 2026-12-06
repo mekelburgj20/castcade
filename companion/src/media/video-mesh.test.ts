@@ -622,3 +622,66 @@ describe('the PuP track (I11.5.2, docs/design/pup-video.md §4)', () => {
   });
 });
 
+describe('the DMD track (I11.5.2.5, docs/design/pup-video.md §7)', () => {
+  const DMD = { kind: 'wgc' as const, titles: ['Virtual DMD', 'pygame', 'PUPSCREEN1', 'formDMD', 'PUPSCREEN5'], width: 1280, height: 720, fps: 30 };
+  const BG = { kind: 'wgc' as const, titles: ['PUPSCREEN2', 'Form1', 'B2S Backglass Server', 'B2S Background', 'B2S DMD'], width: 1280, height: 720, fps: 24 };
+
+  it('a track of its own beside the backglass: its commands carry `track: dmd`, the backglass ones none; each is synced, restarted and closed on its own', () => {
+    const h = stubHelper();
+    const log: string[] = [];
+    const mesh = createVideoMesh({ helper: h.helper, localId: 'bbb', sendSignal: () => undefined, log: (l) => log.push(l) });
+    h.ready();
+    mesh.setPupSource(DMD, 'dmd');
+    expect(h.sent.at(-1)).toEqual({ cmd: 'pupsource', track: 'dmd', ...DMD });
+    mesh.setPupSink({ kind: 'ring', token: 'DMDring_ABCDEFG' }, 'dmd');
+    expect(h.sent.at(-1)).toEqual({ cmd: 'pupsink', track: 'dmd', kind: 'ring', token: 'DMDring_ABCDEFG' });
+    mesh.setPupSource(BG);
+    expect(h.sent.at(-1)).toEqual({ cmd: 'pupsource', ...BG });
+    expect(log).toContain('video: dmd sink ring');
+    // A restart: both tracks again, the backglass first.
+    h.set({ helper: 'starting', reason: 'restarting' });
+    h.sent.length = 0;
+    h.ready();
+    expect(h.sent.filter((c) => c.cmd.startsWith('pup'))).toEqual([
+      { cmd: 'pupsource', ...BG },
+      { cmd: 'pupsource', track: 'dmd', ...DMD },
+      { cmd: 'pupsink', track: 'dmd', kind: 'ring', token: 'DMDring_ABCDEFG' },
+    ]);
+    h.sent.length = 0;
+    mesh.close();
+    expect(h.sent).toEqual([
+      { cmd: 'pupsource', kind: 'none' },
+      { cmd: 'pupsource', track: 'dmd', kind: 'none' },
+      { cmd: 'pupsink', track: 'dmd', kind: 'none' },
+    ]);
+  });
+
+  it('`video: dmd source …` and `video: dmd from <name> …` apart from the backglass lines; an old helper\'s bad_command stops both tracks', () => {
+    const h = stubHelper();
+    const log: string[] = [];
+    let t = 5_000_000;
+    const mesh = createVideoMesh({ helper: h.helper, localId: 'bbb', sendSignal: () => undefined, log: (l) => log.push(l), name: () => 'Krobs', now: () => t });
+    h.ready();
+    mesh.setPeers(['aaa']);
+    mesh.setTurn('aaa 1');
+    mesh.setPupSource(BG);
+    mesh.setPupSource(DMD, 'dmd');
+    h.say({ event: 'pupsource', track: 'dmd', kind: 'wgc', state: 'ok', window: 'Virtual DMD', width: 1280, height: 320, fps_in: 30 });
+    h.say({ event: 'pupsource', kind: 'wgc', state: 'missing', fps_in: 0 });
+    h.say({ event: 'pupsink', track: 'dmd', kind: 'window', state: 'open' });
+    expect(log).toContain('video: dmd source ok Virtual DMD 1280x320');
+    expect(log).toContain('video: pup source missing');
+    expect(log).toContain('video: dmd sink window open');
+    // DMD frames only: the DMD line after 5 s, never a backglass one.
+    for (let i = 0; i < 6; i++, t += 1000) h.say({ event: 'stats', id: 'aaa', dir: 'recv', fps: 60, kbps: 8000, width: 1354, height: 1440, dmd: { dir: 'recv', fps: 30, kbps: 600, width: 1280, height: 320, codec: 'VP8' } });
+    expect(log.filter((l) => / from Krobs /.test(l))).toEqual(['video: dmd from Krobs 1280x320 30 fps 600 kbps']);
+    // An old helper: one line, and neither track is told anything again.
+    h.say({ event: 'error', code: 'bad_command', text: 'unknown cmd pupsink' });
+    const n = h.sent.length;
+    mesh.setPupSink({ kind: 'window', over: [...DMD.titles] }, 'dmd');
+    mesh.setPupSink({ kind: 'window', over: [...BG.titles] });
+    mesh.close();
+    expect(h.sent.slice(n).filter((c) => c.cmd.startsWith('pup'))).toEqual([]);
+    expect(log.filter((l) => l.includes('does not know the PuP track'))).toHaveLength(1);
+  });
+});

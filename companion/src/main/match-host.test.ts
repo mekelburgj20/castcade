@@ -450,50 +450,60 @@ describe('match host (A6)', () => {
     expect(hv.of('close')).toEqual([{ cmd: 'close', id: cid }]);
   }, 15_000);
 
-  it('I11.5.2 (2026-12-06): the backglass picture setting: off sends and shows nothing (no PuP command at all), on at once gives the source and the desktop window while the other player is up; saved; a 2D desktop watcher and the player up as pup-video.md §4 says', async () => {
+  it('I11.5.2 / I11.5.2.5 (2026-12-06): the backglass and DMD picture setting: off sends and shows nothing (no PuP command at all), on at once gives both sources and both desktop windows while the other player is up; saved; a 2D desktop watcher and the player up as pup-video.md §4 and §7 say', async () => {
     const TITLES = ['PUPSCREEN2', 'Form1', 'B2S Backglass Server', 'B2S Background', 'B2S DMD'];
+    const DMD = ['Virtual DMD', 'pygame', 'PUPSCREEN1', 'formDMD', 'PUPSCREEN5'];
     const lines: string[] = [];
     const clientLog = { info: (l: string) => void lines.push(l), warn: (l: string) => void lines.push(l), error: (l: string) => void lines.push(l), file: '' } as unknown as Logger;
     const hv = stubHelper();
     const cv = stubHelper();
+    /** A track's commands: the backglass carries no `track`, the DMD `track: 'dmd'`. */
+    const bg = (h: ReturnType<typeof stubHelper>, cmd: string) => h.of(cmd).filter((c) => c.track === undefined);
+    const dmd = (h: ReturnType<typeof stubHelper>, cmd: string) => h.of(cmd).filter((c) => c.track === 'dmd');
+    const pupCount = (h: ReturnType<typeof stubHelper>) => h.sent.filter((c) => c.cmd.startsWith('pup')).length;
     const cdir = mkdtempSync(join(tmpdir(), 'castcade-pup-c-'));
     dirs.push(cdir);
     const clientSettings = createMediaSettingsStore(join(cdir, 'media.json'));
     const signalling = (role: Parameters<typeof matchSignalling>[0], id: string) => matchSignalling(role, id);
-    const H = make('pup-host', 'ab'.repeat(32), { signalling, nativeVideo: { helper: hv.helper as never, sendRing: 'HOSTsend_ABCDEFG', recvRing: 'HOSTrecv_ABCDEFG', pupRing: 'HOSTpup_ABCDEFGH' } });
-    const C = make('pup-client', 'ab'.repeat(32), { signalling, mediaSettings: clientSettings, log: clientLog, nativeVideo: { helper: cv.helper as never, sendRing: 'CLNTsend_ABCDEFG', recvRing: 'CLNTrecv_ABCDEFG', pupRing: 'CLNTpup_ABCDEFGH' } });
+    const H = make('pup-host', 'ab'.repeat(32), { signalling, nativeVideo: { helper: hv.helper as never, sendRing: 'HOSTsend_ABCDEFG', recvRing: 'HOSTrecv_ABCDEFG', pupRing: 'HOSTpup_ABCDEFGH', dmdRing: 'HOSTdmd_ABCDEFGH' } });
+    const C = make('pup-client', 'ab'.repeat(32), { signalling, mediaSettings: clientSettings, log: clientLog, nativeVideo: { helper: cv.helper as never, sendRing: 'CLNTsend_ABCDEFG', recvRing: 'CLNTrecv_ABCDEFG', pupRing: 'CLNTpup_ABCDEFGH', dmdRing: 'CLNTdmd_ABCDEFGH' } });
     expect(C.mh.status().pupVideo).toBe('auto');
     expect(C.mh.setPupVideo('off').pupVideo).toBe('off');
     expect(clientSettings.get().pupVideo).toBe('off');
     const hs = await H.mh.host({ port: 0, ballsPerGame: 3, displayName: 'Hosty' });
     await C.mh.join(hs.invite!, 'Krobs');
-    // The host's ball. The host (its table open) has its backglass to capture, sent while it is up; it shows nothing.
+    // The host's ball. The host (its table open) has its backglass and DMD to capture, sent while it is up; it shows nothing.
     await H.mh.start();
     await until(() => C.mh.status().panel?.playerUp === H.mh.status().localId && C.mh.status().phase === 'playing');
-    await until(() => hv.of('pupsource').length > 0);
-    expect(hv.of('pupsource').at(-1)).toEqual({ cmd: 'pupsource', kind: 'wgc', titles: TITLES, width: 1280, height: 720, fps: 24 });
+    await until(() => hv.of('pupsource').length > 1);
+    expect(bg(hv, 'pupsource').at(-1)).toEqual({ cmd: 'pupsource', kind: 'wgc', titles: TITLES, width: 1280, height: 720, fps: 24 });
+    expect(dmd(hv, 'pupsource').at(-1)).toEqual({ cmd: 'pupsource', track: 'dmd', kind: 'wgc', titles: DMD, width: 1280, height: 720, fps: 30 });
     expect(hv.of('pupsink')).toEqual([]);
     // The client has it off: not one PuP command reached its helper.
-    expect(cv.sent.filter((c) => c.cmd.startsWith('pup'))).toEqual([]);
-    // On, at once: its own backglass to capture, and the host's laid over it while the host is up (a desktop, 2D).
+    expect(pupCount(cv)).toBe(0);
+    // On, at once: its own backglass and DMD to capture, and the host's laid over its own while the host is up (a desktop, 2D).
     expect(C.mh.setPupVideo('auto').pupVideo).toBe('auto');
     expect(clientSettings.get().pupVideo).toBe('auto');
-    expect(cv.of('pupsource').at(-1)).toEqual({ cmd: 'pupsource', kind: 'wgc', titles: TITLES, width: 1280, height: 720, fps: 24 });
-    expect(cv.of('pupsink').at(-1)).toEqual({ cmd: 'pupsink', kind: 'window', over: TITLES });
-    expect(lines).toContain('match: backglass picture on (sent while you are up, theirs shown while they are) on the Match tab');
-    // Off again: both go.
+    expect(bg(cv, 'pupsource').at(-1)).toEqual({ cmd: 'pupsource', kind: 'wgc', titles: TITLES, width: 1280, height: 720, fps: 24 });
+    expect(dmd(cv, 'pupsource').at(-1)).toEqual({ cmd: 'pupsource', track: 'dmd', kind: 'wgc', titles: DMD, width: 1280, height: 720, fps: 30 });
+    expect(bg(cv, 'pupsink').at(-1)).toEqual({ cmd: 'pupsink', kind: 'window', over: TITLES });
+    expect(dmd(cv, 'pupsink').at(-1)).toEqual({ cmd: 'pupsink', track: 'dmd', kind: 'window', over: DMD });
+    expect(lines).toContain('match: backglass and DMD pictures on (sent while you are up, theirs shown while they are) on the Match tab');
+    // Off again: all four go.
     C.mh.setPupVideo('off');
-    expect(cv.of('pupsource').at(-1)).toEqual({ cmd: 'pupsource', kind: 'none' });
-    expect(cv.of('pupsink').at(-1)).toEqual({ cmd: 'pupsink', kind: 'none' });
-    // A host whose helper answers as one from before the PuP track: said once, and it is told nothing PuP again.
+    expect(bg(cv, 'pupsource').at(-1)).toEqual({ cmd: 'pupsource', kind: 'none' });
+    expect(bg(cv, 'pupsink').at(-1)).toEqual({ cmd: 'pupsink', kind: 'none' });
+    expect(dmd(cv, 'pupsource').at(-1)).toEqual({ cmd: 'pupsource', track: 'dmd', kind: 'none' });
+    expect(dmd(cv, 'pupsink').at(-1)).toEqual({ cmd: 'pupsink', track: 'dmd', kind: 'none' });
+    // A host whose helper answers as one from before the PuP track: said once, and it is told nothing PuP again, for either track.
     hv.say({ event: 'error', code: 'bad_command', text: 'unknown cmd pupsource' });
-    const n = hv.of('pupsource').length + hv.of('pupsink').length;
+    const n = pupCount(hv);
     C.mh.setPupVideo('auto');
     await H.mh.leave();
-    expect(hv.of('pupsource').length + hv.of('pupsink').length).toBe(n);
+    expect(pupCount(hv)).toBe(n);
     await C.mh.leave();
-    expect(cv.of('pupsource').at(-1)).toEqual({ cmd: 'pupsource', kind: 'none' });
-    expect(cv.of('pupsink').at(-1)).toEqual({ cmd: 'pupsink', kind: 'none' });
+    expect(bg(cv, 'pupsource').at(-1)).toEqual({ cmd: 'pupsource', kind: 'none' });
+    expect(dmd(cv, 'pupsink').at(-1)).toEqual({ cmd: 'pupsink', track: 'dmd', kind: 'none' });
   }, 15_000);
 
   it('D10.3.8 (2026-11-07): theater on the ring with no native frame from the player up for 5 s: the ring is un-named (the layer draws the Electron frames), said once, theaterPath pipe; frames for 3 s name it again; nothing switches outside theater', async () => {

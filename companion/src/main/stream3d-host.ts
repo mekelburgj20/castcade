@@ -223,6 +223,8 @@ export interface Stream3dHostOptions {
    * ignores the line anyway, rule 13).
    */
   pupRing?: () => string | null;
+  /** I11.5.2.5 (pup-video.md §7): this PC's `dmd` frame ring, told as `dmd <token>` after each hello, as `pupRing`. */
+  dmdRing?: () => string | null;
   /** The control port of the last run, kept across a restart of Castcade. Absent: not kept. */
   ports?: { read(): string | null; write(text: string): void };
   /** Test seams. */
@@ -252,8 +254,9 @@ export interface Stream3dHost {
   /** The control port once the server is up (the tests' scripted fork connects to it). */
   controlPort(): Promise<number>;
   /**
-   * I11.5.2: `pupRing()` may answer otherwise now (the setting changed): the fork on the control connection is told
-   * `pup <token>`, or `pup off` when it had been told a token, if that differs from what it was told.
+   * I11.5.2: `pupRing()` / `dmdRing()` may answer otherwise now (the setting changed): the fork on the control
+   * connection is told `pup <token>` / `dmd <token>`, or `pup off` / `dmd off` when it had been told a token, for
+   * each that differs from what it was told.
    */
   pupChanged(): void;
   stop(): Promise<void>;
@@ -293,27 +296,30 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
   /** The fork on the control connection (it said `hello`), and the stream port that `hello` named. */
   let conn: ControlConnection | null = null;
   let connPort: number | null = null;
-  /** I11.5.2: the `pup` token the fork on the connection was told; null: none (or `pup off`). */
-  let pupTold: string | null = null;
+  /** I11.5.2 / I11.5.2.5: the `pup` and `dmd` tokens the fork on the connection was told; null: none (or `… off`). */
+  const ringsTold: { pup: string | null; dmd: string | null } = { pup: null, dmd: null };
   /** The fork on the connection speaks this Castcade's version of the control connection. */
   let connSpeaks = false;
-  /** I11.5.2: `pup <token>` (or `pup off` when the fork had been told one and the setting is now off). */
+  const RING_WHAT = { pup: 'backglass', dmd: 'DMD' } as const;
+  /** `pup <token>` then `dmd <token>` (or `… off` when the fork had been told one and the setting is now off). */
   const tellPup = (c: ControlConnection): void => {
-    let want: string | null;
-    try {
-      want = o.pupRing?.() ?? null;
-    } catch {
-      want = null;
-    }
-    if (want === pupTold) return;
-    if (want === null) {
-      if (c.send('pup off')) info('stream3d: pup off told to VPX (the backglass picture is turned off)');
-      pupTold = null;
-      return;
-    }
-    if (c.send(`pup ${want}`)) {
-      pupTold = want;
-      info(`stream3d: pup ${want} told to VPX (this PC's backglass picture ring)`);
+    for (const word of ['pup', 'dmd'] as const) {
+      let want: string | null;
+      try {
+        want = (word === 'pup' ? o.pupRing : o.dmdRing)?.() ?? null;
+      } catch {
+        want = null;
+      }
+      if (want === ringsTold[word]) continue;
+      if (want === null) {
+        if (c.send(`${word} off`)) info(`stream3d: ${word} off told to VPX (the ${RING_WHAT[word]} picture is turned off)`);
+        ringsTold[word] = null;
+        continue;
+      }
+      if (c.send(`${word} ${want}`)) {
+        ringsTold[word] = want;
+        info(`stream3d: ${word} ${want} told to VPX (this PC's ${RING_WHAT[word]} picture ring)`);
+      }
     }
   };
   /** Connections that have not said `hello` yet, with the timer that closes a silent one. */
@@ -493,7 +499,8 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
       conn = c;
       connPort = l.version === CONTROL_VERSION && l.streamPort > 0 ? l.streamPort : null;
       // I11.5.2: a new connection knows no ring yet (a VPX of another version is told nothing at all).
-      pupTold = null;
+      ringsTold.pup = null;
+      ringsTold.dmd = null;
       connSpeaks = l.version === CONTROL_VERSION;
       // The VPX of a start that was being watched is up, and a build that was taken for silent is not.
       silentExe = null;
@@ -511,7 +518,8 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
       if (dropPending(c) || c !== conn) return;
       conn = null;
       connPort = null;
-      pupTold = null;
+      ringsTold.pup = null;
+      ringsTold.dmd = null;
       connSpeaks = false;
       // I11.4.12: it reconnects by itself in a moment; what is said of a table without the fork waits that long.
       lostAt = Date.now();

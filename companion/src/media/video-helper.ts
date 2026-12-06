@@ -92,6 +92,15 @@ export type VideoSink = { kind: 'ring'; token: string } | { kind: 'window' } | {
 export const PUP_TITLES: readonly string[] = ['PUPSCREEN2', 'Form1', 'B2S Backglass Server', 'B2S Background', 'B2S DMD'];
 /** §1: the PuP track's picture fits in 1280x720 (aspect kept, never upscaled), at 24 fps at most. */
 export const PUP_SOURCE_BOX = { width: 1280, height: 720, fps: 24 } as const;
+/**
+ * I11.5.2.5 (pup-video.md §7): the windows a DMD picture is taken from, in the order VPX 10.8's `CaptureExternalDMD`
+ * searches them: dmddevice's `Virtual DMD`, a `pygame` DMD, the PuP DMD screens, FlexDMD / UltraDMD's `formDMD`.
+ */
+export const DMD_TITLES: readonly string[] = ['Virtual DMD', 'pygame', 'PUPSCREEN1', 'formDMD', 'PUPSCREEN5'];
+/** §7: the DMD track's picture fits in 1280x720, at 30 fps at most (scores and animations). */
+export const DMD_SOURCE_BOX = { width: 1280, height: 720, fps: 30 } as const;
+/** §7: the two extra tracks; a command or event without `track` is the backglass. */
+export type PupTrack = 'backglass' | 'dmd';
 
 /** I11.5.2: the window sent on the second (PuP) video track while this PC is the player up (`send on`). */
 export type PupSource = { kind: 'wgc'; titles: string[]; width: number; height: number; fps: number } | { kind: 'none' };
@@ -115,8 +124,8 @@ export type VideoHelperCommand =
   | { cmd: 'rungs'; max_kbps: number; pin?: number | null }
   | ({ cmd: 'sink' } & VideoSink)
   /** I11.5.2 (helper 0.3.0): an older helper answers both with `error bad_command` (`unknown cmd …`). */
-  | ({ cmd: 'pupsource' } & PupSource)
-  | ({ cmd: 'pupsink' } & PupSink)
+  | ({ cmd: 'pupsource'; track?: PupTrack } & PupSource)
+  | ({ cmd: 'pupsink'; track?: PupTrack } & PupSink)
   | { cmd: 'quit' };
 
 export type VideoIceState = 'new' | 'checking' | 'connected' | 'completed' | 'failed' | 'disconnected' | 'closed';
@@ -147,6 +156,8 @@ export interface VideoStatsEvent {
   peer_decode_fps?: number | null;
   /** I11.5.2 (helper 0.3.0): the PuP track of this peer, when it sent or received in that second. */
   pup?: VideoPupStats | null;
+  /** I11.5.2.5 (§7): the same object for the DMD track. */
+  dmd?: VideoPupStats | null;
 }
 
 /** I11.5.2: the `pup` object of a `stats` line. */
@@ -187,9 +198,9 @@ export type VideoHelperEvent =
   /** `window` (D10.6): the window a `wgc` source is capturing, `"<title>" WxH (pid n)`, while it has one. */
   | { event: 'source'; kind: VideoSource['kind']; state: 'ok' | 'missing' | 'dead'; fps_in: number; window?: string | null }
   /** I11.5.2 (helper 0.3.0): the PuP source on each change and once a second while set; `window` the title matched. */
-  | { event: 'pupsource'; kind: PupSource['kind']; state: 'ok' | 'missing' | 'none'; window?: string | null; width?: number | null; height?: number | null; fps_in?: number | null }
+  | { event: 'pupsource'; track?: PupTrack; kind: PupSource['kind']; state: 'ok' | 'missing' | 'none'; window?: string | null; width?: number | null; height?: number | null; fps_in?: number | null }
   /** I11.5.2: the PuP sink (a window is `hidden` 2 s after the last PuP frame). */
-  | { event: 'pupsink'; kind: PupSink['kind']; state: 'open' | 'closed' | 'hidden'; x?: number | null; y?: number | null; width?: number | null; height?: number | null }
+  | { event: 'pupsink'; track?: PupTrack; kind: PupSink['kind']; state: 'open' | 'closed' | 'hidden'; x?: number | null; y?: number | null; width?: number | null; height?: number | null }
   | { event: 'error'; code: string; text?: string }
   | { event: 'log'; level: 'info' | 'warn'; text: string };
 
