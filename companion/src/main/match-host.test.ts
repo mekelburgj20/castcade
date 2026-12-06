@@ -450,6 +450,52 @@ describe('match host (A6)', () => {
     expect(hv.of('close')).toEqual([{ cmd: 'close', id: cid }]);
   }, 15_000);
 
+  it('I11.5.2 (2026-12-06): the backglass picture setting: off sends and shows nothing (no PuP command at all), on at once gives the source and the desktop window while the other player is up; saved; a 2D desktop watcher and the player up as pup-video.md §4 says', async () => {
+    const TITLES = ['PUPSCREEN2', 'Form1', 'B2S Backglass Server', 'B2S Background', 'B2S DMD'];
+    const lines: string[] = [];
+    const clientLog = { info: (l: string) => void lines.push(l), warn: (l: string) => void lines.push(l), error: (l: string) => void lines.push(l), file: '' } as unknown as Logger;
+    const hv = stubHelper();
+    const cv = stubHelper();
+    const cdir = mkdtempSync(join(tmpdir(), 'castcade-pup-c-'));
+    dirs.push(cdir);
+    const clientSettings = createMediaSettingsStore(join(cdir, 'media.json'));
+    const signalling = (role: Parameters<typeof matchSignalling>[0], id: string) => matchSignalling(role, id);
+    const H = make('pup-host', 'ab'.repeat(32), { signalling, nativeVideo: { helper: hv.helper as never, sendRing: 'HOSTsend_ABCDEFG', recvRing: 'HOSTrecv_ABCDEFG', pupRing: 'HOSTpup_ABCDEFGH' } });
+    const C = make('pup-client', 'ab'.repeat(32), { signalling, mediaSettings: clientSettings, log: clientLog, nativeVideo: { helper: cv.helper as never, sendRing: 'CLNTsend_ABCDEFG', recvRing: 'CLNTrecv_ABCDEFG', pupRing: 'CLNTpup_ABCDEFGH' } });
+    expect(C.mh.status().pupVideo).toBe('auto');
+    expect(C.mh.setPupVideo('off').pupVideo).toBe('off');
+    expect(clientSettings.get().pupVideo).toBe('off');
+    const hs = await H.mh.host({ port: 0, ballsPerGame: 3, displayName: 'Hosty' });
+    await C.mh.join(hs.invite!, 'Krobs');
+    // The host's ball. The host (its table open) has its backglass to capture, sent while it is up; it shows nothing.
+    await H.mh.start();
+    await until(() => C.mh.status().panel?.playerUp === H.mh.status().localId && C.mh.status().phase === 'playing');
+    await until(() => hv.of('pupsource').length > 0);
+    expect(hv.of('pupsource').at(-1)).toEqual({ cmd: 'pupsource', kind: 'wgc', titles: TITLES, width: 1280, height: 720, fps: 24 });
+    expect(hv.of('pupsink')).toEqual([]);
+    // The client has it off: not one PuP command reached its helper.
+    expect(cv.sent.filter((c) => c.cmd.startsWith('pup'))).toEqual([]);
+    // On, at once: its own backglass to capture, and the host's laid over it while the host is up (a desktop, 2D).
+    expect(C.mh.setPupVideo('auto').pupVideo).toBe('auto');
+    expect(clientSettings.get().pupVideo).toBe('auto');
+    expect(cv.of('pupsource').at(-1)).toEqual({ cmd: 'pupsource', kind: 'wgc', titles: TITLES, width: 1280, height: 720, fps: 24 });
+    expect(cv.of('pupsink').at(-1)).toEqual({ cmd: 'pupsink', kind: 'window', over: TITLES });
+    expect(lines).toContain('match: backglass picture on (sent while you are up, theirs shown while they are) on the Match tab');
+    // Off again: both go.
+    C.mh.setPupVideo('off');
+    expect(cv.of('pupsource').at(-1)).toEqual({ cmd: 'pupsource', kind: 'none' });
+    expect(cv.of('pupsink').at(-1)).toEqual({ cmd: 'pupsink', kind: 'none' });
+    // A host whose helper answers as one from before the PuP track: said once, and it is told nothing PuP again.
+    hv.say({ event: 'error', code: 'bad_command', text: 'unknown cmd pupsource' });
+    const n = hv.of('pupsource').length + hv.of('pupsink').length;
+    C.mh.setPupVideo('auto');
+    await H.mh.leave();
+    expect(hv.of('pupsource').length + hv.of('pupsink').length).toBe(n);
+    await C.mh.leave();
+    expect(cv.of('pupsource').at(-1)).toEqual({ cmd: 'pupsource', kind: 'none' });
+    expect(cv.of('pupsink').at(-1)).toEqual({ cmd: 'pupsink', kind: 'none' });
+  }, 15_000);
+
   it('D10.3.8 (2026-11-07): theater on the ring with no native frame from the player up for 5 s: the ring is un-named (the layer draws the Electron frames), said once, theaterPath pipe; frames for 3 s name it again; nothing switches outside theater', async () => {
     // The theater-path clock and Date are faked; the sockets, the stub helper's setImmediate and `until` stay real.
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });

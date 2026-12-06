@@ -57,6 +57,8 @@ interface PcOptions {
   helloWaitMs?: number;
   forkStartMs?: number;
   forkHelloWaitMs?: number;
+  /** I11.5.2: this PC's `pup` ring as the shell gives it (null: the backglass picture is off). */
+  pupRing?: () => string | null;
 }
 
 function pc(hub: TunnelHub, id: string, o: PcOptions = {}): Pc {
@@ -78,6 +80,7 @@ function pc(hub: TunnelHub, id: string, o: PcOptions = {}): Pc {
     ...(o.helloWaitMs !== undefined ? { helloWaitMs: o.helloWaitMs } : {}),
     ...(o.forkStartMs !== undefined ? { forkStartMs: o.forkStartMs } : {}),
     ...(o.forkHelloWaitMs !== undefined ? { forkHelloWaitMs: o.forkHelloWaitMs } : {}),
+    ...(o.pupRing ? { pupRing: o.pupRing } : {}),
   });
   hosts.push(host);
   return { id, host, logs, saved, tunnel: () => hub.all.filter((t) => t.id === id).at(-1) as FakeTunnel };
@@ -609,6 +612,63 @@ describe('the fail-safes, over the real control connection', () => {
     expect(s.status().fork).toBe('none');
     expect(a.tunnel().playerPort).toBeNull();
     expect(a.logs).toContain('stream3d: a connection to the control port did not begin with hello and was closed');
+  });
+});
+
+describe('the PuP ring (I11.5.2, docs/design/pup-video.md §3)', () => {
+  it('`pup <token>` after each hello, before anything else; again on a new connection; `pup off` and back when the setting changes; what the fork says of it is logged', async () => {
+    const hub = new TunnelHub();
+    let ring: string | null = 'PUPring_ABCDEFG';
+    const a = pc(hub, 'a', { pupRing: () => ring });
+    const b = pc(hub, 'b');
+    const fa = await forkOf(a);
+    await forkOf(b);
+    const s = match([a, b]);
+    await until(() => fa.got.length >= 1);
+    expect(fa.got[0]).toBe('pup PUPring_ABCDEFG');
+    expect(a.logs).toContain("stream3d: pup PUPring_ABCDEFG told to VPX (this PC's backglass picture ring)");
+    // The watch follows as ever.
+    s.a!.setTarget('b', '1');
+    await until(() => fa.count('watch') === 1);
+    fa.say('state watching', 'pup showing 1280x720');
+    await until(() => a.logs.includes("stream3d: VPX: pup showing 1280x720 (the watched player's backglass picture)"));
+    fa.say('pup none');
+    await until(() => a.logs.includes('stream3d: VPX: pup none (no watched backglass picture now)'));
+    expect(a.logs.some((l) => l.includes('does not know'))).toBe(false);
+    // The setting goes off and on: the fork is told, once each; told nothing when nothing changed.
+    ring = null;
+    a.host.pupChanged();
+    a.host.pupChanged();
+    ring = 'PUPring_ABCDEFG';
+    a.host.pupChanged();
+    await until(() => fa.got.filter((l) => l.startsWith('pup ')).length === 3);
+    expect(fa.got.filter((l) => l.startsWith('pup '))).toEqual(['pup PUPring_ABCDEFG', 'pup off', 'pup PUPring_ABCDEFG']);
+    // The same VPX connects again: its new connection is told the ring first thing.
+    fa.close();
+    const again = await forkOf(a);
+    await until(() => again.got.length >= 1);
+    expect(again.got[0]).toBe('pup PUPring_ABCDEFG');
+  });
+
+  it('nothing with the setting off at the hello, nothing to a fork of another version, nothing in a Castcade that has no ring', async () => {
+    const hub = new TunnelHub();
+    const off = pc(hub, 'a', { pupRing: () => null });
+    const fo = await forkOf(off);
+    off.host.open({ localId: 'a', setting: 'auto', sendSignal: () => undefined });
+    const other = pc(hub, 'b', { pupRing: () => 'PUPring_ABCDEFG' });
+    const fv = await socketTo(other);
+    fv.say('hello 2 10.9.0.1.castcade 617 9f3a61c2d4e5b701 50101 and-more', 'state playing');
+    other.host.open({ localId: 'b', setting: 'auto', sendSignal: () => undefined });
+    const none = pc(hub, 'c');
+    const fn = await forkOf(none);
+    none.host.open({ localId: 'c', setting: 'auto', sendSignal: () => undefined });
+    await until(() => off.logs.some((l) => l.includes('state playing')) && none.logs.some((l) => l.includes('state playing')) && other.logs.some((l) => l.includes('version 2')));
+    other.host.pupChanged();
+    off.host.pupChanged();
+    await sleep(60);
+    expect(fo.got).toEqual([]);
+    expect(fv.got).toEqual([]);
+    expect(fn.got).toEqual([]);
   });
 });
 

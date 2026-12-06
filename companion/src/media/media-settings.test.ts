@@ -24,7 +24,7 @@ describe('media settings (D2)', () => {
   });
 
   it('round-trips and drops invalid fields to the default', () => {
-    const s = { micDeviceId: 'abc123', muted: true, turn, stun: ['stun:stun.example.org:3478'], mainBounds: { x: 10, y: 20, width: 420, height: 640 }, videoPath: 'electron' as const, videoMaxKbps: 12_000 };
+    const s = { micDeviceId: 'abc123', muted: true, turn, stun: ['stun:stun.example.org:3478'], mainBounds: { x: 10, y: 20, width: 420, height: 640 }, videoPath: 'electron' as const, videoMaxKbps: 12_000, pupVideo: 'off' as const };
     expect(readMediaSettings(writeMediaSettings(s))).toEqual(s);
     const bad = readMediaSettings(JSON.stringify({ version: 1, micDeviceId: 7, muted: 'yes', turn: { url: 'http://x', username: 'u', credential: 'c' }, stun: 'stun:x' }));
     expect(bad).toEqual(DEFAULT_MEDIA_SETTINGS);
@@ -107,6 +107,19 @@ describe('native video ceiling (D10.5, 2026-11-07)', () => {
     expect(patchMediaSettings(cur, { videoMaxKbps: 90_000 }).videoMaxKbps).toBe(5000);
     expect(patchMediaSettings(cur, { videoMaxKbps: NaN }).videoMaxKbps).toBe(5000);
     expect(JSON.parse(writeMediaSettings(cur))).toMatchObject({ videoMaxKbps: 5000 });
+  });
+});
+
+describe('the backglass picture (I11.5.2, 2026-12-06)', () => {
+  it('auto by default; auto and off are kept; anything else falls back to what was there', () => {
+    expect(DEFAULT_MEDIA_SETTINGS.pupVideo).toBe('auto');
+    expect(readMediaSettings(JSON.stringify({ version: 1 })).pupVideo).toBe('auto');
+    expect(readMediaSettings(JSON.stringify({ version: 1, pupVideo: 'off' })).pupVideo).toBe('off');
+    expect(readMediaSettings(JSON.stringify({ version: 1, pupVideo: 'on' })).pupVideo).toBe('auto');
+    const cur = { ...DEFAULT_MEDIA_SETTINGS, pupVideo: 'off' as const };
+    expect(patchMediaSettings(cur, { pupVideo: 'auto' }).pupVideo).toBe('auto');
+    expect(patchMediaSettings(cur, { pupVideo: 'yes' as never }).pupVideo).toBe('off');
+    expect(JSON.parse(writeMediaSettings(cur))).toMatchObject({ pupVideo: 'off' });
   });
 });
 
