@@ -216,6 +216,8 @@ class StatsObserver : public webrtc::RTCStatsCollectorCallback {
         s.pup.bytes_sent = o->bytes_sent.value_or(0);
         s.pup.header_bytes_sent = o->header_bytes_sent.value_or(0);
         s.pup.frames_sent = o->frames_sent.value_or(0);
+        s.pup.frames_encoded = o->frames_encoded.value_or(0);
+        s.pup.total_encode_time_s = o->total_encode_time.value_or(0);
         s.pup.out_width = o->frame_width.value_or(0);
         s.pup.out_height = o->frame_height.value_or(0);
         s.pup.out_codec = codec_of(o->codec_id);
@@ -257,6 +259,7 @@ class StatsObserver : public webrtc::RTCStatsCollectorCallback {
         s.pup.bytes_received = i->bytes_received.value_or(0);
         s.pup.header_bytes_received = i->header_bytes_received.value_or(0);
         s.pup.frames_decoded = i->frames_decoded.value_or(0);
+        s.pup.total_decode_time_s = i->total_decode_time.value_or(0);
         s.pup.in_width = i->frame_width.value_or(0);
         s.pup.in_height = i->frame_height.value_or(0);
         s.pup.in_codec = codec_of(i->codec_id);
@@ -919,16 +922,25 @@ bool Peer::AddPupTrack(std::string* error) {
     pup_rx_ = std::make_unique<PupReceiveSink>(pf_.pup_sink());
     pup_rx_track_->AddOrUpdateSink(pup_rx_.get(), webrtc::VideoSinkWants());
   }
+  pup_ready_ = true;
   return true;
 }
 
 void Peer::SetPupActive(bool on) {
-  if (!pup_sender_ || closed_) return;
-  webrtc::RtpParameters p = pup_sender_->GetParameters();
+  // The session calls this from the stdin thread and from the PuP source's thread; before AddPupTrack is done the
+  // session's own call after Start() carries the state.
+  if (!pup_ready_ || closed_) return;
+  webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender;
+  {
+    std::lock_guard<std::mutex> l(pup_mu_);
+    sender = pup_sender_;
+  }
+  if (!sender) return;
+  webrtc::RtpParameters p = sender->GetParameters();
   if (p.encodings.empty()) return;
   if (p.encodings[0].active == on) return;
   p.encodings[0].active = on;
-  auto e = pup_sender_->SetParameters(p);
+  auto e = sender->SetParameters(p);
   if (!e.ok()) LogLine("peer %s: PuP SetParameters(active=%d): %s", id_.c_str(), on ? 1 : 0, e.message());
   else LogLine("peer %s: pup send %s%s", id_.c_str(), on ? "on" : "off", on && pup_mid().empty() ? " (no PuP m-line negotiated: an older helper)" : "");
 }
@@ -971,7 +983,10 @@ void Peer::Close() {
   pup_rx_track_ = nullptr;
   if (pc_) pc_->Close();
   sender_ = nullptr;
-  pup_sender_ = nullptr;
+  {
+    std::lock_guard<std::mutex> l(pup_mu_);
+    pup_sender_ = nullptr;
+  }
   pup_transceiver_ = nullptr;
   pc_ = nullptr;
   pcf_ = nullptr;

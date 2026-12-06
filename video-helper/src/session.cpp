@@ -569,6 +569,8 @@ class Session {
         u.Set("kbps", Json::Int(static_cast<int64_t>(((s.pup.bytes_sent + s.pup.header_bytes_sent) - (p.pup.bytes_sent + p.pup.header_bytes_sent)) * 8 / 1000)));
         u.Set("width", Json::Int(s.pup.out_width)).Set("height", Json::Int(s.pup.out_height));
         u.Set("codec", Json::String(s.pup.out_codec.empty() ? "VP8" : s.pup.out_codec));
+        if (s.pup.frames_encoded > p.pup.frames_encoded)
+          u.Set("enc_us", Json::Int(static_cast<int64_t>((s.pup.total_encode_time_s - p.pup.total_encode_time_s) * 1e6 / (s.pup.frames_encoded - p.pup.frames_encoded))));
         j.Set("pup", u);
       }
       ipc_.Emit(j);
@@ -603,6 +605,7 @@ class Session {
         u.Set("kbps", Json::Int(static_cast<int64_t>(((s.pup.bytes_received + s.pup.header_bytes_received) - (p.pup.bytes_received + p.pup.header_bytes_received)) * 8 / 1000)));
         u.Set("width", Json::Int(s.pup.in_width)).Set("height", Json::Int(s.pup.in_height));
         u.Set("codec", Json::String(s.pup.in_codec.empty() ? "VP8" : s.pup.in_codec));
+        u.Set("dec_us", Json::Int(static_cast<int64_t>((s.pup.total_decode_time_s - p.pup.total_decode_time_s) * 1e6 / (s.pup.frames_decoded - p.pup.frames_decoded))));
         r.Set("pup", u);
       }
       ipc_.Emit(r);

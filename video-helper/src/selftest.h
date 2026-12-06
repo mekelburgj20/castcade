@@ -25,5 +25,5 @@ int RunWindowSelftest(int seconds, bool warp);
 
 // I11.5.2 test tools (testtools.cpp; tools/drive-pup.mjs drives them): a window of the given title with changing
 // content (`--test-window`), and the consumer side of one or more rings with a per-ring summary (`--ring-watch`).
-int RunTestWindow(const std::string& title, int seconds, int width, int height, int r, int g, int b);
+int RunTestWindow(const std::string& title, int seconds, int width, int height, int r, int g, int b, bool noise);
 int RunRingWatch(const std::string& specs, int seconds);

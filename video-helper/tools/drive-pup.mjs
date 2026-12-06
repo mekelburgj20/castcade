@@ -10,6 +10,9 @@
 //        [--old <0.2.1.exe> --old-role initiator|answerer]   one side is an older helper: main video both ways, no PuP
 //        [--by-class]   the PuP titles are ["NoSuchWindow-castcade", "CastcadeTestPupWindow"]: the class-name match
 //        [--window]     B's PuP sink is the window over PUPSCREEN2 (its pupsink events are checked, not a ring)
+//        [--noise]      the test window is 1280x720 with a drifting colour field and a noise block (the PuP encoder's
+//                       cost: `enc_us` in the summary); the colour checks are skipped, the size check is 1280x720
+//        [--no-pup]     `pupsource none` on both sides (a control run for the CPU cost: the PuP checks then fail)
 //
 // Every helper runs with CASTCADE_VIDEO_LOOPBACK_ONLY=1 (loopback candidates only: a helper in a fresh build folder
 // never binds an address the Windows Firewall would ask about); an older helper must carry the same switch (the compat
@@ -31,6 +34,7 @@ const seconds = Number(opt('seconds', 15));
 const fps = Number(opt('fps', 30));
 const byClass = flag('by-class');
 const windowSink = flag('window');
+const noise = flag('noise');
 for (const e of [exe, oldExe]) if (e && !existsSync(e)) { console.error(`missing ${e}`); process.exit(2); }
 
 const t0 = Date.now();
@@ -41,7 +45,8 @@ const T = { recvA: `rA${tok}`, recvB: `rB${tok}`, pupA: `pA${tok}`, pupB: `pB${t
 const titles = byClass ? ['NoSuchWindow-castcade', 'CastcadeTestPupWindow'] : ['PUPSCREEN2'];
 
 // The test window first: the PuP sources look for it once a second.
-const win = spawn(exe, ['--test-window', 'PUPSCREEN2', '--seconds', String(seconds + 15)], { stdio: ['ignore', 'pipe', 'inherit'] });
+const win = spawn(exe, ['--test-window', 'PUPSCREEN2', '--seconds', String(seconds + 15), ...(noise ? ['--noise', '--width', '1280', '--height', '720'] : [])],
+  { stdio: ['ignore', 'pipe', 'inherit'] });
 createInterface({ input: win.stdout }).on('line', (l) => log('W', l));
 
 function helper(name, path) {
@@ -75,7 +80,7 @@ for (const h of [A, B]) {
         break;
       case 'peer': log(h.name, `peer ${ev.id} ice=${ev.ice}${ev.pair ? ` pair=${ev.pair.local?.type}<->${ev.pair.remote?.type}` : ''}`); break;
       case 'stats': {
-        const pup = ev.pup ? ` · pup ${ev.pup.dir} ${ev.pup.width}x${ev.pup.height} ${ev.pup.fps} fps ${ev.pup.kbps} kbps ${ev.pup.codec}` : '';
+        const pup = ev.pup ? ` · pup ${ev.pup.dir} ${ev.pup.width}x${ev.pup.height} ${ev.pup.fps} fps ${ev.pup.kbps} kbps ${ev.pup.codec}${ev.pup.enc_us != null ? ` enc ${ev.pup.enc_us}us` : ''}${ev.pup.dec_us != null ? ` dec ${ev.pup.dec_us}us` : ''}` : '';
         log(h.name, `stats ${ev.dir} ${ev.width}x${ev.height} ${ev.fps} fps ${ev.kbps} kbps${pup}`);
         break;
       }
@@ -97,7 +102,7 @@ function start() {
     h.send({ cmd: 'sink', kind: 'ring', token: h.name === 'A' ? T.recvA : T.recvB, width: 2048, height: 2048 });
     h.send({ cmd: 'rungs', max_kbps: 20000 });
     // An older helper answers these two with `error bad_command` and carries on (what the companion relies on).
-    h.send({ cmd: 'pupsource', kind: 'wgc', titles, width: 1280, height: 720, fps: 24 });
+    h.send(flag('no-pup') ? { cmd: 'pupsource', kind: 'none' } : { cmd: 'pupsource', kind: 'wgc', titles, width: 1280, height: 720, fps: 24 });
     if (windowSink && h === B) h.send({ cmd: 'pupsink', kind: 'window', over: ['PUPSCREEN2'] });
     else h.send({ cmd: 'pupsink', kind: 'ring', token: h.name === 'A' ? T.pupA : T.pupB });
   }
@@ -134,7 +139,7 @@ function evaluate() {
     if (h.old) continue;
     const sends = pupStats(h, 'send'), recvs = pupStats(h, 'recv');
     const avg = (a, k) => (a.length ? (a.reduce((x, s) => x + s.pup[k], 0) / a.length).toFixed(1) : '-');
-    console.log(`${h.name} pup send: ${sends.length} s, ${avg(sends, 'fps')} fps, ${avg(sends, 'kbps')} kbps, ${sends[0]?.pup.codec ?? '-'} · pup recv: ${recvs.length} s, ${avg(recvs, 'fps')} fps, ${avg(recvs, 'kbps')} kbps`);
+    console.log(`${h.name} pup send: ${sends.length} s, ${avg(sends, 'fps')} fps, ${avg(sends, 'kbps')} kbps, enc ${avg(sends, 'enc_us')} us, ${sends[0]?.pup.codec ?? '-'} · pup recv: ${recvs.length} s, ${avg(recvs, 'fps')} fps, ${avg(recvs, 'kbps')} kbps, dec ${avg(recvs, 'dec_us')} us`);
     if (o.old) {
       check(sends.length === 0 && recvs.length === 0, `${h.name}: no PuP sent to or received from the older helper`);
       if (!(windowSink && h === B)) {
@@ -154,6 +159,11 @@ function evaluate() {
     }
     const p = ring(`pup:${pup}`);
     console.log(`${h.name} pup ring: ${JSON.stringify(p)}`);
+    if (noise) {
+      check(p.frames > 0, `${h.name}: pup ring got ${p.frames} frames from ${o.name}`);
+      check(p.sizes.length > 0 && p.sizes.every((s) => Number(s.split('x')[0]) <= 1280 && Number(s.split('x')[1]) <= 720), `${h.name}: pup frames within 1280x720 (${p.sizes.join(', ')})`);
+      continue;
+    }
     check(p.frames > 0 && p.other === 0, `${h.name}: pup ring got ${p.frames} frames from ${o.name}, all PuP-coloured (${p.other} not)`);
     check(p.sizes.length > 0 && p.sizes.every((s) => s === '640x360' || Number(s.split('x')[0]) < 640), `${h.name}: pup frames at the window's size or below (${p.sizes.join(', ')})`);
   }

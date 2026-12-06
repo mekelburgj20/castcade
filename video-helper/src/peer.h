@@ -95,7 +95,8 @@ struct StatsSnapshot {
   struct Pup {
     bool out = false, in = false;  // an outbound / inbound stats object exists for the PuP m-line
     uint64_t bytes_sent = 0, header_bytes_sent = 0, bytes_received = 0, header_bytes_received = 0;
-    uint32_t frames_sent = 0, frames_decoded = 0, out_width = 0, out_height = 0, in_width = 0, in_height = 0;
+    uint32_t frames_sent = 0, frames_encoded = 0, frames_decoded = 0, out_width = 0, out_height = 0, in_width = 0, in_height = 0;
+    double total_encode_time_s = 0, total_decode_time_s = 0;
     std::string out_codec, in_codec;  // "VP8" (the codec stats' mime type without "video/")
   } pup;
 };
@@ -250,6 +251,8 @@ class Peer final : public webrtc::PeerConnectionObserver, public webrtc::DataCha
   webrtc::scoped_refptr<webrtc::RtpTransceiverInterface> pup_transceiver_;
   webrtc::scoped_refptr<webrtc::VideoTrackInterface> pup_rx_track_;
   std::unique_ptr<PupReceiveSink> pup_rx_;
+  std::mutex pup_mu_;                   // pup_sender_ against Close() (SetPupActive runs on two threads)
+  std::atomic<bool> pup_ready_{false};  // AddPupTrack finished: SetPupActive (also called from the PuP source's thread) may read the above
   std::string pup_mid_;  // under mu_
   webrtc::scoped_refptr<webrtc::DataChannelInterface> dc_;
   bool remote_set_ = false;
