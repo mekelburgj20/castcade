@@ -7,6 +7,14 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The other player's last ball is in 3D** (A16.3, owner + Krobs, Die Hard Trilogy, 2026-12-05). After a player's
+  last ball, A16 kept their table unlocked for the machine's own ending (bonus, initials; up to three minutes), so their
+  fork never watched the next player's last ball and it was shown in 2D. Where every other player is shown in 3D the
+  table now follows the turn lock: the fork watches at once, and the finished game's ending waits paused under the
+  watch and plays out at the result. In 2D the window is as before.
+
 ## [0.2.57] — 2026-12-05
 
 Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.56. It is a companion-only release, for both

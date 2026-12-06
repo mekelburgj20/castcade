@@ -740,7 +740,7 @@ describe('the state stream inside a match (I11.4.2)', () => {
     expect(lineFor(H, K)).toBe('Krobs: 3D, on your own table');
   }, 40_000);
 
-  it('a finished game still ending on the machine (A16): the fork stays on its own table until the game end, with the 2D theater as before; then it watches', async () => {
+  it('a finished game still ending on the machine (A16.3): with 3D the fork watches the last player at once, and the ending waits paused until the result', async () => {
     const hub = new TunnelHub();
     const {
       seats: [H, K],
@@ -758,18 +758,20 @@ describe('the state stream inside a match (I11.4.2)', () => {
     const watches = fh!.count('watch');
     await endBall(H, 3, 3000);
     await until(() => up(K, 3));
-    await until(() => H.lines.some((l) => l.includes("my game is done and the table's own game is still on")));
-    await sleep(300);
-    // The bonus, the match animation: the ROM runs on, unlocked; the pause of a watch would freeze it before its game end.
-    expect(fh!.count('watch')).toBe(watches);
-    expect(watching(H)).toBeNull();
-    expect(existsSync(H.lock)).toBe(false);
-    expect(H.modes.at(-1)).toBe('theater');
-    // The machine's game ends: the table locks, and now the fork is sent to Krobs's table.
-    H.t.gameEnd(3000);
-    await until(() => fh!.count('watch') === watches + 1 && watching(H) === K.id(), 8000, 'the watch after the game end');
+    await until(() => H.lines.some((l) => l.includes("it waits, paused, while this PC watches in 3D")));
+    // No unlock window: Krobs's last ball is watched in 3D like the others (until 0.2.57 it was 2D until the machine's
+    // game ended, three minutes at most: owner + Krobs, Die Hard Trilogy, 2026-12-05).
+    await until(() => fh!.count('watch') === watches + 1 && watching(H) === K.id(), 8000, "the watch of Krobs's last ball");
     expect(existsSync(H.lock)).toBe(true);
     await until(() => H.modes.at(-1) === 'hidden');
+    expect(H.lines.some((l) => l.includes('the table stays unlocked until it ends'))).toBe(false);
+    // Krobs's last ball: the result calls the fork back and unlocks the table, where the ending plays out.
+    await endBall(K, 3, 2700);
+    await until(() => H.mh.status().phase === 'over');
+    await until(() => watching(H) === null && !existsSync(H.lock), 8000, 'the host on its own table at the result');
+    // Its end is that finished game's, reported as nothing.
+    H.t.gameEnd(3000);
+    await until(() => H.lines.some((l) => l.includes("the table's finished game ended; nothing reported for it")));
   }, 40_000);
 
   it('the result, the next game and the end of the series: nobody is watched between games; the next game is watched as the first was; End match leaves every fork on its own table and every table unlocked', async () => {
