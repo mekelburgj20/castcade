@@ -22,6 +22,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 
 #include "scoreboard_place.h"
 
@@ -167,6 +168,23 @@ inline PointerStepResult pointerStep(PointerHand& h, bool on, bool down) {
   h.down = down;
   r.hold = h.pressOnPanel || (on && !h.pressOffPanel);
   return r;
+}
+
+// D8.10.3.2 (layer 0.9.1): when the layer syncs input itself. A runtime reads the controllers' buttons only at
+// xrSyncActions (Virtual Desktop's copies them into its cache there; poses are read live at xrLocateSpace), and the
+// layer's set rides on the app's syncs. But VPX through OpenComposite syncs only while OpenComposite waits for both
+// hands' interaction profile (about the first 170 ms of the session), then never again: the laser moved and no trigger
+// or menu button ever did. So, while the pointer is on, the layer syncs once a frame whenever the app has been quiet
+// for more than kPointerAppQuietMs, or has never synced kPointerNeverSyncedMs after the attach. An app that syncs
+// every frame (11 ms at 90 Hz) never lets that happen, so the layer steps aside by itself when the app syncs again.
+constexpr uint64_t kPointerAppQuietMs = 250;
+constexpr uint64_t kPointerNeverSyncedMs = 2000;
+
+// `now`, `attachedAt` (the layer's set attached) and `lastAppSync` (the app's last sync; 0 = never) in ms of one clock.
+// A time later than `now` (the app's sync landed after `now` was read) counts as just now.
+inline bool pointerSelfSyncDue(uint64_t now, uint64_t attachedAt, uint64_t lastAppSync) {
+  if (lastAppSync == 0) return now > attachedAt && now - attachedAt > kPointerNeverSyncedMs;
+  return now > lastAppSync && now - lastAppSync > kPointerAppQuietMs;
 }
 
 }  // namespace castcade

@@ -42,7 +42,11 @@ cmake_minimum_required(VERSION 3.20)
 #        leave / menu; that hand's trigger is held back from VPX while its ray rests on the panel. A protocol-5
 #        companion sends no "pointer" and gets the panel exactly as 0.8.1 drew it. tools/pointer_test.exe (not shipped)
 #        checks src/pointer.h and the control's "pointer" in every build.
-project(castcade_vr_layer VERSION 0.9.0 LANGUAGES CXX)
+# 0.9.1: D8.10.3.2, the pointer's buttons on a VPX that stops syncing its input (through OpenComposite: after the
+#        session's first 170 ms): while the pointer is on and VPX has been quiet for 250 ms, the layer syncs once a frame
+#        itself, VPX's last active sets with its own, and steps aside when VPX syncs again. A 10 s diagnostic line in the
+#        log; vpxSyncs / selfSyncs / lastVpxSyncMsAgo in the session report's pointer fact. Pipe protocol stays 6.
+project(castcade_vr_layer VERSION 0.9.1 LANGUAGES CXX)
 
 # D7.3.3: which build this is, on the layer's "loaded in" log line (CI passes the tag on tag pushes, else the short sha),
 # so a VPX that kept an older dll is visible in castcade-vr-layer.log. A local build says "dev".

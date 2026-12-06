@@ -9,6 +9,22 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ### Fixed
 
+- **The other player's last ball is in 3D** (A16.3, owner + Krobs, Die Hard Trilogy, 2026-12-05). After a player's
+  last ball, A16 kept their table unlocked for the machine's own ending (bonus, initials; up to three minutes), so their
+  fork never watched the next player's last ball and it was shown in 2D. Where every other player is shown in 3D the
+  table now follows the turn lock: the fork watches at once, and the finished game's ending waits paused under the
+  watch and plays out at the result. In 2D the window is as before.
+- **The headset pointer clicks, and the left menu button opens the match menu** (D8.10.3.2, OpenXR layer 0.9.1, the
+  owner's Quest 3 through Virtual Desktop, 2026-12-05). With layer 0.9.0 the laser followed the hand but the trigger
+  never clicked and the menu button never opened the menu. VPX through OpenComposite syncs its input only in the
+  session's first 170 ms or so, and Virtual Desktop's runtime reads the buttons only at a sync (the laser's pose is read
+  live, which is why it moved). Now, while the pointer is on and VPX has not synced for 250 ms, the layer syncs input
+  itself once a frame, VPX's last active action sets with its own so VPX's controller input stays active, and steps
+  aside when VPX syncs again. `vr-layer.log` says when that starts and stops, and 10 s after the pointer comes up one
+  line counts VPX's syncs and the layer's and names the left hand's controller profile; the session report's pointer
+  fact adds `vpxSyncs`, `selfSyncs` and `lastVpxSyncMsAgo`. Pipe protocol stays 6. A long press of the left menu
+  button is Virtual Desktop's own menu; Castcade's opens on a short press. `vr-layer/src/layer.cpp` (`pointerTick`,
+  `Hook_xrSyncActions`), `vr-layer/src/pointer.h` (`pointerSelfSyncDue`, checked by `pointer_test`).
 - **The table sound sent no longer drops with "My table while I play"** (D2.8.5; the owner, 0.2.57, two PCs in 3D
   watch, Die Hard Trilogy: "we are not hearing each other's game or mechanical audio. We do hear our own though").
   "My table while I play" sets the Windows session volume of VPX, which sits before the process-loopback tap, and the

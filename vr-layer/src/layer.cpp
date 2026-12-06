@@ -51,6 +51,10 @@
 //     hand's aim ray is cast onto the panel quad (pointer.h): a laser and a dot where it lands, and CVP1 hover / click /
 //     leave / menu to the companion. Without "pointer" (a protocol-5 companion) nothing is drawn, held back or sent; the
 //     action set is still attached (it must be, before the companion can say anything) and reads nothing;
+//   - D8.10.3.2 (2026-12-05, layer 0.9.1), the pointer's buttons: VPX through OpenComposite syncs input only in the
+//     session's first 170 ms, and a runtime reads buttons only at a sync (Virtual Desktop's), so the laser moved and
+//     nothing clicked. While the pointer is on and VPX has been quiet for 250 ms, the layer syncs once a frame itself,
+//     VPX's last active sets with its own (pointerTick; pointerSelfSyncDue in pointer.h), until VPX syncs again;
 //   - never throws across the API: an exception (or, with /EHa, a structured exception) turns the layer off for the
 //     process; an OpenXR call of ours that fails turns it off for that session. Each logs once.
 #include <windows.h>
@@ -413,11 +417,24 @@ struct Session {
   // the sync hook reads the rays the frame hook writes (both on VPX's thread in practice; the lock makes it sure).
   std::atomic<bool> pointerAttached{false};
   std::atomic<bool> pointerSynced{false};
-  // When the set was attached, whether VPX has synced its input since, and whether the layer syncs its own set alone
-  // meanwhile (pointerSelfSync: only while VPX has never synced in this session; its first sync ends it for good).
+  // When the set was attached; D8.10.3.2 (0.9.1): when VPX last synced its input (GetTickCount64, 0 = never in this
+  // session) and the action sets it made active then (copied, under appSetsM), how many syncs VPX and the layer made,
+  // and whether the layer syncs input itself now (pointerSelfSyncDue: VPX quiet for 250 ms, or never synced 2 s after
+  // the attach; VPX's last active sets go with the layer's, so VPX's actions stay active), with VPX's sets or, after
+  // the runtime refused those once, its own alone. selfSyncLogs caps the start / stop lines of an app that flaps.
   std::atomic<uint64_t> attachedAt{0};
-  std::atomic<bool> appSynced{false};
+  std::atomic<uint64_t> lastAppSyncAt{0};
+  std::mutex appSetsM;
+  std::vector<XrActiveActionSet> appActiveSets;
+  std::atomic<uint32_t> appSyncs{0};
+  uint32_t selfSyncs = 0;
   bool selfSyncing = false;
+  bool selfSyncWithAppSets = true;
+  uint32_t selfSyncLogs = 0;
+  // When the pointer came up in this session (the companion asks for it and the layer's set is attached), and whether
+  // the one diagnostic line 10 s later is out.
+  uint64_t pointerUpAt = 0;
+  bool pointerDiagLogged = false;
   bool aimSpacesTried = false;
   std::array<XrSpace, 2> aimSpace{XR_NULL_HANDLE, XR_NULL_HANDLE};
   struct HandRay {
@@ -1980,7 +1997,9 @@ std::vector<Fact> sessionFacts(const Session& s) {
   }
   {
     // D8.10.3, the pointer: whether the layer's action set exists and rides with VPX's, which controller profiles VPX
-    // suggested and which carry the layer's bindings, and the profile the runtime gives each hand now.
+    // suggested and which carry the layer's bindings, and the profile the runtime gives each hand now. `syncs`: every
+    // sync whose pointer input the layer read (VPX's with the layer's set in it, and since 0.9.1 the layer's own while
+    // VPX is quiet: `selfSyncs`); `vpxSyncs` and `lastVpxSyncMsAgo` (null: never) are VPX's in this session (D8.10.3.2).
     std::string current[2];
     XrPath hand[2] = {XR_NULL_PATH, XR_NULL_PATH};
     std::string state;
@@ -1995,6 +2014,8 @@ std::vector<Fact> sessionFacts(const Session& s) {
       holds = g_ptr.holds.size();
       syncs = g_ptr.syncs, failures = g_ptr.syncFailures;
     }
+    const uint64_t lastVpx = s.lastAppSyncAt.load(), nowMs = GetTickCount64();
+    const std::string vpxAgo = lastVpx == 0 ? "" : std::to_string(nowMs > lastVpx ? nowMs - lastVpx : 0);
     for (size_t e = 0; e < 2; e++) {
       XrInteractionProfileState ps{XR_TYPE_INTERACTION_PROFILE_STATE};
       if (s.pointerAttached && s.next.getCurrentInteractionProfile && hand[e] != XR_NULL_PATH &&
@@ -2010,11 +2031,14 @@ std::vector<Fact> sessionFacts(const Session& s) {
         "{\"actionSet\":" + jstr(state) + ",\"vpxProfiles\":" + strs(app) + ",\"merged\":" + strs(merged) + ",\"refused\":" + strs(refused) +
             ",\"ownSuggested\":" + strs(own) + ",\"vpxActionsHeldBack\":" + std::to_string(holds) + ",\"attached\":" + (s.pointerAttached ? "true" : "false") +
             ",\"synced\":" + (s.pointerSynced ? "true" : "false") + ",\"syncs\":" + std::to_string(syncs) + ",\"syncFailures\":" + std::to_string(failures) +
-            ",\"profile\":{\"left\":" + (current[0].empty() ? "null" : jstr(current[0])) + ",\"right\":" + (current[1].empty() ? "null" : jstr(current[1])) + "}}",
+            ",\"vpxSyncs\":" + std::to_string(s.appSyncs.load()) + ",\"selfSyncs\":" + std::to_string(s.selfSyncs) +
+            ",\"lastVpxSyncMsAgo\":" + (vpxAgo.empty() ? "null" : vpxAgo) + ",\"profile\":{\"left\":" + (current[0].empty() ? "null" : jstr(current[0])) + ",\"right\":" + (current[1].empty() ? "null" : jstr(current[1])) + "}}",
         "pointer: action set " + state + "; VPX suggested " + joined(app, ", ", "nothing") + "; the layer's bindings ride in " + joined(merged, ", ", "none") +
             (refused.empty() ? "" : "; refused with them: " + joined(refused, ", ", "")) + (own.empty() ? "" : "; suggested by the layer alone: " + joined(own, ", ", "")) +
             "; " + std::to_string(holds) + " of VPX's actions on a trigger or the left menu button; " + (s.pointerAttached ? "attached" : "not attached") +
-            " in this session" + (s.pointerAttached ? std::string(", ") + (s.pointerSynced ? "synced" : "not synced yet") : "") +
+            " in this session" + (s.pointerAttached ? std::string(", ") + (s.pointerSynced ? "synced" : "not synced yet") : "") + "; input synced " +
+            std::to_string(syncs) + " time(s) with the layer's set (the layer's own: " + std::to_string(s.selfSyncs) + "); VPX synced " +
+            std::to_string(s.appSyncs.load()) + " time(s), " + (vpxAgo.empty() ? std::string("never") : "last " + vpxAgo + " ms ago") +
             "; the runtime's profile now: left " + (current[0].empty() ? "unknown" : current[0]) + ", right " + (current[1].empty() ? "unknown" : current[1]));
   }
   return f;
@@ -2397,31 +2421,104 @@ std::array<Session::HandRay, 2> pointerTick(Session& s, XrTime when, const Contr
   if (c.pointer && panelUp && !s.pointerAttached)
     logOnce("pointer_not_attached", "pointer: the companion asks for the pointer, but the layer's action set is not in this session (VPX attached none, or the "
                                     "runtime refused it); no laser, and VPX's input is untouched");
-  // VPX that has attached its input but never synced it in this session (it polls no controller): the layer syncs its
-  // own set alone, once a frame, after 2 s of that. Never once VPX has synced: from then on the layer only rides on
-  // VPX's syncs (a sync of the layer's own would leave VPX's actions inactive until VPX's next one).
-  if (c.pointer && s.pointerAttached && !s.appSynced && GetTickCount64() - s.attachedAt.load() > 2000) {
+  const uint64_t now = GetTickCount64();
+  const uint64_t lastApp = s.lastAppSyncAt.load();
+  // D8.10.3.2: the pointer is up in this session once the companion asks for it with the layer's set attached; 10 s
+  // later one line says whether input is being synced (the rig's proof: VPX through OpenComposite syncs only in the
+  // session's first 170 ms, and a runtime reads buttons only at a sync).
+  if (c.pointer && s.pointerAttached && s.pointerUpAt == 0) {
+    s.pointerUpAt = now;
+    logLine("pointer: the pointer is up in this session (the companion asks for it; the layer's set is attached)");
+  }
+  if (s.pointerUpAt != 0 && !s.pointerDiagLogged && now - s.pointerUpAt >= 10000) {
+    s.pointerDiagLogged = true;
+    std::string left = "unknown";
+    XrPath hand = XR_NULL_PATH;
+    {
+      std::lock_guard<std::mutex> lk(g_ptr.m);
+      hand = g_ptr.hand[0];
+    }
+    XrInteractionProfileState ps{XR_TYPE_INTERACTION_PROFILE_STATE};
+    if (s.next.getCurrentInteractionProfile && hand != XR_NULL_PATH) {
+      const XrResult r = s.next.getCurrentInteractionProfile(s.handle, hand, &ps);
+      left = XR_FAILED(r) ? "unknown (" + resultName(s.next, s.instance, r) + ")"
+             : ps.interactionProfile == XR_NULL_PATH ? "none"
+                                                    : pathText(s.next, s.instance, ps.interactionProfile);
+    }
+    logLine("pointer: 10 s after the pointer came up: VPX synced its input " + std::to_string(s.appSyncs.load()) + " time(s) in this session, the layer " +
+            std::to_string(s.selfSyncs) + " time(s) of its own; VPX's last sync " +
+            (lastApp == 0 ? std::string("never happened") : "was " + std::to_string(now > lastApp ? now - lastApp : 0) + " ms ago") +
+            "; the runtime's profile for the left hand: " + left);
+  }
+  // D8.10.3.2: the layer's set rides on VPX's syncs, but a VPX that stops syncing (through OpenComposite: after its
+  // first 170 ms) would leave the buttons frozen at that sync. So while the pointer is on, a VPX quiet for 250 ms (or
+  // never synced 2 s after the attach) has the layer sync once a frame (pointerSelfSyncDue), with VPX's last active
+  // sets beside its own: VPX's actions stay active (a sync of the layer's set alone would make them inactive). A VPX
+  // that syncs again every frame is never quiet that long, and the layer steps aside by itself.
+  const bool due = c.pointer && s.pointerAttached && pointerSelfSyncDue(now, s.attachedAt.load(), lastApp);
+  constexpr uint32_t kMaxSelfSyncLogs = 20;
+  const auto syncLog = [&](const std::string& line) {
+    if (s.selfSyncLogs < kMaxSelfSyncLogs) {
+      s.selfSyncLogs++;
+      logLine(line);
+    } else {
+      logOnce("pointer_self_sync_log_limit", "pointer: VPX keeps stopping and starting its input syncs; further changes are not logged");
+    }
+  };
+  if (due) {
     XrActionSet ours = XR_NULL_HANDLE;
     {
       std::lock_guard<std::mutex> lk(g_ptr.m);
       ours = g_ptr.set;
     }
-    XrActiveActionSet active{ours, XR_NULL_PATH};
+    std::vector<XrActiveActionSet> sets;
+    if (s.selfSyncWithAppSets) {
+      std::lock_guard<std::mutex> lk(s.appSetsM);
+      sets = s.appActiveSets;
+    }
+    sets.push_back({ours, XR_NULL_PATH});
     XrActionsSyncInfo si{XR_TYPE_ACTIONS_SYNC_INFO};
-    si.countActiveActionSets = 1;
-    si.activeActionSets = &active;
-    const XrResult r = s.next.syncActions(s.handle, &si);
+    si.countActiveActionSets = static_cast<uint32_t>(sets.size());
+    si.activeActionSets = sets.data();
+    XrResult r = s.next.syncActions(s.handle, &si);
+    if (XR_FAILED(r) && sets.size() > 1) {
+      // One of VPX's sets may be gone (OpenComposite's probe set, say): from now on the layer's set alone.
+      s.selfSyncWithAppSets = false;
+      logLine("pointer: the runtime refused the layer's sync with VPX's last active sets (" + resultName(s.next, s.instance, r) +
+              "); the layer syncs its own set alone from now on");
+      XrActiveActionSet alone{ours, XR_NULL_PATH};
+      si.countActiveActionSets = 1;
+      si.activeActionSets = &alone;
+      r = s.next.syncActions(s.handle, &si);
+    }
     if (!s.selfSyncing) {
       s.selfSyncing = true;
-      logLine("pointer: VPX has not synced its input in this session; the layer syncs its own set alone until VPX does (" + resultName(s.next, s.instance, r) + ")");
+      const std::string quiet = lastApp == 0 ? "VPX has not synced its input since the layer's set was attached " + std::to_string(now - s.attachedAt.load()) + " ms ago"
+                                             : "VPX has not synced its input for " + std::to_string(now - lastApp) + " ms";
+      syncLog("pointer: " + quiet + "; the layer syncs input once a frame (VPX's last active sets with its own) until VPX syncs again (" +
+              resultName(s.next, s.instance, r) + ")");
     }
     if (XR_SUCCEEDED(r)) {
+      s.selfSyncs++;
       s.pointerSynced = true;
       pointerAfterSync(s, r);
+    } else {
+      g_holdBits.store(0);
+      {
+        std::lock_guard<std::mutex> lk(g_ptr.m);
+        g_ptr.syncFailures++;
+      }
+      logOnce("pointer_self_sync_refused", "pointer: the runtime refused the layer's own sync (" + resultName(s.next, s.instance, r) + "); no click while that holds");
     }
-  } else if (s.selfSyncing && s.appSynced) {
+  } else if (s.selfSyncing) {
     s.selfSyncing = false;
-    logLine("pointer: VPX syncs its input now; the layer's set rides on VPX's syncs");
+    if (c.pointer && s.pointerAttached) {
+      syncLog("pointer: VPX syncs its input again (the layer made " + std::to_string(s.selfSyncs) + " sync(s) of its own so far); the layer's set rides on VPX's syncs");
+    } else {
+      // The pointer is off: nothing of VPX's is held back any more (VPX may not sync to hear it from pointerAfterSync).
+      g_holdBits.store(0);
+      syncLog("pointer: the pointer is off; the layer stops syncing input of its own");
+    }
   }
   const bool live = c.pointer && panelUp && s.pointerAttached && s.pointerSynced;
   if (live) {
@@ -2471,7 +2568,6 @@ std::array<Session::HandRay, 2> pointerTick(Session& s, XrTime when, const Contr
     s.ray = rays;
     int a = s.activeHand == 0 ? 0 : 1;
     if (!rays[a].on && rays[1 - a].on) a = 1 - a, s.activeHand = a;
-    const uint64_t now = GetTickCount64();
     if (rays[a].on) {
       const float u = clamp01(rays[a].u), v = clamp01(rays[a].v);
       // At most 30 a second, and only when the ray moved more than a few of the page's pixels (a hand never holds still).
@@ -3095,7 +3191,13 @@ XrResult XRAPI_CALL Hook_xrSyncActions(XrSession session, const XrActionsSyncInf
   const Next n = s ? s->next : anyNext();
   if (!n.syncActions) return XR_ERROR_HANDLE_INVALID;
   if (!s || !s->pointerAttached || g_disabled.load() || !info || (info->countActiveActionSets > 0 && !info->activeActionSets)) return n.syncActions(session, info);
-  s->appSynced = true;
+  // D8.10.3.2: when VPX synced and what it made active, for the layer's own syncs while VPX is quiet (pointerTick).
+  s->lastAppSyncAt = GetTickCount64();
+  s->appSyncs++;
+  {
+    std::lock_guard<std::mutex> lk(s->appSetsM);
+    s->appActiveSets.assign(info->activeActionSets, info->activeActionSets + info->countActiveActionSets);
+  }
   XrActionSet ours = XR_NULL_HANDLE;
   {
     std::lock_guard<std::mutex> lk(g_ptr.m);

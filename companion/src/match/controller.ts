@@ -366,6 +366,15 @@ export interface MatchControllerOptions {
    */
   highScoreQualifies?: (score: number) => boolean;
   /**
+   * A16.3: does this PC show every other player in 3D on its own table (the Castcade VPX build, `watch3d` auto, each
+   * connection up in 3D)? Asked once, when this player's last ball of a game is reported while the table's own game
+   * runs on. True: no A16 unlock window: the table follows the turn lock, so the fork watches the player up at once and
+   * the finished game's ending (bonus, match animation, initials) waits paused under the watch, then plays out when
+   * the table is this player's again (the result). Absent, or false: A16's window as before (2D, where a locked table
+   * would leave the initials prompt unanswerable in sight of a flat picture).
+   */
+  spentWatched?: () => boolean;
+  /**
    * A17 step 7: a sentence of the lobby's for this player (the answer to something they asked: a start that was
    * refused, a start that was taken away). It is on the panel's line for a while; the shell keeps it for the Match tab.
    */
@@ -2640,6 +2649,19 @@ export class MatchController {
   private noteMyGameDone(): void {
     if (this.spentTableGame || !this.tableGameRunning || !this.myGameDone()) return;
     this.spentTableGame = true;
+    // A16.3 (owner, Die Hard Trilogy with Krobs, 2026-12-05: "every ball 3 that Krobs started, it switched back to 2D
+    // mode ... after a long while it switched back to 3D"): with 3D the window cost the other player's whole last ball
+    // in 2D (the machine's ending ran 69 s once, past the 180 s cap the next game). The watch pauses that ending instead.
+    let watched: boolean;
+    try {
+      watched = this.opts.spentWatched?.() ?? false;
+    } catch {
+      watched = false;
+    }
+    if (watched) {
+      this.opts.log("match: my game is done and the table's own game is still on (bonus, initials): it waits, paused, while this PC watches in 3D, and plays out when the table is mine again");
+      return;
+    }
     this.spentUnlock = true;
     if (this.spentTimer !== null) this.opts.clearTimeout(this.spentTimer);
     this.spentTimer = this.opts.setTimeout(() => {

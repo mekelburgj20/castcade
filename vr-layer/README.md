@@ -9,7 +9,8 @@ screen). Since 0.7.0 (D8.12) it also draws the **scoreboard**, a small quad in h
 the room since 0.8.0 (D8.12.3), or head-locked in a top corner of the view as 0.7.0 drew it ("The scoreboard" below);
 since 0.8.1 (D8.12.3.2) a board in the room that ends up out of view puts itself back. Since 0.9.0 (D8.10.3) the
 headset's **controllers point at the panel**: a thin laser from the hand whose ray is on it, and the trigger clicks
-there ("The pointer" below). The companion side is
+there ("The pointer" below; since 0.9.1, D8.10.3.2, the buttons work on a VPX that stops syncing its input). The
+companion side is
 `companion/src/media/vr-layer.ts`; it registers the layer and feeds it over a named pipe.
 
 Why a layer and not the SteamVR helper (`vr-overlay/`): on the owner's rig and Krobs', VPX
@@ -34,7 +35,7 @@ reading of the control's `scoreboard` object and, since 0.8.1, the rule that put
 poses count as out of view, and the hold). A failed check fails the build. It is never shipped, like `ring_feed.exe`.
 Since 0.9.0 (D8.10.3) it also makes and runs `pointer_test.exe` (`tools/pointer_test.cpp`): where a hand's ray lands on
 the panel, the laser's pose, which trigger press is a click and when VPX must not see the trigger (`src/pointer.h`), and
-the control's `pointer` key.
+the control's `pointer` key; since 0.9.1 (D8.10.3.2) also when the layer syncs input itself (`pointerSelfSyncDue`).
 
 Static CRT (`/MT`), `/O2` with link-time code generation. CI (`.github/workflows/vr-layer.yml`) is the build of record:
 it uploads the three files as the artifact `castcade-vr-layer-win-x64` on every change here, and on a `v*` tag attaches
@@ -382,7 +383,7 @@ control says `"anchor": "room"` (the companion's default); without the key it is
   the tracked flag at all (without it the board never moves by itself, and the log says so once), and what it
   reports for a headset that was taken off between turns are for a headset to show.
 
-## The pointer (layer 0.9.0, D8.10.3)
+## The pointer (layer 0.9.0, D8.10.3; 0.9.1, D8.10.3.2)
 
 The owner after the lobby night of 2026-12-03: "when in VR, I want to easily start the match. Can we use the Quest
 controllers to click start match and other menu items?" Until 0.9.0 the in-game menu was worked with two keys (the
@@ -395,7 +396,9 @@ pressed with the dot on the panel is a click there. The companion turns `u, v` i
 chooses it, a volume line has − and + either side of its value, and ▲ / ▼ MORE bring the lines out of sight in. A
 question (Leave lobby, Start anyway) is answered by clicking its line again, as the choose key answers it. A click on
 the panel with no menu open opens the menu. The left controller's menu button opens and closes the menu (and so brings
-up the panel during a turn that is not this player's, when the panel is not on screen). Nothing is drawn while the panel
+up the panel during a turn that is not this player's, when the panel is not on screen); it acts on the press, so a short
+press is enough. On a Quest through Virtual Desktop a long press of that button is Virtual Desktop's own menu, not
+Castcade's: press and let go. Nothing is drawn while the panel
 is not on screen (the player's own turn, theater): there the controllers are VPX's alone.
 
 **How.** The layer adds one action set of its own (`castcade_pointer`) to VPX's session: `castcade_aim` (each hand's
@@ -408,8 +411,14 @@ action sets once per session, and OpenComposite does both for VPX, so the layer 
   never suggested gets the layer's own call at the attach. The merged call refused → VPX's own goes alone (no pointer
   on that profile, VPX untouched);
 - `xrAttachSessionActionSets`: the layer's set is appended to VPX's one attach; refused → VPX's alone;
-- `xrSyncActions`: the layer's set is appended to every sync of VPX's (refused → VPX's alone); a VPX that has not synced
-  after 2 s of frames has the layer sync its own set alone until VPX does;
+- `xrSyncActions`: the layer's set is appended to every sync of VPX's (refused → VPX's alone). A runtime reads the
+  controllers' buttons only at a sync (Virtual Desktop's copies them into its cache there; a pose is read live at
+  `xrLocateSpace`, which is why the laser moved in 0.9.0 while nothing clicked), and VPX through OpenComposite syncs only
+  while OpenComposite waits for both hands' interaction profile, the session's first 170 ms or so, then never again. So
+  since 0.9.1 (D8.10.3.2), while the pointer is on, a VPX that has not synced for 250 ms (or has never synced 2 s after
+  the attach) has the layer sync once a frame itself, with VPX's last active sets beside its own so VPX's actions stay
+  active (refused → its own set alone from then on); a VPX that syncs again every frame is never that quiet, and the
+  layer steps aside by itself (`pointerSelfSyncDue` in `src/pointer.h`);
 - `xrGetActionStateBoolean` / `Float`: VPX's actions bound to a trigger read as let go while that hand's ray is on the
   panel (VPX's actions on the left menu button, while the pointer is on). Which of VPX's actions are on a trigger or the
   menu button the layer learnt from VPX's own suggestions.
@@ -425,12 +434,21 @@ VPX for as long as the pointer is on (it is Castcade's menu button then); the ri
 **The log and the session report.** `vr-layer.log` says `pointer: the layer's action set is made`, which of VPX's
 profiles carry its bindings (`pointer: VPX's bindings for /interaction_profiles/oculus/touch_controller carry the
 layer's`), `pointer: the layer's action set is attached to this session beside VPX's N`, `pointer: the first laser on
-the panel in this process`, and one line per click (`pointer: click at 0.512, 0.311 of the panel (right hand)`). The
-session report's `pointer` fact has the set's state, VPX's profiles, the merged and refused ones, VPX's actions held
-back, whether the set is attached and synced, and the current interaction profile of each hand.
+the panel in this process`, and one line per click (`pointer: click at 0.512, 0.311 of the panel (right hand)`) and per
+press of the left menu button (`pointer: the left menu button (the match menu)`). Since 0.9.1: `pointer: the pointer is
+up in this session`, then once VPX has gone quiet `pointer: VPX has not synced its input for N ms; the layer syncs input
+once a frame …` (and `pointer: VPX syncs its input again …` if it does), and 10 s after the pointer came up one line
+`pointer: 10 s after the pointer came up: VPX synced its input A time(s) in this session, the layer B time(s) of its own;
+VPX's last sync was N ms ago; the runtime's profile for the left hand: …`. On a rig like the owner's, A stays small (the
+first 170 ms), B grows by one a frame and the profile is `/interaction_profiles/oculus/touch_controller`. The session
+report's `pointer` fact has the set's state, VPX's profiles, the merged and refused ones, VPX's actions held back,
+whether the set is attached and synced, `syncs` (every sync whose pointer input the layer read, VPX's and its own),
+`selfSyncs`, `vpxSyncs` and `lastVpxSyncMsAgo` (null: never), and the current interaction profile of each hand.
 
-**Not seen in a headset yet** (0.9.0): whether Virtual Desktop's runtime (through OpenComposite) takes the layer's
-bindings in VPX's call and the set in VPX's attach is the rig test, WORK D8.10.3.1.
+**Seen in a headset** (0.9.0, 2026-12-05, the owner's Quest 3 through Virtual Desktop and OpenComposite): the runtime
+takes the layer's bindings in VPX's call and the set in VPX's attach, the session is focused and the laser follows the
+hand, but neither the trigger nor the menu button did anything, because VPX stopped syncing after its first 170 ms (the
+fix is 0.9.1 above). **Not seen yet** (0.9.1): the click and the menu button in the headset, WORK D8.10.3.2.
 
 ## The rings (layer 0.6.0, D10.2)
 
