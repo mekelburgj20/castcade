@@ -16,13 +16,18 @@
  *     companion closes the pipe the same way, and the helper's `--state` file covers a helper that was killed itself;
  *   - D2.10 (2026-11-05): `level(pid, percent)` / `unlevel()` set and restore the session volume of that VPX's tree
  *     (helper 0.2.0's `level` / `unlevel`); the same difference-only sync and restart replay. A helper that does not
- *     know the command (0.1.0 answers `error unknown_command level`) is told once in the log and asked no more.
+ *     know the command (0.1.0 answers `error unknown_command level`) is told once in the log and asked no more;
+ *   - D2.8.5 (2026-12-05): the session volume sits before the tap, so a level lowered what the others heard as well
+ *     (amplitude v², table-sound-stats.ts). Once the helper says `leveled`, the frames go out scaled by `tapGainFor`
+ *     of that level, so the others get the table at 100 %; a line per turn (and every 30 s) says what was tapped and
+ *     sent (`tapLine`).
  * Nothing here ever blocks a match: every failure is a status.
  */
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { TableAudioStatus } from './match-media-types.js';
+import { createTapMeter, scalePcm, tapGainFor } from './table-sound-stats.js';
 
 export const AUDIO_HELPER_EXE = 'castcade-audio.exe';
 export const AUDIO_FRAME_MAGIC = 'CAU1';
@@ -205,6 +210,8 @@ export function createTableAudioHelper(opts: TableAudioHelperOptions): TableAudi
   let toldLevel: TableAudioLevel | null = null;
   /** D2.10: the helper answered `error unknown_command level` (a 0.1.0 helper): asked no more this run. */
   let levelUnavailable = false;
+  /** D2.8.5: the percent the helper said it set (`leveled`), which the frames' gain undoes; null: none in force. */
+  let appliedPercent: number | null = null;
   let helperVersion: string | null = null;
   let child: ChildProcess | null = null;
   let ready = false;
@@ -219,6 +226,12 @@ export function createTableAudioHelper(opts: TableAudioHelperOptions): TableAudi
   let tapping = false;
   let current: TableAudioStatus = { helper: gaveUp ? 'unavailable' : 'ready', reason: gaveUp, muted: false, tapping: false };
   let missingSaid = false;
+  /** D2.8.5: what was tapped and sent, for the per-turn line. */
+  const meter = createTapMeter(now());
+  const meterEnd = (): void => {
+    const line = meter.end(now());
+    if (line) opts.log(line);
+  };
 
   const computed = (): TableAudioStatus => ({
     helper: gaveUp ? 'unavailable' : 'ready',
@@ -268,6 +281,7 @@ export function createTableAudioHelper(opts: TableAudioHelperOptions): TableAudi
         ready = true;
         told = { ...NOTHING };
         toldLevel = null;
+        appliedPercent = null;
         helperVersion = a ?? null;
         opts.log(`audio: helper ${helperVersion ?? '(no version)'} ready`);
         sync();
@@ -296,14 +310,18 @@ export function createTableAudioHelper(opts: TableAudioHelperOptions): TableAudi
       case 'tap-off':
         if (tapping) opts.log('audio: tap off');
         tapping = false;
+        meterEnd();
         break;
       case 'leveled': {
         const n = Number(b);
+        // No session levelled yet (VPX opens them lazily; the helper rescans): what is tapped is still at 100 %.
+        if (toldLevel && Number(a) === toldLevel.pid) appliedPercent = n > 0 ? toldLevel.percent : null;
         opts.log(`audio: my table at ${toldLevel?.percent ?? '?'} % (VPX pid ${Number(a)}, ${n} session${n === 1 ? '' : 's'})`);
         break;
       }
       case 'unleveled': {
         const n = Number(b);
+        appliedPercent = null;
         opts.log(`audio: my table back to its own volume (VPX pid ${Number(a)}, ${n} session${n === 1 ? '' : 's'})`);
         break;
       }
@@ -320,10 +338,12 @@ export function createTableAudioHelper(opts: TableAudioHelperOptions): TableAudi
         if (tapUnavailable === null) opts.log(`audio: sending table sound is unavailable here (${a ?? 'unknown'}); muting still works`);
         tapUnavailable = a ?? 'unknown';
         tapping = false;
+        meterEnd();
         break;
       case 'tap-error': {
         opts.log(`audio: tap error: ${a ?? 'unknown'}`);
         tapping = false;
+        meterEnd();
         // Told nothing now: the next sync (in a while) asks again if the tap is still wanted.
         told = { ...told, tapPid: null };
         if (!tapRetry) {
@@ -359,13 +379,19 @@ export function createTableAudioHelper(opts: TableAudioHelperOptions): TableAudi
       if (child !== c) return;
       if (o.kind === 'frame') {
         if (!tapping) return;
+        // D2.8.5: the table at 100 %, whatever this player hears of it.
+        const gain = tapGainFor(appliedPercent);
+        const sent = scalePcm(o.pcm, gain);
+        meter.add(o.pcm, sent, appliedPercent, gain);
         for (const l of [...frameListeners]) {
           try {
-            l(o.pcm);
+            l(sent);
           } catch {
             // a listener's fault is its own
           }
         }
+        const line = meter.due(now());
+        if (line) opts.log(line);
       } else if (o.kind === 'line') {
         if (o.text.startsWith('ready')) sawReady = true;
         onLine(o.text);
@@ -385,9 +411,11 @@ export function createTableAudioHelper(opts: TableAudioHelperOptions): TableAudi
       ready = false;
       told = { ...NOTHING };
       toldLevel = null;
+      appliedPercent = null;
       mutedPid = null;
       mutedCount = 0;
       tapping = false;
+      meterEnd();
       if (stopping) {
         emit();
         return;

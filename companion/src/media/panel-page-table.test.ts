@@ -6,7 +6,8 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import type { PanelState } from './match-media-types.js';
-import { createTableRing, outgoingSdp, PANEL_CHANNELS, panelPageHtml, TABLE_AUDIO_STREAM_ID, TABLE_RING, tablePlays, tableWorkletSource, trackRole, VOLUME_NOTE_MS } from './panel-page.js';
+import { createTableRing, levelWords, outgoingSdp, PANEL_CHANNELS, panelPageHtml, STATS_MS, TABLE_AUDIO_STREAM_ID, TABLE_RING, tableHeardText, tableInLine, tableOutLine, tablePlays, tableRtpDelta, tableRtpOf, tableWorkletSource, trackRole, VOLUME_NOTE_MS } from './panel-page.js';
+import { TABLE_LOG_MS } from './table-sound-stats.js';
 
 const state = (o: Partial<PanelState> = {}): PanelState => ({
   playerUp: 'krobs',
@@ -122,6 +123,65 @@ describe('table sound helpers (D2.8)', () => {
   });
 });
 
+describe('table sound lines (D2.8.5)', () => {
+  const inbound = (trackIdentifier: string, packetsReceived: number, totalAudioEnergy: number, totalSamplesDuration: number) => ({ type: 'inbound-rtp', kind: 'audio', trackIdentifier, packetsReceived, totalAudioEnergy, totalSamplesDuration });
+
+  it("tableRtpOf: the table track's inbound-rtp by track id, else the only one; out: the media source and its outbound-rtp", () => {
+    const voice = inbound('voice', 10, 1, 1);
+    const table = inbound('tbl', 500, 0.05, 10);
+    expect(tableRtpOf([voice, table, { type: 'inbound-rtp', kind: 'video', trackIdentifier: 'tbl' }], 'tbl', 'in')).toEqual({ packets: 500, energy: 0.05, duration: 10 });
+    expect(tableRtpOf([table], 'other-id', 'in')).toEqual({ packets: 500, energy: 0.05, duration: 10 }); // a receiver's own report
+    expect(tableRtpOf([voice, table], 'other-id', 'in')).toBeNull(); // two and neither matches: not guessed
+    expect(tableRtpOf([], 'tbl', 'in')).toBeNull();
+    const ms = { type: 'media-source', kind: 'audio', id: 'ms1', trackIdentifier: 'tbl', totalAudioEnergy: 0.1, totalSamplesDuration: 10 };
+    const out = { type: 'outbound-rtp', kind: 'audio', mediaSourceId: 'ms1', packetsSent: 499 };
+    const voiceOut = { type: 'outbound-rtp', kind: 'audio', mediaSourceId: 'ms0', packetsSent: 7 };
+    expect(tableRtpOf([voiceOut, ms, out, { type: 'media-source', kind: 'audio', id: 'ms0', trackIdentifier: 'mic' }], 'tbl', 'out')).toEqual({ packets: 499, energy: 0.1, duration: 10 });
+    expect(tableRtpOf([ms], 'tbl', 'out')).toEqual({ packets: 0, energy: 0.1, duration: 10 });
+    expect(tableRtpOf([{ type: 'codec' }], 'tbl', 'out')).toBeNull();
+  });
+
+  it('tableRtpDelta: packets and the mean level of the window; a counter that went back is a new connection', () => {
+    const d = tableRtpDelta({ packets: 600, energy: 10 * 10 ** -2.3 + 1, duration: 11 }, { packets: 100, energy: 1, duration: 1 })!;
+    expect(d.packets).toBe(500);
+    expect(d.dbfs).toBeCloseTo(-23, 6);
+    expect(tableRtpDelta({ packets: 600, energy: 1, duration: 11 }, { packets: 600, energy: 1, duration: 11 })).toEqual({ packets: 0, energy: 0, duration: 0, dbfs: null });
+    expect(tableRtpDelta({ packets: 50, energy: 0, duration: 1 }, { packets: 900, energy: 3, duration: 30 })).toEqual({ packets: 50, energy: 0, duration: 1, dbfs: -Infinity });
+    expect(tableRtpDelta(null, { packets: 1, energy: 0, duration: 0 })).toBeNull();
+  });
+
+  it('levelWords, tableHeardText: the level and whether it plays, in words', () => {
+    expect(levelWords(-23.4)).toBe('level -23 dBFS');
+    expect(levelWords(-Infinity)).toBe('silent (below -90 dBFS)');
+    expect(levelWords(-95)).toBe('silent (below -90 dBFS)');
+    expect(levelWords(null)).toBe('level not measured');
+    const p = { hear: true, via: 'gain' as const, gain: 0.5, ctxState: 'running', paused: false, muted: true };
+    expect(tableHeardText(p)).toBe('playing at 50 %');
+    expect(tableHeardText({ ...p, gain: 2.5 })).toBe('playing at 250 %');
+    expect(tableHeardText({ ...p, hear: false })).toBe('not played: their table sound is switched off on this PC');
+    expect(tableHeardText({ ...p, ctxState: 'suspended' })).toBe('not played: the audio engine is suspended');
+    expect(tableHeardText({ ...p, paused: true })).toBe('not played: its element is paused');
+    expect(tableHeardText({ ...p, gain: 0 })).toBe('not played: their table sound is at 0 %');
+    expect(tableHeardText({ ...p, via: 'none' })).toBe('not played: no player for it yet');
+    expect(tableHeardText({ ...p, via: 'element', muted: false, gain: 2 })).toBe('playing at 100 % (element)');
+    expect(tableHeardText({ ...p, via: 'element', muted: true })).toBe('not played: its element is muted');
+  });
+
+  it("tableInLine, tableOutLine: the receiver's and the sender's lines", () => {
+    const play = 'playing at 50 %';
+    expect(tableInLine('Krobs', { track: true, packets: 1234, dbfs: -23.2, seconds: 10 }, play, false)).toBe('table sound from Krobs: level -23 dBFS, 1234 packets in 10 s, playing at 50 %');
+    expect(tableInLine('Krobs', { track: true, packets: 0, dbfs: null, seconds: 10 }, play, false)).toBe('table sound from Krobs: no packets in 10 s; playing at 50 %');
+    expect(tableInLine('Krobs', { track: false, packets: null, dbfs: null, seconds: 10 }, play, false)).toBe('table sound from Krobs: no table track on the connection; playing at 50 %');
+    expect(tableInLine('Krobs', { track: true, packets: null, dbfs: null, seconds: 10 }, play, true)).toBe('table sound from Krobs, turn over: no stats from the connection; playing at 50 %');
+    expect(tableOutLine({ frames: 3000, dropped: 0, why: null, seconds: 30, dbfs: -21.4, peers: [{ name: 'Krobs', packets: 1500 }, { name: 'Chuck', packets: null }] }, false)).toBe(
+      'table sound sent: 3000 frames from the companion in 30 s, level -21 dBFS into the encoder, packets Krobs 1500, Chuck not measured',
+    );
+    expect(tableOutLine({ frames: 10, dropped: 2, why: 'not sending', seconds: 1, dbfs: null, peers: [] }, true)).toBe(
+      'table sound sent this turn: 10 frames from the companion in 1 s, 2 dropped (not sending), level not measured into the encoder, no connection to send on',
+    );
+  });
+});
+
 // ---- the page script on fakes ----
 
 let nextId = 0;
@@ -193,7 +253,12 @@ interface Sender {
   replaceTrack(t: FakeTrack | null): Promise<void>;
   getParameters(): { encodings: unknown[] };
   setParameters(): Promise<void>;
+  /** D2.8.5: this sender's own report (`stats`, set by a test). */
+  stats: unknown[];
+  getStats(): Promise<Map<string, unknown>>;
 }
+
+const report = (entries: unknown[]): Map<string, unknown> => new Map(entries.map((e, i) => [String(i), e]));
 
 class FakePeerConnection {
   static all: FakePeerConnection[] = [];
@@ -208,6 +273,11 @@ class FakePeerConnection {
   closed = false;
   /** What the next local offer's SDP says (the test writes the table stream's id into it). */
   offerSdp = 'offer-sdp';
+  /** D2.8.5: a receiver's own report per received track (set by a test). */
+  receiverStats = new Map<FakeTrack, unknown[]>();
+  getReceivers(): Array<{ track: FakeTrack; getStats(): Promise<Map<string, unknown>> }> {
+    return [...this.receiverStats.keys()].map((track) => ({ track, getStats: async () => report(this.receiverStats.get(track) ?? []) }));
+  }
   constructor(readonly config: unknown) {
     FakePeerConnection.all.push(this);
   }
@@ -226,6 +296,8 @@ class FakePeerConnection {
       },
       getParameters: () => ({ encodings: [{}] }),
       setParameters: async () => undefined,
+      stats: [],
+      getStats: async () => report(s.stats),
     };
     this.senders.push(s);
     return s;
@@ -275,6 +347,9 @@ interface FakeNode {
 
 class FakeAudioContext {
   static all: FakeAudioContext[] = [];
+  /** D2.8.5: whether this engine has AnalyserNodes (a test turns them on), and the level each one reads. */
+  static analysers = false;
+  static analyserLevel = 0;
   state = 'running';
   dest = { channelCount: 1, stream: new FakeStream([new FakeTrack('audio')], '{tbl-stream}') };
   destination = { kind: 'destination' };
@@ -317,8 +392,29 @@ class FakeAudioContext {
       this.modules.push(url);
     },
   };
+  analyserNodes: Array<FakeNode & { fftSize: number }> = [];
   constructor(readonly opts: unknown) {
     FakeAudioContext.all.push(this);
+    if (FakeAudioContext.analysers) {
+      (this as unknown as { createAnalyser: () => unknown }).createAnalyser = () => {
+        const a = {
+          fftSize: 32,
+          to: null as unknown,
+          disconnected: false,
+          connect(to: unknown) {
+            a.to = to;
+          },
+          disconnect() {
+            a.disconnected = true;
+          },
+          getFloatTimeDomainData(buf: Float32Array) {
+            for (let i = 0; i < buf.length; i++) buf[i] = i % 2 ? -FakeAudioContext.analyserLevel : FakeAudioContext.analyserLevel / 2;
+          },
+        };
+        this.analyserNodes.push(a);
+        return a;
+      };
+    }
   }
   createMediaStreamDestination() {
     return this.dest;
@@ -382,6 +478,8 @@ function loadPage(audio = true) {
   FakeWorkletNode.last = null;
   FakeAudio.all = [];
   const url = { createObjectURL: () => 'blob:castcade-table' };
+  // D2.8.5: the page's intervals, run by the test (`tick`).
+  const intervals: Array<{ fn: () => void; ms: number }> = [];
   const run = new Function(
     'require',
     'document',
@@ -404,7 +502,10 @@ function loadPage(audio = true) {
     FakeStream,
     FakePeerConnection,
     FakeAudio,
-    () => 0,
+    (fn: () => void, ms: number) => {
+      intervals.push({ fn, ms });
+      return 0;
+    },
     () => undefined,
     audio ? FakeAudioContext : undefined,
     audio ? FakeWorkletNode : undefined,
@@ -414,7 +515,11 @@ function loadPage(audio = true) {
     },
   );
   const emit = (ch: string, arg?: unknown): void => handlers.get(ch)?.({}, arg);
-  return { sent, emit, el: (id: string) => document.getElementById(id) };
+  const tick = (ms: number): void => {
+    for (const i of intervals) if (i.ms === ms) i.fn();
+  };
+  const logs = (): string[] => sent.filter((s) => s.channel === PANEL_CHANNELS.log).map((s) => String(s.arg));
+  return { sent, emit, tick, logs, el: (id: string) => document.getElementById(id) };
 }
 
 const settle = async (): Promise<void> => {
@@ -503,8 +608,63 @@ describe('panel page table sound (D2.8)', () => {
     expect(st.peers['third']).toMatchObject({ receivingAudio: false, receivingTable: true });
   });
 
-  it('routing: the up player\'s table element unmuted, every other muted; my own ball and hear-off mute them all', async () => {
+  it('D2.8.5 routing: each table plays through its own GainNode, at the table volume for the player up and 0 for every other; my own ball and hear-off silence them all', async () => {
     const p = loadPage();
+    p.emit(PANEL_CHANNELS.attach, ATTACH);
+    await settle();
+    const ctx = FakeAudioContext.all[0]!;
+    const [krobs, third] = FakePeerConnection.all as [FakePeerConnection, FakePeerConnection];
+    const kTable = new FakeTrack('audio');
+    const tTable = new FakeTrack('audio');
+    krobs.fire('track', { track: kTable, streams: [new FakeStream([], 'castcade-table-audio')] });
+    third.fire('track', { track: tTable, streams: [new FakeStream([], 'castcade-table-audio')] });
+    // The element for each peer is the one whose srcObject holds that peer's table track; its source node reads that
+    // stream and feeds the peer's table gain, which goes to the speakers.
+    const elementOf = (t: FakeTrack): FakeAudio | null => FakeAudio.all.find((a) => (a.srcObject as FakeStream | null)?.tracks.includes(t)) ?? null;
+    const gainOf = (t: FakeTrack) => {
+      const src = ctx.sources.find((x) => x.stream.tracks.includes(t));
+      return src?.to as (FakeNode & { gain: { value: number } }) | undefined;
+    };
+    expect(gainOf(kTable)?.to).toBe(ctx.destination);
+    expect(gainOf(tTable)?.to).toBe(ctx.destination);
+    expect(gainOf(kTable)).not.toBe(gainOf(tTable));
+    p.emit(PANEL_CHANNELS.tableAudio, { send: false, hear: true });
+    p.emit(PANEL_CHANNELS.state, state());
+    expect(gainOf(kTable)!.gain.value).toBe(1);
+    expect(gainOf(tTable)!.gain.value).toBe(0);
+    // The elements stay muted (Web Audio plays the sound) but playing (Chromium feeds Web Audio only then).
+    expect(elementOf(kTable)?.muted).toBe(true);
+    expect(elementOf(tTable)?.muted).toBe(true);
+    expect(elementOf(kTable)!.plays).toBeGreaterThan(0);
+    p.emit(PANEL_CHANNELS.state, state({ playerUp: 'third', players: state().players }));
+    expect(gainOf(kTable)!.gain.value).toBe(0);
+    expect(gainOf(tTable)!.gain.value).toBe(1);
+    p.emit(PANEL_CHANNELS.state, state({ myTurn: true, playerUp: 'owner' }));
+    expect(gainOf(kTable)!.gain.value).toBe(0);
+    expect(gainOf(tTable)!.gain.value).toBe(0);
+    p.emit(PANEL_CHANNELS.state, state());
+    expect(gainOf(kTable)!.gain.value).toBe(1);
+    // Past 100 %: "Their table" at 250 % is a gain of 2.5 on the player up's table only.
+    p.emit(PANEL_CHANNELS.volume, { voice: 150, table: 250 });
+    expect(gainOf(kTable)!.gain.value).toBe(2.5);
+    expect(gainOf(tTable)!.gain.value).toBe(0);
+    p.emit(PANEL_CHANNELS.tableAudio, { send: false, hear: false });
+    expect(gainOf(kTable)!.gain.value).toBe(0);
+    // A replaced table track (a reopened connection) gets a new source on the same gain; the old one is disconnected.
+    p.emit(PANEL_CHANNELS.tableAudio, { send: false, hear: true });
+    const old = ctx.sources.find((x) => x.stream.tracks.includes(kTable))!;
+    const kGain = gainOf(kTable)!;
+    const again = new FakeTrack('audio');
+    krobs.fire('track', { track: again, streams: [new FakeStream([], 'castcade-table-audio')] });
+    expect(old.disconnected).toBe(true);
+    expect(ctx.sources.at(-1)!.to).toBe(kGain);
+    // The peer leaving takes its table's graph with it.
+    p.emit(PANEL_CHANNELS.removePeer, 'krobs');
+    expect(kGain.disconnected).toBe(true);
+  });
+
+  it('D2.8.5: no AudioContext: the table element plays for the player up only, at the table volume capped at 100 %', async () => {
+    const p = loadPage(false);
     p.emit(PANEL_CHANNELS.attach, ATTACH);
     await settle();
     const [krobs, third] = FakePeerConnection.all as [FakePeerConnection, FakePeerConnection];
@@ -512,22 +672,15 @@ describe('panel page table sound (D2.8)', () => {
     const tTable = new FakeTrack('audio');
     krobs.fire('track', { track: kTable, streams: [new FakeStream([], 'castcade-table-audio')] });
     third.fire('track', { track: tTable, streams: [new FakeStream([], 'castcade-table-audio')] });
-    // The element for each peer is the one whose srcObject holds that peer's table track.
-    const elementOf = (t: FakeTrack): FakeAudio | null => FakeAudio.all.find((a) => (a.srcObject as FakeStream | null)?.tracks.includes(t)) ?? null;
+    const elementOf = (t: FakeTrack): FakeAudio => FakeAudio.all.find((a) => (a.srcObject as FakeStream | null)?.tracks.includes(t))!;
     p.emit(PANEL_CHANNELS.tableAudio, { send: false, hear: true });
     p.emit(PANEL_CHANNELS.state, state());
-    expect(elementOf(kTable)?.muted).toBe(false);
-    expect(elementOf(tTable)?.muted).toBe(true);
-    p.emit(PANEL_CHANNELS.state, state({ playerUp: 'third', players: state().players }));
-    expect(elementOf(kTable)?.muted).toBe(true);
-    expect(elementOf(tTable)?.muted).toBe(false);
-    p.emit(PANEL_CHANNELS.state, state({ myTurn: true, playerUp: 'owner' }));
-    expect(elementOf(kTable)?.muted).toBe(true);
-    expect(elementOf(tTable)?.muted).toBe(true);
-    p.emit(PANEL_CHANNELS.state, state());
-    expect(elementOf(kTable)?.muted).toBe(false);
-    p.emit(PANEL_CHANNELS.tableAudio, { send: false, hear: false });
-    expect(elementOf(kTable)?.muted).toBe(true);
+    expect(elementOf(kTable).muted).toBe(false);
+    expect(elementOf(tTable).muted).toBe(true);
+    p.emit(PANEL_CHANNELS.volume, { voice: 150, table: 250 });
+    expect(elementOf(kTable).volume).toBe(1);
+    p.emit(PANEL_CHANNELS.volume, { voice: 150, table: 60 });
+    expect(elementOf(kTable).volume).toBe(0.6);
   });
 
   it("D2.10: a peer's voice plays through a GainNode at the voice volume, its element muted; C.volume moves it live and shows a note", async () => {
@@ -541,10 +694,11 @@ describe('panel page table sound (D2.8)', () => {
     const ctx = FakeAudioContext.all[0]!;
     expect(ctx.sources).toHaveLength(1);
     expect(ctx.sources[0]!.stream.tracks).toContain(voice);
-    expect(ctx.gainNodes).toHaveLength(1);
-    expect(ctx.gainNodes[0]!.gain.value).toBe(1.5); // the default voice volume, 150 %
-    expect(ctx.sources[0]!.to).toBe(ctx.gainNodes[0]);
-    expect(ctx.gainNodes[0]!.to).toBe(ctx.destination);
+    // The voice's gain (each peer's table has one of its own too, D2.8.5).
+    const voiceGain = ctx.sources[0]!.to as FakeNode & { gain: { value: number } };
+    expect(ctx.gainNodes).toContain(voiceGain);
+    expect(voiceGain.gain.value).toBe(1.5); // the default voice volume, 150 %
+    expect(voiceGain.to).toBe(ctx.destination);
     const holding = FakeAudio.all.find((a) => (a.srcObject as FakeStream | null)?.tracks.includes(voice))!;
     expect(holding.muted).toBe(true); // attached (Chromium feeds Web Audio only then) but silent
     expect(holding.plays).toBeGreaterThan(0);
@@ -552,15 +706,14 @@ describe('panel page table sound (D2.8)', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       p.emit(PANEL_CHANNELS.volume, { voice: 200, table: 40, note: 'Voice 200 %' });
-      expect(ctx.gainNodes[0]!.gain.value).toBe(2);
-      expect(FakeAudio.all.filter((a) => a.volume === 0.4)).toHaveLength(2); // the two peers' table elements
+      expect(voiceGain.gain.value).toBe(2);
       expect(holding.volume).toBe(1); // the muted voice element is not what plays
       expect(p.el('msg').textContent).toBe('Voice 200 %');
       vi.advanceTimersByTime(VOLUME_NOTE_MS);
       expect(p.el('msg').textContent).toBe('');
       // Without a note nothing shows; the gains still apply.
       p.emit(PANEL_CHANNELS.volume, { voice: 50, table: 100 });
-      expect(ctx.gainNodes[0]!.gain.value).toBe(0.5);
+      expect(voiceGain.gain.value).toBe(0.5);
       expect(p.el('msg').textContent).toBe('');
     } finally {
       vi.useRealTimers();
@@ -570,12 +723,11 @@ describe('panel page table sound (D2.8)', () => {
     krobs.fire('track', { track: again, streams: [new FakeStream([], '{their-voice}')] });
     expect(ctx.sources).toHaveLength(2);
     expect(ctx.sources[0]!.disconnected).toBe(true);
-    expect(ctx.sources[1]!.to).toBe(ctx.gainNodes[0]);
-    expect(ctx.gainNodes).toHaveLength(2); // krobs's, and third's from the volume change (its source waits for a track)
+    expect(ctx.sources[1]!.to).toBe(voiceGain);
     // The peer leaving takes its graph with it.
     p.emit(PANEL_CHANNELS.removePeer, 'krobs');
     expect(ctx.sources[1]!.disconnected).toBe(true);
-    expect(ctx.gainNodes[0]!.disconnected).toBe(true);
+    expect(voiceGain.disconnected).toBe(true);
   });
 
   it('D2.10: no AudioContext: the element plays the voice itself, at the voice volume capped at 100 %', async () => {
@@ -591,6 +743,136 @@ describe('panel page table sound (D2.8)', () => {
     p.emit(PANEL_CHANNELS.volume, { voice: 50, table: 70 });
     expect(holding.volume).toBe(0.5);
     expect(FakeAudio.all.filter((a) => a.volume === 0.7)).toHaveLength(2);
+  });
+
+  it("D2.8.5: the hearing side logs the player up's table on a change and once when their turn ends", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(1_000_000);
+      const p = loadPage();
+      p.emit(PANEL_CHANNELS.attach, ATTACH);
+      await settle();
+      const [krobs] = FakePeerConnection.all as [FakePeerConnection];
+      const kTable = new FakeTrack('audio');
+      krobs.fire('track', { track: kTable, streams: [new FakeStream([], 'castcade-table-audio')] });
+      const at = (packets: number, energy: number, duration: number) =>
+        krobs.receiverStats.set(kTable, [{ type: 'inbound-rtp', kind: 'audio', trackIdentifier: kTable.id, packetsReceived: packets, totalAudioEnergy: energy, totalSamplesDuration: duration }]);
+      const lines = () => p.logs().filter((l) => l.startsWith('table sound'));
+      at(100, 1, 1);
+      p.emit(PANEL_CHANNELS.tableAudio, { send: false, hear: true });
+      p.emit(PANEL_CHANNELS.volume, { voice: 150, table: 50 });
+      p.emit(PANEL_CHANNELS.state, state()); // Krobs is up: the baseline
+      await settle();
+      expect(lines()).toEqual([]);
+      // 10 s of his table at -23 dBFS.
+      vi.setSystemTime(1_010_000);
+      at(600, 1 + 10 * 10 ** -2.3, 11);
+      p.tick(STATS_MS);
+      await settle();
+      expect(lines()).toEqual(['table sound from Krobs: level -23 dBFS, 500 packets in 10 s, playing at 50 %']);
+      // Unchanged state: nothing new. Then the packets stop: a line.
+      vi.setSystemTime(1_020_000);
+      at(1100, 1 + 20 * 10 ** -2.3, 21);
+      p.tick(STATS_MS);
+      await settle();
+      expect(lines()).toHaveLength(1);
+      vi.setSystemTime(1_030_000);
+      p.tick(STATS_MS);
+      await settle();
+      expect(lines().at(-1)).toBe('table sound from Krobs: no packets in 10 s; playing at 50 %');
+      // My ball: his turn is summed up.
+      vi.setSystemTime(1_031_000);
+      p.emit(PANEL_CHANNELS.state, state({ myTurn: true, playerUp: 'owner' }));
+      await settle();
+      expect(lines().at(-1)).toBe('table sound from Krobs, turn over: level -23 dBFS, 1000 packets in 31 s, playing at 50 %');
+      const n = lines().length;
+      p.tick(STATS_MS);
+      await settle();
+      expect(lines()).toHaveLength(n); // nobody else's table to report on my ball
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('D2.8.5: where Web Audio plays the table, its level is read from an AnalyserNode before the gain (the inbound energy stays 0 then)', async () => {
+    FakeAudioContext.analysers = true;
+    FakeAudioContext.analyserLevel = 0.01;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(3_000_000);
+      const p = loadPage();
+      p.emit(PANEL_CHANNELS.attach, ATTACH);
+      await settle();
+      const ctx = FakeAudioContext.all[0]!;
+      const [krobs] = FakePeerConnection.all as [FakePeerConnection];
+      const kTable = new FakeTrack('audio');
+      krobs.fire('track', { track: kTable, streams: [new FakeStream([], 'castcade-table-audio')] });
+      const src = ctx.sources.find((x) => x.stream.tracks.includes(kTable))!;
+      const meter = src.to as FakeNode & { fftSize: number };
+      expect(ctx.analyserNodes).toContain(meter);
+      expect(meter.fftSize).toBe(2048);
+      expect((meter.to as FakeNode & { gain: { value: number } }).to).toBe(ctx.destination); // source -> meter -> gain -> speakers
+      const at = (packets: number) =>
+        krobs.receiverStats.set(kTable, [{ type: 'inbound-rtp', kind: 'audio', trackIdentifier: kTable.id, packetsReceived: packets, totalAudioEnergy: 0, totalSamplesDuration: packets / 50 }]);
+      at(100);
+      p.emit(PANEL_CHANNELS.tableAudio, { send: false, hear: true });
+      p.emit(PANEL_CHANNELS.state, state());
+      await settle();
+      for (let i = 0; i < 10; i++) p.tick(1000);
+      vi.setSystemTime(3_010_000);
+      at(600);
+      p.tick(STATS_MS);
+      await settle();
+      expect(p.logs().filter((l) => l.startsWith('table sound'))).toEqual(['table sound from Krobs: level -40 dBFS, 500 packets in 10 s, playing at 100 %']);
+      vi.setSystemTime(3_012_000);
+      p.emit(PANEL_CHANNELS.state, state({ myTurn: true, playerUp: 'owner' }));
+      await settle();
+      expect(p.logs().filter((l) => l.startsWith('table sound')).at(-1)).toBe('table sound from Krobs, turn over: level -40 dBFS, 500 packets in 12 s, playing at 100 %');
+      p.emit(PANEL_CHANNELS.removePeer, 'krobs');
+      expect(meter.disconnected).toBe(true);
+    } finally {
+      FakeAudioContext.analysers = false;
+      vi.useRealTimers();
+    }
+  });
+
+  it('D2.8.5: the sending side logs the frames, the level into the encoder and the packets per player, every 30 s and at the end of the turn', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(2_000_000);
+      const p = loadPage();
+      p.emit(PANEL_CHANNELS.attach, ATTACH);
+      await settle();
+      const table = FakeAudioContext.all[0]!.dest.stream.getAudioTracks()[0]!;
+      const senders = FakePeerConnection.all.map((pc) => pc.senders[1]!);
+      const at = (packets: number, energy: number, duration: number) => {
+        for (const s of senders)
+          s.stats = [
+            { type: 'media-source', kind: 'audio', id: 'ms1', trackIdentifier: table.id, totalAudioEnergy: energy, totalSamplesDuration: duration },
+            { type: 'outbound-rtp', kind: 'audio', mediaSourceId: 'ms1', packetsSent: packets },
+          ];
+      };
+      const lines = () => p.logs().filter((l) => l.startsWith('table sound sent'));
+      at(10, 0, 5);
+      p.emit(PANEL_CHANNELS.state, state({ myTurn: true, playerUp: 'owner' }));
+      p.emit(PANEL_CHANNELS.tableAudio, { send: true, hear: true });
+      await settle(); // the baseline
+      const pcm = new Uint8Array(new Float32Array([0.1, -0.1]).buffer);
+      for (let i = 0; i < 3; i++) p.emit(PANEL_CHANNELS.tablePcm, pcm);
+      vi.setSystemTime(2_000_000 + TABLE_LOG_MS);
+      at(1510, 30 * 10 ** -2.0, 35);
+      p.tick(STATS_MS);
+      await settle();
+      expect(lines()).toEqual(['table sound sent: 3 frames from the companion in 30 s, level -20 dBFS into the encoder, packets Krobs 1500, third 1500']);
+      p.emit(PANEL_CHANNELS.tablePcm, pcm);
+      vi.setSystemTime(2_005_000 + TABLE_LOG_MS);
+      at(1760, 35 * 10 ** -2.0, 40);
+      p.emit(PANEL_CHANNELS.tableAudio, { send: false, hear: true });
+      await settle();
+      expect(lines().at(-1)).toBe('table sound sent this turn: 1 frame from the companion in 5 s, level -20 dBFS into the encoder, packets Krobs 250, third 250');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('no AudioContext (an older engine): the match runs as before, without a table track', async () => {

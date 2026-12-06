@@ -272,7 +272,7 @@ export interface TableAudioFlags {
 
 /**
  * D2.10 (2026-11-05): the panel page's playback volumes, in percent as the match settings hold them: `voice`, the
- * other players' voices (0–300; over 100 is a boost); `table`, the up player's table sound (0–100). `note`: a short
+ * other players' voices (0–300; over 100 is a boost); `table`, the up player's table sound (0–300, D2.8.5). `note`: a short
  * line the page shows for a moment ("Voice 160 %") when a shortcut changed one mid-match; null or absent otherwise.
  */
 export interface PanelVolume {
