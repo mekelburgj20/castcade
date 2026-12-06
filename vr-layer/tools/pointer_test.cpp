@@ -1,10 +1,12 @@
 // pointer_test: the proof of the controller pointer that can be had without a headset (D8.10.3, 2026-12-04, layer
 // 0.9.0). A console program, built with the layer and run by its build (CMakeLists.txt: a failed check fails the
 // build, in CI too); never shipped. It checks src/pointer.h (where a ray lands on the panel, the laser's pose, which
-// trigger press is a click and when VPX must not see the trigger) and the control's "pointer" key (src/panel_pipe.cpp).
+// trigger press is a click and when VPX must not see the trigger, and since 0.9.1 when the layer syncs input itself) and
+// the control's "pointer" key (src/panel_pipe.cpp).
 // What it cannot show: that the runtime takes the layer's action set beside VPX's (OpenComposite attaches its own
 // once per session; layer.cpp merges into that call), and how the laser looks.
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 
@@ -147,6 +149,22 @@ void steps() {
   }
 }
 
+void selfSync() {
+  // D8.10.3.2: the layer syncs input itself while the app is quiet. Never synced: only 2 s after the attach.
+  CHECK(!pointerSelfSyncDue(1000, 1000, 0));
+  CHECK(!pointerSelfSyncDue(3000, 1000, 0));
+  CHECK(pointerSelfSyncDue(3001, 1000, 0));
+  // Synced once at the start (OpenComposite's probe, ~170 ms) and then quiet: due 250 ms after that sync.
+  CHECK(!pointerSelfSyncDue(1420, 1000, 1170));
+  CHECK(pointerSelfSyncDue(1421, 1000, 1170));
+  CHECK(pointerSelfSyncDue(60000, 1000, 1170));
+  // An app that syncs every frame (11 ms at 90 Hz): never due, so the layer steps aside by itself.
+  for (uint64_t t = 5000; t < 6000; t += 11) CHECK(!pointerSelfSyncDue(t + 11, 1000, t));
+  // The app's sync landed after `now` was read: just now, not 584 million years ago.
+  CHECK(!pointerSelfSyncDue(5000, 1000, 5003));
+  CHECK(!pointerSelfSyncDue(500, 1000, 0));
+}
+
 void control() {
   // The control's "pointer" (protocol 6): true turns it on; absent, false or anything else is off (a protocol-5
   // companion never sends it, so the layer then adds nothing to the picture and holds nothing back).
@@ -163,6 +181,7 @@ int main() {
   hits();
   beam();
   steps();
+  selfSync();
   control();
   std::printf("pointer_test: %d checks, %d failed\n", g_checked, g_failed);
   return g_failed == 0 ? 0 : 1;
