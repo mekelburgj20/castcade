@@ -7,6 +7,39 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+## [0.2.59] — 2026-12-06
+
+Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.58, and opposite one of those the table video
+works as before, without the backglass or the DMD. The native video helper goes to **castcade-video 0.3.0**, built by
+the tag; the OpenXR layer (0.9.1), the table-sound helper (0.3.0), the hook library (0.6.0) and the recipes are
+unchanged, so neither VPX nor any table needs anything. In the headset the pictures are drawn by the Castcade VPX
+build, and that needs the new fork build **castcade-vpx d8b9558** (branch `castcade/pup-video`; zips in
+`castcade-vpx-deps\dist\castcade-vpx-d8b9558\`, GL x64) on both PCs. Released on the owner's word ("Merge and
+release"), after the owner asked for the DMD before any release ("We need to see the scores of the other player").
+Held by unit tests, the helper's two-helper rehearsal (`video-helper/tools/drive-pup.mjs`) and the fork's two-instance
+`match-test.ps1`; the check on rigs is I11.5.2.4.
+
+Wire / journal: no score parameter, protocol message or journal change. The capability is the helper's SDP: two more
+video m-lines, which a 0.2.x helper refuses (`m=video 0`) without harm (`docs/design/pup-video.md` §2, §7).
+
+### Added
+
+- **A watcher sees the backglass and the DMD of the player who is up** (I11.5.2, owner and Krobs on Blood Machines,
+  2026-12-04: "I couldn't see any Pup video on my screen and vice versa"). While a table is open, the player's PuP
+  backglass screen or B2S backglass (`PUPSCREEN2`, `Form1`, `B2S Backglass Server`, `B2S Background`) and the DMD window
+  (a PuP DMD screen, freezy's `Virtual DMD`, FlexDMD / UltraDMD's `formDMD`, `pygame`) are captured and sent as two
+  low-rate video tracks beside the table video (VP8 in software, at most 1280x720; the backglass 24 fps / 1.5 Mbps, the
+  DMD 30 fps / 0.8 Mbps; the table video keeps its priority). So a watcher sees the other player's scores in the
+  player's own colours. A watcher in 3D gets both from frame rings drawn by the Castcade VPX build where its own
+  backglass and DMD are, and its own again at its turn; a window DMD wins over the streamed script DMD of I11.5.1, which
+  still comes when the player has no DMD window. A desktop or cabinet watcher gets a window over its own backglass or
+  DMD window. A headset without the fork gets neither for now (I11.5.2.6). The switch is "Backglass and DMD video" in the
+  Match tab's Spectator video panel (setting `pupVideo`, `auto` by default). `video-helper/src/peer.cpp`, `session.cpp`,
+  `source_wgc.cpp`, `sink_window.cpp`, `frame_ring.cpp` (`pupsource`, `pupsink`, the `pup` and `dmd` rings and stats);
+  `companion/src/media/video-helper.ts`, `video-mesh.ts`, `main/match-host.ts` (`syncPupVideo`), `main/stream3d-host.ts`
+  and `match/stream3d.ts` (the fork's `pup <token>` / `dmd <token>` lines and its `pup showing` / `dmd showing` replies,
+  `docs/design/state-stream-in-match.md` §3).
+
 ## [0.2.58] — 2026-12-05
 
 Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.57. The OpenXR layer goes to **0.9.1** (pipe
