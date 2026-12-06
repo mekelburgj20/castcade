@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "api/scoped_refptr.h"
 #include "api/video/nv12_buffer.h"
@@ -31,6 +32,9 @@ struct SourceConfig {
   // D10.6 `wgc` (source_wgc.h): the window's process (0: any) and the title words it must contain.
   int pid = 0;
   std::string title;
+  // I11.5.2 `pupsource wgc`: the windows by name instead (FindNamedWindow: the first of these found as an exact
+  // window title, case-insensitive, then as an exact class name). Non-empty = this mode; pid and title are unused.
+  std::vector<std::string> titles;
 };
 const char* SourceKindName(SourceConfig::Kind k);
 
@@ -39,7 +43,8 @@ class Source {
   using FrameFn = std::function<void(const webrtc::scoped_refptr<webrtc::NV12Buffer>&, int64_t capture_us)>;
   using StateFn = std::function<void(const std::string& state)>;  // "ok" | "missing" | "dead" (ring only)
 
-  Source(FrameFn on_frame, StateFn on_state);
+  // name: the stderr prefix ("source"; the PuP source is "pup source").
+  Source(FrameFn on_frame, StateFn on_state, std::string name = "source");
   ~Source();
 
   void Configure(const SourceConfig& cfg);
@@ -62,6 +67,10 @@ class Source {
   }
   // D10.6: the window a `wgc` source is capturing (`"title" WxH (pid n)`), "" while none.
   std::string window() const;
+  // I11.5.2: the name a `titles` search matched (the entry of `titles`), and the size of the last frame handed on
+  // (after the fit); "" / 0 while none.
+  std::string matched() const;
+  void out_size(int* w, int* h) const;
 
   void Stop();
 
@@ -72,12 +81,15 @@ class Source {
   void SetWindow(const std::string& w);
   void Count(int64_t convert_us);
 
+  std::string name_;
   FrameFn on_frame_;
   StateFn on_state_;
   mutable std::mutex mu_;
   SourceConfig cfg_;
   std::string state_ = "none";
   std::string window_;
+  std::string matched_;
+  int out_w_ = 0, out_h_ = 0;
   std::atomic<bool> enabled_{false};
   std::atomic<uint64_t> generation_{0};
   std::thread thread_;

@@ -23,14 +23,21 @@
  *     replayed in order after the `peer` command; a sender who never makes the roster is forgotten at `close`;
  *   - a helper event for a player who is not in the roster is ignored;
  *   - `close()` closes every peer, stops sending and clears the source and sink (the helper itself stays up for the
- *     next match; the shell stops it at quit).
+ *     next match; the shell stops it at quit);
+ *   - I11.5.2 (docs/design/pup-video.md §4): the PuP track's source and sink (`setPupSource`, `setPupSink`) are synced the
+ *     same way, but a fresh helper is taken to have none of either: nothing PuP is said to a helper until a match wants
+ *     one, so a helper from before the PuP track (0.2.x) is never sent a PuP command in a match that uses none. One
+ *     that answers a PuP command with `error bad_command` is logged once and told nothing PuP again in this match.
+ *     I11.5.2.5 (§7): two such tracks, the backglass and the DMD, each with its own source, sink and log lines
+ *     (`video: pup …`, `video: dmd …`); a backglass command carries no `track` (as 0.3.0's first form), a DMD one
+ *     `track: 'dmd'`; the `bad_command` rule covers both.
  * Nothing here ever blocks a match: the status says what the helper is doing; the Electron path serves the rest.
  */
 import { maskAddresses } from './log-mask.js';
 import type { MatchPlayerId, MediaSignal, NativeVideoRung, NativeVideoRungState, NativeVideoStats, NativeVideoStatus, TheaterPath } from './match-media-types.js';
 import type { IceServer } from './media-settings.js';
 import { isPolite } from './rtc-signaling.js';
-import type { VideoHelper, VideoHelperEvent, VideoHelperStatus, VideoIceServer, VideoSignalKind, VideoSink, VideoSource, VideoStatsEvent } from './video-helper.js';
+import type { PupSink, PupSource, PupTrack, VideoHelper, VideoHelperEvent, VideoHelperStatus, VideoIceServer, VideoSignalKind, VideoSink, VideoSource, VideoStatsEvent } from './video-helper.js';
 
 export const MAX_HELD_SIGNALS = 64;
 /** Senders whose signals are held before the roster names them (a match has at most three others; the rest is noise). */
@@ -44,6 +51,10 @@ export const CONNECT_TIMEOUT_MS = 25_000;
 /** The ceiling's range as the Match tab and media.json accept it (kbps). */
 export const MIN_MAX_KBPS = 500;
 export const MAX_MAX_KBPS = 50_000;
+/** I11.5.2 (pup-video.md §4): a PuP picture from a player is logged once per turn, after this long of frames. */
+export const PUP_LOG_AFTER_MS = 5_000;
+/** I11.5.2: PuP frames from a player that stop for this long start the 5 s over (the stats come once a second). */
+const PUP_GAP_MS = 3_000;
 
 /**
  * D10.5: the six rungs (video-helper/src/ladder.h is the one the helper applies; the numbers must agree): a fraction
@@ -234,6 +245,10 @@ export interface VideoMeshOptions {
   /** Tests: the clock behind the connect timeout. */
   setTimeout?: (fn: () => void, ms: number) => unknown;
   clearTimeout?: (handle: unknown) => void;
+  /** I11.5.2: a player's name for the log (`video: pup from <name> …`); the id when absent. */
+  name?: (id: MatchPlayerId) => string;
+  /** Tests: the clock behind the PuP log line; default `Date.now`. */
+  now?: () => number;
 }
 
 export interface VideoMesh {
@@ -245,6 +260,12 @@ export interface VideoMesh {
   setSending(on: boolean): void;
   setSource(source: VideoSource): void;
   setSink(sink: VideoSink): void;
+  /** I11.5.2: the window sent on a PuP track, the backglass by default (sent only while `setSending(true)`, by the helper's own rule). */
+  setPupSource(source: PupSource, track?: PupTrack): void;
+  /** I11.5.2: where that track's frames that arrive go. */
+  setPupSink(sink: PupSink, track?: PupTrack): void;
+  /** I11.5.2: the turn (the grant) now: a PuP picture from a player is logged once per turn. */
+  setTurn(turn: string | null): void;
   /** The ICE servers for every peer made after this (media-settings `iceServers()`), at start and on change. */
   setIce(servers: IceServer[]): void;
   setRungs(rungs: VideoRungs): void;
@@ -271,6 +292,28 @@ const statsOf = (e: VideoStatsEvent): NativeVideoStats => ({
 const emptyPeer = (): PeerView => ({ ice: 'new', pair: null, send: null, recv: null, rung: null, failed: false });
 const restartWords = (n: unknown): string => (typeof n === 'number' && Number.isFinite(n) ? `${n} restart${n === 1 ? '' : 's'}` : 'restarts exhausted');
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+const NO_PUP = JSON.stringify({ kind: 'none' });
+const TRACKS: readonly PupTrack[] = ['backglass', 'dmd'];
+/** The word of a track in the log: `pup` (the backglass, as in 0.3.0's lines) or `dmd`. */
+const trackWord = (t: PupTrack): string => (t === 'dmd' ? 'dmd' : 'pup');
+/** I11.5.2.5: per track, what is wanted, what the helper was told, what it said, and the log of pictures from players. */
+interface TrackState {
+  wantSource: PupSource;
+  wantSink: PupSink;
+  toldSource: string;
+  toldSink: string;
+  sourceSaid: string | null;
+  sinkSaid: string | null;
+  runs: Map<MatchPlayerId, { since: number; last: number }>;
+  logged: Set<MatchPlayerId>;
+}
+const freshTrack = (): TrackState => ({ wantSource: { kind: 'none' }, wantSink: { kind: 'none' }, toldSource: NO_PUP, toldSink: NO_PUP, sourceSaid: null, sinkSaid: null, runs: new Map(), logged: new Set() });
+const pupWords = (s: PupSource | PupSink): string => {
+  if (s.kind === 'wgc') return `wgc (${s.titles.join(', ')}) in a ${s.width}x${s.height} box at ${s.fps} fps`;
+  if (s.kind === 'ring') return 'ring';
+  if (s.kind === 'window') return `window${s.over ? ` over ${s.over.join(', ')}` : ''}`;
+  return 'none';
+};
 const sourceBox = (s: VideoSource): { width: number; height: number; fps: number } => (s.kind === 'none' ? { width: 0, height: 0, fps: 0 } : { width: s.width, height: s.height, fps: s.fps });
 
 export function createVideoMesh(o: VideoMeshOptions): VideoMesh {
@@ -279,6 +322,8 @@ export function createVideoMesh(o: VideoMeshOptions): VideoMesh {
   const log = (line: string): void => o.log(maskAddresses(line));
   const later = o.setTimeout ?? ((fn, ms) => setTimeout(fn, ms));
   const cancel = o.clearTimeout ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
+  const now = o.now ?? Date.now;
+  const nameOf = (id: MatchPlayerId): string => o.name?.(id) ?? id;
   const listeners = new Set<(s: NativeVideoStatus) => void>();
   /** D10.3.6: one connect timeout per told peer, cleared when it connects or goes. */
   const connectTimers = new Map<MatchPlayerId, unknown>();
@@ -306,6 +351,8 @@ export function createVideoMesh(o: VideoMeshOptions): VideoMesh {
   let wantSink: VideoSink = { kind: 'none' };
   let wantIce: VideoIceServer[] = [];
   let wantRungs: VideoRungs = { max_kbps: DEFAULT_MAX_KBPS };
+  /** I11.5.2 / I11.5.2.5: the backglass and DMD tracks (a fresh helper has no PuP source or sink: `none` is what it was told). */
+  const tracks: Record<PupTrack, TrackState> = { backglass: freshTrack(), dmd: freshTrack() };
   // ---- told to the running helper (null: not told since the generation `syncedGeneration` came up) ----
   const toldPeers = new Set<MatchPlayerId>();
   let toldSending: boolean | null = null;
@@ -313,6 +360,9 @@ export function createVideoMesh(o: VideoMeshOptions): VideoMesh {
   let toldSink: string | null = null;
   let toldIce: string | null = null;
   let toldRungs: string | null = null;
+  /** I11.5.2: the helper answered a PuP command with `bad_command` (one from before the PuP track): nothing PuP is said again. */
+  let pupUnknown = false;
+  let turn: string | null = null;
   /** D10.3.4: the helper generation (`VideoHelperStatus.generation`) the told state belongs to; null: none synced yet. */
   let syncedGeneration: number | null = null;
   // ---- what the helper says ----
@@ -353,6 +403,14 @@ export function createVideoMesh(o: VideoMeshOptions): VideoMesh {
     toldSink = null;
     toldIce = null;
     toldRungs = null;
+    for (const t of TRACKS) {
+      const k = tracks[t];
+      k.toldSource = NO_PUP;
+      k.toldSink = NO_PUP;
+      k.sourceSaid = null;
+      k.sinkSaid = null;
+      k.runs.clear();
+    }
     peerViews.clear();
     sourceState = null;
     for (const id of [...connectTimers.keys()]) dropTimer(id);
@@ -378,6 +436,16 @@ export function createVideoMesh(o: VideoMeshOptions): VideoMesh {
     if (src !== toldSource && helper.send({ cmd: 'source', ...wantSource })) toldSource = src;
     const sink = JSON.stringify(wantSink);
     if (sink !== toldSink && helper.send({ cmd: 'sink', ...wantSink })) toldSink = sink;
+    if (!pupUnknown) {
+      for (const t of TRACKS) {
+        const k = tracks[t];
+        const tag = t === 'dmd' ? { track: t } : {};
+        const src = JSON.stringify(k.wantSource);
+        if (src !== k.toldSource && helper.send({ cmd: 'pupsource', ...tag, ...k.wantSource })) k.toldSource = src;
+        const snk = JSON.stringify(k.wantSink);
+        if (snk !== k.toldSink && helper.send({ cmd: 'pupsink', ...tag, ...k.wantSink })) k.toldSink = snk;
+      }
+    }
     const rungs = JSON.stringify(wantRungs);
     if (rungs !== toldRungs && helper.send({ cmd: 'rungs', max_kbps: wantRungs.max_kbps, ...(wantRungs.pin !== undefined ? { pin: wantRungs.pin } : {}) })) toldRungs = rungs;
     if (wantSending !== toldSending && helper.send({ cmd: 'send', on: wantSending })) toldSending = wantSending;
@@ -446,7 +514,36 @@ export function createVideoMesh(o: VideoMeshOptions): VideoMesh {
         if (typeof e.id !== 'string' || !toldPeers.has(e.id)) return;
         const was = peerViews.get(e.id) ?? emptyPeer();
         peerViews.set(e.id, { ...was, [e.dir === 'recv' ? 'recv' : 'send']: statsOf(e) });
+        notePupStats(e.id, 'backglass', e.pup);
+        notePupStats(e.id, 'dmd', e.dmd);
         break;
+      }
+      case 'pupsource': {
+        // I11.5.2 (§4): one line per change of what is captured (the helper says it once a second while set).
+        const state = e.state === 'ok' || e.state === 'missing' || e.state === 'none' ? e.state : 'ok';
+        const win = state === 'ok' && typeof e.window === 'string' && e.window ? ` ${e.window}` : '';
+        const box = state === 'ok' && num(e.width) > 0 && num(e.height) > 0 ? ` ${num(e.width)}x${num(e.height)}` : '';
+        const k = tracks[e.track === 'dmd' ? 'dmd' : 'backglass'];
+        const line = `video: ${trackWord(e.track === 'dmd' ? 'dmd' : 'backglass')} source ${state}${win}${box}`;
+        if (line !== k.sourceSaid) log(line);
+        k.sourceSaid = line;
+        return;
+      }
+      case 'pupsink': {
+        const state = e.state === 'open' || e.state === 'closed' || e.state === 'hidden' ? e.state : 'open';
+        const k = tracks[e.track === 'dmd' ? 'dmd' : 'backglass'];
+        const line = `video: ${trackWord(e.track === 'dmd' ? 'dmd' : 'backglass')} sink ${typeof e.kind === 'string' ? e.kind : '?'} ${state}`;
+        if (line !== k.sinkSaid) log(line);
+        k.sinkSaid = line;
+        return;
+      }
+      case 'error': {
+        // I11.5.2: a helper from before the PuP track answers `unknown cmd pupsource` / `pupsink`; the manager has
+        // logged the error itself. Said once; nothing PuP is sent to it again in this match.
+        if (pupUnknown || e.code !== 'bad_command' || typeof e.text !== 'string' || !/\bpup(source|sink)\b/.test(e.text)) return;
+        pupUnknown = true;
+        log('video: this video helper does not know the PuP track (a build from before it): no backglass, PuP or DMD picture is sent or shown in this match; the main video is unchanged');
+        return;
       }
       case 'rung': {
         // D10.5: the rung the helper applies to the frames sent to that peer (the controller's, the pin's or the ceiling's).
@@ -470,6 +567,27 @@ export function createVideoMesh(o: VideoMeshOptions): VideoMesh {
         return;
     }
     emit();
+  };
+
+  /**
+   * I11.5.2 (§4, §7): `video: pup from <name> <w>x<h> <fps> fps <kbps> kbps` (the backglass; `video: dmd from …` the
+   * DMD), once per turn per player and track, after `PUP_LOG_AFTER_MS` of that track's frames from them (a gap of
+   * `PUP_GAP_MS`, or a second with none, starts that over).
+   */
+  const notePupStats = (id: MatchPlayerId, track: PupTrack, p: VideoStatsEvent['pup']): void => {
+    if (!p || typeof p !== 'object' || p.dir !== 'recv') return;
+    const k = tracks[track];
+    const t = now();
+    if (!(num(p.fps) > 0)) {
+      k.runs.delete(id);
+      return;
+    }
+    const run = k.runs.get(id);
+    const cur = run && t - run.last <= PUP_GAP_MS ? { since: run.since, last: t } : { since: t, last: t };
+    k.runs.set(id, cur);
+    if (k.logged.has(id) || t - cur.since < PUP_LOG_AFTER_MS) return;
+    k.logged.add(id);
+    log(`video: ${trackWord(track)} from ${nameOf(id)} ${num(p.width)}x${num(p.height)} ${num(p.fps)} fps ${num(p.kbps)} kbps`);
   };
 
   const offEvent = helper.onEvent(onEvent);
@@ -543,6 +661,28 @@ export function createVideoMesh(o: VideoMeshOptions): VideoMesh {
       sync();
       emit();
     },
+    setPupSource(source, track = 'backglass') {
+      const k = tracks[track];
+      if (JSON.stringify(source) === JSON.stringify(k.wantSource)) return;
+      k.wantSource = source.kind === 'wgc' ? { ...source, titles: [...source.titles] } : { kind: 'none' };
+      if (!pupUnknown) log(`video: ${trackWord(track)} source wanted: ${pupWords(source)}`);
+      sync();
+    },
+    setPupSink(sink, track = 'backglass') {
+      const k = tracks[track];
+      if (JSON.stringify(sink) === JSON.stringify(k.wantSink)) return;
+      k.wantSink = sink;
+      if (!pupUnknown) log(`video: ${trackWord(track)} sink ${pupWords(sink)}`);
+      sync();
+    },
+    setTurn(next) {
+      if (next === turn) return;
+      turn = next;
+      for (const t of TRACKS) {
+        tracks[t].logged.clear();
+        tracks[t].runs.clear();
+      }
+    },
     setIce(servers) {
       const next = helperIceServers(servers);
       if (JSON.stringify(next) === JSON.stringify(wantIce)) return;
@@ -570,6 +710,10 @@ export function createVideoMesh(o: VideoMeshOptions): VideoMesh {
       wantSending = false;
       wantSource = { kind: 'none' };
       wantSink = { kind: 'none' };
+      for (const t of TRACKS) {
+        tracks[t].wantSource = { kind: 'none' };
+        tracks[t].wantSink = { kind: 'none' };
+      }
       sync();
       closed = true;
       for (const id of [...connectTimers.keys()]) dropTimer(id);

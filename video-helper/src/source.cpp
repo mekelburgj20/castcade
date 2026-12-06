@@ -91,7 +91,8 @@ const char* SourceKindName(SourceConfig::Kind k) {
   }
 }
 
-Source::Source(FrameFn on_frame, StateFn on_state) : on_frame_(std::move(on_frame)), on_state_(std::move(on_state)) {}
+Source::Source(FrameFn on_frame, StateFn on_state, std::string name)
+    : name_(std::move(name)), on_frame_(std::move(on_frame)), on_state_(std::move(on_state)) {}
 
 Source::~Source() { Stop(); }
 
@@ -102,6 +103,8 @@ void Source::Configure(const SourceConfig& cfg) {
     cfg_ = cfg;
     state_ = cfg.kind == SourceConfig::Kind::kNone ? "none" : (cfg.kind == SourceConfig::Kind::kBench ? "ok" : "missing");
     window_.clear();
+    matched_.clear();
+    out_w_ = out_h_ = 0;
     win_frames_ = win_convert_us_ = 0;
     win_start_us_ = NowUs();
   }
@@ -128,7 +131,7 @@ void Source::SetState(const std::string& s) {
     if (state_ == s) return;
     state_ = s;
   }
-  LogLine("source: %s", s.c_str());
+  LogLine("%s: %s", name_.c_str(), s.c_str());
   if (on_state_) on_state_(s);
 }
 
@@ -140,6 +143,21 @@ std::string Source::window() const {
 void Source::SetWindow(const std::string& w) {
   std::lock_guard<std::mutex> l(mu_);
   window_ = w;
+  if (w.empty()) {
+    matched_.clear();
+    out_w_ = out_h_ = 0;
+  }
+}
+
+std::string Source::matched() const {
+  std::lock_guard<std::mutex> l(mu_);
+  return matched_;
+}
+
+void Source::out_size(int* w, int* h) const {
+  std::lock_guard<std::mutex> l(mu_);
+  *w = out_w_;
+  *h = out_h_;
 }
 
 void Source::Count(int64_t convert_us) {

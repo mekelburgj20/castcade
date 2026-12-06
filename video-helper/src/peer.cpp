@@ -28,7 +28,10 @@
 #include "api/stats/rtc_stats_report.h"
 #include "api/stats/rtcstats_objects.h"
 #include "api/units/time_delta.h"
+#include "api/video/i420_buffer.h"
 #include "api/video/video_frame.h"
+#include "api/video/video_sink_interface.h"
+#include "media/base/adapted_video_track_source.h"
 #include "media/base/video_broadcaster.h"
 #include "p2p/base/port.h"
 #include "pc/video_track_source.h"
@@ -99,6 +102,29 @@ class PushSource : public webrtc::VideoTrackSource {
   webrtc::VideoBroadcaster broadcaster_;
 };
 
+// I11.5.2 / I11.5.2.5: the frames of an extra track (backglass, DMD). An adapted source, unlike the main one: an
+// extra sender's degradation is `balanced`, and
+// libwebrtc asks its source (through the sinks' wants) for a smaller picture or fewer frames when the link is short.
+// The main track's source stays the plain broadcaster above (its degradation is DISABLED: the ladder is ours).
+class ExtraPushSource : public webrtc::AdaptedVideoTrackSource {
+ public:
+  ExtraPushSource() : webrtc::AdaptedVideoTrackSource(/*required_alignment=*/2) {}
+  void Push(const webrtc::scoped_refptr<webrtc::NV12Buffer>& nv12, int64_t time_us) {
+    int out_w, out_h, crop_w, crop_h, crop_x, crop_y;
+    if (!AdaptFrame(nv12->width(), nv12->height(), time_us, &out_w, &out_h, &crop_w, &crop_h, &crop_x, &crop_y)) return;
+    webrtc::scoped_refptr<webrtc::NV12Buffer> buf = nv12;
+    if (out_w != nv12->width() || out_h != nv12->height() || crop_x || crop_y) {
+      buf = webrtc::NV12Buffer::Create(out_w, out_h);
+      buf->CropAndScaleFrom(*nv12, crop_x, crop_y, crop_w, crop_h);
+    }
+    OnFrame(webrtc::VideoFrame::Builder().set_video_frame_buffer(buf).set_timestamp_us(time_us).build());
+  }
+  SourceState state() const override { return kLive; }
+  bool remote() const override { return false; }
+  bool is_screencast() const override { return false; }  // PuP packs are video: smoothness before detail
+  std::optional<bool> needs_denoising() const override { return false; }
+};
+
 const char* IceName(webrtc::PeerConnectionInterface::IceConnectionState s) {
   using S = webrtc::PeerConnectionInterface;
   switch (s) {
@@ -166,13 +192,46 @@ class SetRemoteObserver : public webrtc::SetRemoteDescriptionObserverInterface {
 
 class StatsObserver : public webrtc::RTCStatsCollectorCallback {
  public:
-  StatsObserver(std::weak_ptr<Peer> p, std::function<void(const StatsSnapshot&)> cb) : peer_(std::move(p)), cb_(std::move(cb)) {}
+  // mids: each extra m-line's mid ("" = none negotiated); their streams fill `s.extra[t]`, every other video stream
+  // the main fields (before 0.3.0 the last video entry won: with several video m-lines that could have been any).
+  StatsObserver(std::weak_ptr<Peer> p, std::vector<std::string> mids, std::function<void(const StatsSnapshot&)> cb)
+      : peer_(std::move(p)), mids_(std::move(mids)), cb_(std::move(cb)) {}
   void OnStatsDelivered(const webrtc::scoped_refptr<const webrtc::RTCStatsReport>& report) override {
     if (!peer_.lock()) return;
     StatsSnapshot s;
     s.valid = true;
+    // The extra track index of a stream's mid, or -1 (the main track).
+    auto extra_of = [&](const std::optional<std::string>& mid) -> int {
+      if (!mid) return -1;
+      for (int t = 0; t < static_cast<int>(mids_.size()); t++)
+        if (!mids_[t].empty() && *mid == mids_[t]) return t;
+      return -1;
+    };
+    auto codec_of = [&](const std::optional<std::string>& codec_id) -> std::string {
+      if (!codec_id) return "";
+      const auto* c = report->GetAs<webrtc::RTCCodecStats>(*codec_id);
+      if (!c || !c->mime_type) return "";
+      const std::string& m = *c->mime_type;
+      const size_t slash = m.find('/');
+      return slash == std::string::npos ? m : m.substr(slash + 1);
+    };
+    std::string main_out_id;
     for (const auto* o : report->GetStatsOfType<webrtc::RTCOutboundRtpStreamStats>()) {
       if (o->kind.value_or("") != "video") continue;
+      if (const int t = extra_of(o->mid); t >= 0) {
+        StatsSnapshot::Extra& x = s.extra[t];
+        x.out = true;
+        x.bytes_sent = o->bytes_sent.value_or(0);
+        x.header_bytes_sent = o->header_bytes_sent.value_or(0);
+        x.frames_sent = o->frames_sent.value_or(0);
+        x.frames_encoded = o->frames_encoded.value_or(0);
+        x.total_encode_time_s = o->total_encode_time.value_or(0);
+        x.out_width = o->frame_width.value_or(0);
+        x.out_height = o->frame_height.value_or(0);
+        x.out_codec = codec_of(o->codec_id);
+        continue;
+      }
+      main_out_id = o->id();
       s.bytes_sent = o->bytes_sent.value_or(0);
       s.header_bytes_sent = o->header_bytes_sent.value_or(0);
       s.frames_sent = o->frames_sent.value_or(0);
@@ -186,6 +245,7 @@ class StatsObserver : public webrtc::RTCStatsCollectorCallback {
     }
     for (const auto* r : report->GetStatsOfType<webrtc::RTCRemoteInboundRtpStreamStats>()) {
       if (r->kind.value_or("") != "video") continue;
+      if (!main_out_id.empty() && r->local_id && *r->local_id != main_out_id) continue;  // an extra stream's report
       s.rtt_s = r->round_trip_time;
       s.fraction_lost = r->fraction_lost;
     }
@@ -202,6 +262,18 @@ class StatsObserver : public webrtc::RTCStatsCollectorCallback {
     }
     for (const auto* i : report->GetStatsOfType<webrtc::RTCInboundRtpStreamStats>()) {
       if (i->kind.value_or("") != "video") continue;
+      if (const int t = extra_of(i->mid); t >= 0) {
+        StatsSnapshot::Extra& x = s.extra[t];
+        x.in = true;
+        x.bytes_received = i->bytes_received.value_or(0);
+        x.header_bytes_received = i->header_bytes_received.value_or(0);
+        x.frames_decoded = i->frames_decoded.value_or(0);
+        x.total_decode_time_s = i->total_decode_time.value_or(0);
+        x.in_width = i->frame_width.value_or(0);
+        x.in_height = i->frame_height.value_or(0);
+        x.in_codec = codec_of(i->codec_id);
+        continue;
+      }
       s.bytes_received = i->bytes_received.value_or(0);
       s.header_bytes_received = i->header_bytes_received.value_or(0);
       s.frames_decoded = i->frames_decoded.value_or(0);
@@ -222,10 +294,37 @@ class StatsObserver : public webrtc::RTCStatsCollectorCallback {
 
  private:
   std::weak_ptr<Peer> peer_;
+  std::vector<std::string> mids_;
   std::function<void(const StatsSnapshot&)> cb_;
 };
 
 }  // namespace
+
+// I11.5.2 / I11.5.2.5: an extra receiver track's decoded VP8 frames (libwebrtc's own decoder hands them back as I420)
+// into the session's sink of that track. Called on that peer's decoding thread; the sink locks.
+class ExtraReceiveSink final : public webrtc::VideoSinkInterface<webrtc::VideoFrame> {
+ public:
+  explicit ExtraReceiveSink(DecodedSink* sink) : sink_(sink) {}
+  void OnFrame(const webrtc::VideoFrame& frame) override {
+    if (!sink_) return;
+    const webrtc::scoped_refptr<webrtc::I420BufferInterface> i420 = frame.video_frame_buffer()->ToI420();
+    if (!i420) return;
+    DecodedPicture p;
+    p.width = i420->width();
+    p.height = i420->height();
+    p.nv12 = false;
+    p.y = i420->DataY();
+    p.uv = i420->DataU();
+    p.v = i420->DataV();
+    p.stride_y = i420->StrideY();
+    p.stride_uv = i420->StrideU();
+    p.stride_v = i420->StrideV();
+    sink_->OnDecoded(p, 0);
+  }
+
+ private:
+  DecodedSink* sink_;
+};
 
 // ---------------------------------------------------------------- PeerFactory
 
@@ -257,10 +356,16 @@ bool PeerFactory::Init(const CodecOptions& codecs, bool allow_loopback, std::str
 
   codecs_ = codecs;
   allow_loopback_ = allow_loopback;
+  // Test runs on a developer's rig: the loopback adapter alone (network_filter.h LoopbackOnly). Never set by the
+  // companion; a match without it gathers on the real adapters as before.
+  char env[8] = {0};
+  loopback_only_ = GetEnvironmentVariableA("CASTCADE_VIDEO_LOOPBACK_ONLY", env, sizeof env) > 0 && env[0] == '1';
+  if (loopback_only_) LogLine("CASTCADE_VIDEO_LOOPBACK_ONLY=1: ICE gathers on the loopback adapter only (a test run)");
   factory_ = CreateFactory(nullptr, "", error);
   if (!factory_) return false;
   source_ = webrtc::make_ref_counted<PushSource>();
   static_cast<PushSource*>(source_.get())->SetState(webrtc::MediaSourceInterface::kLive);
+  for (auto& x : extra_source_) x = webrtc::make_ref_counted<ExtraPushSource>();
   return true;
 }
 
@@ -275,7 +380,8 @@ webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> PeerFactory::Creat
   deps.env = env_;
   // D10.3.5: the adapter filter (network_filter.h) in place of the default network manager; the factory's connection
   // context owns it and uses it on the network thread. The self tests keep the loopback adapter.
-  if (!peer_tag.empty()) deps.network_manager = std::make_unique<FilteredNetworkManager>(*env_, net_->socketserver(), peer_tag, allow_loopback_);
+  if (!peer_tag.empty())
+    deps.network_manager = std::make_unique<FilteredNetworkManager>(*env_, net_->socketserver(), peer_tag, allow_loopback_, loopback_only_);
   deps.adm = worker_->BlockingCall([&] {
     return webrtc::CreateAudioDeviceModule(*env_, webrtc::AudioDeviceModule::kDummyAudio, false);
   });
@@ -289,7 +395,7 @@ webrtc::scoped_refptr<webrtc::PeerConnectionFactoryInterface> PeerFactory::Creat
     if (error) *error = "CreateModularPeerConnectionFactory returned null";
     return nullptr;
   }
-  if (allow_loopback_) {
+  if (allow_loopback_ || loopback_only_) {
     webrtc::PeerConnectionFactoryInterface::Options opts;
     opts.network_ignore_mask = 0;
     factory->SetOptions(opts);
@@ -305,8 +411,16 @@ void PeerFactory::PushFrame(const webrtc::scoped_refptr<webrtc::NV12Buffer>& nv1
   static_cast<PushSource*>(source_.get())->Push(frame);
 }
 
+webrtc::scoped_refptr<webrtc::VideoTrackSourceInterface> PeerFactory::extra_source(int t) { return extra_source_[t]; }
+
+void PeerFactory::PushExtraFrame(int t, const webrtc::scoped_refptr<webrtc::NV12Buffer>& nv12) {
+  if (!extra_source_[t]) return;
+  static_cast<ExtraPushSource*>(extra_source_[t].get())->Push(nv12, webrtc::TimeMicros());
+}
+
 void PeerFactory::Shutdown() {
   source_ = nullptr;
+  for (auto& x : extra_source_) x = nullptr;
   factory_ = nullptr;
   sig_.reset();
   worker_.reset();
@@ -400,6 +514,18 @@ bool Peer::Start(std::string* error) {
   params.degradation_preference = webrtc::DegradationPreference::DISABLED;  // the ladder is ours (D10.5)
   auto e = sender_->SetParameters(params);
   if (!e.ok()) LogLine("peer %s: SetParameters: %s", id_.c_str(), e.message());
+
+  // I11.5.2 / I11.5.2.5: the backglass track, then the DMD track, after the main one (the initiator's first offer
+  // carries the three m-lines; the answerer's AddTrack transceivers pair with the offer's video m-lines in the order
+  // they were made). A failure here costs the extra pictures only, never the main video; after one, no later extra is
+  // added (an answerer's later track would pair with the failed one's m-line).
+  for (int t = 0; t < kExtraTracks; t++) {
+    std::string xerr;
+    if (!AddExtraTrack(t, &xerr)) {
+      LogLine("peer %s: no %s track%s: %s", id_.c_str(), kExtraSpec[t].label, t + 1 < kExtraTracks ? " (nor the later ones)" : "", xerr.c_str());
+      break;
+    }
+  }
 
   // D10.5: the feedback channel, made by the initiator (the other side gets OnDataChannel); unordered and without
   // retransmission: a stale report is worth nothing.
@@ -636,6 +762,7 @@ void Peer::SetLocal(std::unique_ptr<webrtc::SessionDescriptionInterface> desc, c
       self->ev_.on_error(self->id_, "negotiation_failed", "SetLocalDescription(" + kind + "): " + err);
       return;
     }
+    self->CacheMids();
     self->ev_.on_sdp(self->id_, kind, sdp);
   });
   pc_->SetLocalDescription(std::move(desc), obs);
@@ -676,6 +803,7 @@ void Peer::OnRemoteSdp(const std::string& kind, const std::string& sdp) {
       std::lock_guard<std::mutex> l(self->mu_);
       self->remote_set_ = true;
     }
+    self->CacheMids();
     self->DrainCandidates();
     if (offer) self->CreateLocal(false);
   });
@@ -737,9 +865,144 @@ void Peer::SetMaxKbps(int max_kbps) {
   if (!e.ok()) LogLine("peer %s: SetParameters(max %d kbps): %s", id_.c_str(), max_kbps, e.message());
 }
 
+// ---- I11.5.2 / I11.5.2.5: the extra tracks (backglass, DMD)
+
+bool Peer::AddExtraTrack(int t, std::string* error) {
+  const ExtraSpec& spec = kExtraSpec[t];
+  ExtraState& x = extra_[t];
+  // VP8 (and its RTX) only: an extra m-line must never carry H.264, whose decoder writes the main sink. Checked before
+  // anything is added, so a factory without VP8 leaves the connection exactly as 0.2.1 made it.
+  auto caps = pcf_->GetRtpSenderCapabilities(webrtc::MediaType::VIDEO);
+  std::vector<webrtc::RtpCodecCapability> prefs;
+  bool vp8 = false;
+  for (const auto& c : caps.codecs) {
+    if (c.name == "VP8") vp8 = true;
+    if (c.name == "VP8" || c.name == "rtx") prefs.push_back(c);
+  }
+  if (!vp8) {
+    *error = "no VP8 in the sender capabilities";
+    return false;
+  }
+  const std::string stream = std::string("castcade-") + spec.key;
+  auto track = pcf_->CreateVideoTrack(pf_.extra_source(t), stream + "-" + id_);
+  webrtc::RtpEncodingParameters enc;
+  enc.max_bitrate_bps = spec.max_kbps * 1000;
+  enc.max_framerate = spec.max_fps;
+  enc.bitrate_priority = spec.bitrate_priority;
+  enc.active = false;  // SetExtraActive: `send on` and a live source of this track
+  webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender;
+  webrtc::scoped_refptr<webrtc::RtpTransceiverInterface> transceiver;
+  if (initiator_) {
+    webrtc::RtpTransceiverInit init;
+    init.direction = webrtc::RtpTransceiverDirection::kSendRecv;
+    init.stream_ids = {stream};
+    init.send_encodings.push_back(enc);
+    auto r = pc_->AddTransceiver(track, init);
+    if (!r.ok()) {
+      *error = std::string("AddTransceiver: ") + r.error().message();
+      return false;
+    }
+    transceiver = r.value();
+    sender = transceiver->sender();
+  } else {
+    // As the main track (D10.3.9): only an AddTrack transceiver pairs with the offer's m-line. Made after the main one
+    // and the earlier extras, it takes the video m-line of its position; an older initiator's offer has only the main
+    // one, and this transceiver stays unused.
+    auto r = pc_->AddTrack(track, {stream}, {enc});
+    if (!r.ok()) {
+      *error = std::string("AddTrack: ") + r.error().message();
+      return false;
+    }
+    sender = r.value();
+    for (const auto& tr : pc_->GetTransceivers())
+      if (tr->sender() == sender) transceiver = tr;
+    if (!transceiver) {
+      *error = "AddTrack: no transceiver for the sender";
+      return false;
+    }
+  }
+  auto e = transceiver->SetCodecPreferences(prefs);
+  if (!e.ok()) {
+    // Without the preference the m-line would offer every codec, H.264 among them: stop the transceiver instead
+    // (its m-line goes out rejected) and carry on without this picture.
+    *error = std::string("SetCodecPreferences(VP8): ") + e.message();
+    transceiver->StopStandard();
+    return false;
+  }
+  webrtc::RtpParameters params = sender->GetParameters();
+  params.degradation_preference = webrtc::DegradationPreference::BALANCED;  // libwebrtc's own adaptation, this track only
+  e = sender->SetParameters(params);
+  if (!e.ok()) LogLine("peer %s: %s SetParameters: %s", id_.c_str(), spec.label, e.message());
+  x.transceiver = transceiver;
+  {
+    std::lock_guard<std::mutex> l(extra_mu_);
+    x.sender = sender;
+  }
+  // The receiver's track exists from the transceiver's creation; frames reach it once the m-line is negotiated.
+  auto rx = transceiver->receiver()->track();
+  if (rx && rx->kind() == webrtc::MediaStreamTrackInterface::kVideoKind) {
+    x.rx_track = webrtc::scoped_refptr<webrtc::VideoTrackInterface>(static_cast<webrtc::VideoTrackInterface*>(rx.get()));
+    x.rx = std::make_unique<ExtraReceiveSink>(pf_.extra_sink(t));
+    x.rx_track->AddOrUpdateSink(x.rx.get(), webrtc::VideoSinkWants());
+  }
+  x.ready = true;
+  return true;
+}
+
+void Peer::SetExtraActive(int t, bool on) {
+  // The session calls this from the stdin thread and from the track's source thread; before AddExtraTrack is done the
+  // session's own call after Start() carries the state.
+  if (t < 0 || t >= kExtraTracks || !extra_[t].ready || closed_) return;
+  webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender;
+  {
+    std::lock_guard<std::mutex> l(extra_mu_);
+    sender = extra_[t].sender;
+  }
+  if (!sender) return;
+  const ExtraSpec& spec = kExtraSpec[t];
+  webrtc::RtpParameters p = sender->GetParameters();
+  if (p.encodings.empty()) return;
+  if (p.encodings[0].active == on) return;
+  p.encodings[0].active = on;
+  auto e = sender->SetParameters(p);
+  if (!e.ok()) LogLine("peer %s: %s SetParameters(active=%d): %s", id_.c_str(), spec.label, on ? 1 : 0, e.message());
+  else
+    LogLine("peer %s: %s send %s%s", id_.c_str(), spec.key, on ? "on" : "off",
+            on && extra_mid(t).empty() ? (std::string(" (no ") + spec.label + " m-line negotiated: an older helper)").c_str() : "");
+}
+
+std::string Peer::extra_mid(int t) {
+  std::lock_guard<std::mutex> l(mu_);
+  return extra_[t].mid;
+}
+
+void Peer::CacheMids() {
+  if (closed_) return;
+  for (int t = 0; t < kExtraTracks; t++) {
+    ExtraState& x = extra_[t];
+    if (!x.transceiver) continue;
+    // A rejected or stopped m-line (an older answerer that has no VP8) counts as none.
+    const std::optional<std::string> mid = x.transceiver->mid();
+    const bool usable = mid && !x.transceiver->stopped() && x.transceiver->current_direction() != webrtc::RtpTransceiverDirection::kStopped &&
+                        x.transceiver->current_direction() != webrtc::RtpTransceiverDirection::kInactive;
+    const std::string now = usable ? *mid : std::string();
+    bool changed;
+    {
+      std::lock_guard<std::mutex> l(mu_);
+      changed = now != x.mid;
+      x.mid = now;
+    }
+    if (changed)
+      LogLine("peer %s: %s m-line %s", id_.c_str(), kExtraSpec[t].label,
+              now.empty() ? (std::string("none (the other side has no ") + kExtraSpec[t].label + " track)").c_str() : ("mid " + now).c_str());
+  }
+}
+
 void Peer::GetStats(std::function<void(const StatsSnapshot&)> cb) {
   if (!pc_ || closed_) return;
-  auto obs = webrtc::make_ref_counted<StatsObserver>(weak_from_this(), std::move(cb));
+  std::vector<std::string> mids;
+  for (int t = 0; t < kExtraTracks; t++) mids.push_back(extra_mid(t));
+  auto obs = webrtc::make_ref_counted<StatsObserver>(weak_from_this(), std::move(mids), std::move(cb));
   pc_->GetStats(obs.get());
 }
 
@@ -750,8 +1013,17 @@ void Peer::Close() {
     dc_->UnregisterObserver();
     dc_ = nullptr;
   }
+  for (ExtraState& x : extra_) {
+    if (x.rx_track && x.rx) x.rx_track->RemoveSink(x.rx.get());  // no extra frame reaches its sink after this
+    x.rx_track = nullptr;
+  }
   if (pc_) pc_->Close();
   sender_ = nullptr;
+  {
+    std::lock_guard<std::mutex> l(extra_mu_);
+    for (ExtraState& x : extra_) x.sender = nullptr;
+  }
+  for (ExtraState& x : extra_) x.transceiver = nullptr;
   pc_ = nullptr;
   pcf_ = nullptr;
 }
@@ -826,5 +1098,8 @@ void Peer::OnIceSelectedCandidatePairChanged(const webrtc::CandidatePairChangeEv
 
 void Peer::OnTrack(webrtc::scoped_refptr<webrtc::RtpTransceiverInterface> transceiver) {
   auto track = transceiver->receiver()->track();
-  if (track) LogLine("peer %s: remote %s track %s", id_.c_str(), track->kind().c_str(), track->id().c_str());
+  std::string which;
+  for (int t = 0; t < kExtraTracks; t++)
+    if (extra_[t].transceiver && transceiver->mid() && extra_[t].transceiver->mid() == transceiver->mid()) which = std::string(" (") + kExtraSpec[t].label + ")";
+  if (track) LogLine("peer %s: remote %s track %s%s", id_.c_str(), track->kind().c_str(), track->id().c_str(), which.c_str());
 }

@@ -119,17 +119,31 @@ inline AdapterFilterResult FilterAdapters(const std::vector<const webrtc::Networ
   return out;
 }
 
+// Test runs on a developer's rig (`CASTCADE_VIDEO_LOOPBACK_ONLY=1` in the environment, read by PeerFactory::Init): the loopback adapter
+// alone, so a helper built in a fresh folder never binds an address the Windows Firewall would ask about.
+inline AdapterFilterResult LoopbackOnly(const std::vector<const webrtc::Network*>& all) {
+  AdapterFilterResult out;
+  for (const webrtc::Network* n : all) {
+    webrtc::IPAddress ip = n->GetBestIP();
+    if (webrtc::IPIsUnspec(ip)) ip = n->prefix();
+    if (n->type() == webrtc::ADAPTER_TYPE_LOOPBACK || webrtc::IPIsLoopback(ip)) out.kept.push_back(n);
+  }
+  out.summary = "loopback only (CASTCADE_VIDEO_LOOPBACK_ONLY): " + std::to_string(out.kept.size()) + " of " + std::to_string(all.size());
+  return out;
+}
+
 // BasicNetworkManager with FilterAdapters over its list: the allocator calls GetNetworks() on the network thread at
 // every gathering (each ICE generation), so the filter sees the live adapter set. One line to stderr the first time
 // and whenever the verdict changes (an adapter came or went).
 class FilteredNetworkManager final : public webrtc::BasicNetworkManager {
  public:
-  FilteredNetworkManager(const webrtc::Environment& env, webrtc::SocketFactory* socket_factory, std::string tag, bool keep_loopback)
-      : webrtc::BasicNetworkManager(env, socket_factory), tag_(std::move(tag)), keep_loopback_(keep_loopback) {}
+  FilteredNetworkManager(const webrtc::Environment& env, webrtc::SocketFactory* socket_factory, std::string tag, bool keep_loopback,
+                         bool loopback_only = false)
+      : webrtc::BasicNetworkManager(env, socket_factory), tag_(std::move(tag)), keep_loopback_(keep_loopback), loopback_only_(loopback_only) {}
 
   std::vector<const webrtc::Network*> GetNetworks() const override {
     const std::vector<const webrtc::Network*> all = webrtc::BasicNetworkManager::GetNetworks();
-    AdapterFilterResult r = FilterAdapters(all, keep_loopback_);
+    AdapterFilterResult r = loopback_only_ ? LoopbackOnly(all) : FilterAdapters(all, keep_loopback_);
     if (r.summary != last_summary_) {
       last_summary_ = r.summary;
       LogLine("peer %s: adapters: %s", tag_.c_str(), r.summary.c_str());
@@ -140,5 +154,6 @@ class FilteredNetworkManager final : public webrtc::BasicNetworkManager {
  private:
   const std::string tag_;
   const bool keep_loopback_;
+  const bool loopback_only_;
   mutable std::string last_summary_;
 };
