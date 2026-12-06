@@ -84,6 +84,27 @@ export type VideoSource =
 /** Where decoded frames go. */
 export type VideoSink = { kind: 'ring'; token: string } | { kind: 'window' } | { kind: 'none' };
 
+/**
+ * I11.5.2 (docs/design/pup-video.md §1, §2): the windows a PuP picture is taken from, in the order VPX 10.8's
+ * `CapturePUP` searches them (the fork's `captureExt.cpp`): the PuP backglass screen, then a B2S backglass. The helper
+ * takes the first one found, by exact title (case-insensitive), then by exact class name.
+ */
+export const PUP_TITLES: readonly string[] = ['PUPSCREEN2', 'Form1', 'B2S Backglass Server', 'B2S Background', 'B2S DMD'];
+/** §1: the PuP track's picture fits in 1280x720 (aspect kept, never upscaled), at 24 fps at most. */
+export const PUP_SOURCE_BOX = { width: 1280, height: 720, fps: 24 } as const;
+
+/** I11.5.2: the window sent on the second (PuP) video track while this PC is the player up (`send on`). */
+export type PupSource = { kind: 'wgc'; titles: string[]; width: number; height: number; fps: number } | { kind: 'none' };
+
+/**
+ * I11.5.2: where the decoded PuP frames go: the `pup` ring (the fork draws it while it watches), a window of the
+ * helper's own placed over the first of `over` found on this PC (its own idle PuP backglass), or nowhere.
+ */
+export type PupSink =
+  | { kind: 'ring'; token: string }
+  | { kind: 'window'; over?: string[]; title?: string; topmost?: boolean; x?: number; y?: number; width?: number; height?: number }
+  | { kind: 'none' };
+
 export type VideoHelperCommand =
   | { cmd: 'ice'; servers: VideoIceServer[] }
   | { cmd: 'peer'; id: string; initiator: boolean }
@@ -93,6 +114,9 @@ export type VideoHelperCommand =
   | { cmd: 'send'; on: boolean }
   | { cmd: 'rungs'; max_kbps: number; pin?: number | null }
   | ({ cmd: 'sink' } & VideoSink)
+  /** I11.5.2 (helper 0.3.0): an older helper answers both with `error bad_command` (`unknown cmd …`). */
+  | ({ cmd: 'pupsource' } & PupSource)
+  | ({ cmd: 'pupsink' } & PupSink)
   | { cmd: 'quit' };
 
 export type VideoIceState = 'new' | 'checking' | 'connected' | 'completed' | 'failed' | 'disconnected' | 'closed';
@@ -121,6 +145,18 @@ export interface VideoStatsEvent {
   ctrl?: string | null;
   queue_ms?: number | null;
   peer_decode_fps?: number | null;
+  /** I11.5.2 (helper 0.3.0): the PuP track of this peer, when it sent or received in that second. */
+  pup?: VideoPupStats | null;
+}
+
+/** I11.5.2: the `pup` object of a `stats` line. */
+export interface VideoPupStats {
+  dir: 'send' | 'recv';
+  fps: number;
+  kbps: number;
+  width: number;
+  height: number;
+  codec?: string | null;
 }
 
 /**
@@ -150,6 +186,10 @@ export type VideoHelperEvent =
   | VideoRungEvent
   /** `window` (D10.6): the window a `wgc` source is capturing, `"<title>" WxH (pid n)`, while it has one. */
   | { event: 'source'; kind: VideoSource['kind']; state: 'ok' | 'missing' | 'dead'; fps_in: number; window?: string | null }
+  /** I11.5.2 (helper 0.3.0): the PuP source on each change and once a second while set; `window` the title matched. */
+  | { event: 'pupsource'; kind: PupSource['kind']; state: 'ok' | 'missing' | 'none'; window?: string | null; width?: number | null; height?: number | null; fps_in?: number | null }
+  /** I11.5.2: the PuP sink (a window is `hidden` 2 s after the last PuP frame). */
+  | { event: 'pupsink'; kind: PupSink['kind']; state: 'open' | 'closed' | 'hidden'; x?: number | null; y?: number | null; width?: number | null; height?: number | null }
   | { event: 'error'; code: string; text?: string }
   | { event: 'log'; level: 'info' | 'warn'; text: string };
 

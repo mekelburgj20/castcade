@@ -76,6 +76,7 @@ export const MATCH: any = {
   muted: false,
   turn: null,
   videoPath: 'native',
+  pupVideo: 'auto',
   videoMaxKbps: 20_000,
   videoPin: null,
   locked: false,

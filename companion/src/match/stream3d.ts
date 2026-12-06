@@ -15,6 +15,8 @@
  *   fork → companion   `state failed <reason>`                      a `watch` did not work; `state playing` follows
  *   companion → fork   `watch 127.0.0.1:<port>`                     watch the stream there; again: re-aim
  *   companion → fork   `play`                                       back to the own table
+ *   companion → fork   `pup <token>` | `pup off`                    I11.5.2: this PC's PuP frame ring (sent by the host after each hello)
+ *   fork → companion   `pup showing <w>x<h>` | `pup none`           I11.5.2: a watched PuP picture is drawn / no longer drawn (logged only)
  *
  * How the lines are read here (`parseControlLine`): exactly these words, fields separated by one space, nothing
  * before `hello` counts. `build`, `editables` and `table-hash` are opaque tokens; the table identity is
@@ -158,11 +160,13 @@ export type Watch3dSetting = 'auto' | 'off';
 export type ControlLine =
   | { kind: 'hello'; version: number; build: string; editables: string; tableHash: string; streamPort: number }
   | { kind: 'state'; state: 'playing' | 'watching' }
-  | { kind: 'failed'; reason: string };
+  | { kind: 'failed'; reason: string }
+  /** I11.5.2 (docs/design/pup-video.md §3): the fork draws the watched player's PuP picture (`showing`), or no longer (null). */
+  | { kind: 'pup'; showing: { width: number; height: number } | null };
 
 /**
  * One line from the fork (without its `\n`; one `\r` before it is let go), or null for anything that is not one of
- * the four. A `hello` of another version is returned with empty fields: only its version is read.
+ * the lines above. A `hello` of another version is returned with empty fields: only its version is read.
  */
 export function parseControlLine(raw: string): ControlLine | null {
   const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
@@ -171,6 +175,9 @@ export function parseControlLine(raw: string): ControlLine | null {
   if (line === 'state watching') return { kind: 'state', state: 'watching' };
   if (line === 'state failed') return { kind: 'failed', reason: '' };
   if (line.startsWith('state failed ')) return { kind: 'failed', reason: forLog(line.slice('state failed '.length), 200) };
+  if (line === 'pup none') return { kind: 'pup', showing: null };
+  const pup = /^pup showing (\d{1,5})x(\d{1,5})$/.exec(line);
+  if (pup) return { kind: 'pup', showing: { width: Number(pup[1]), height: Number(pup[2]) } };
   const parts = line.split(' ');
   if (parts[0] !== 'hello' || parts.length < 2 || !/^\d{1,6}$/.test(parts[1] as string)) return null;
   const version = Number(parts[1]);
@@ -770,6 +777,8 @@ export class Stream3d {
       this.logQuietly('early', `VPX said "${forLog(raw, 40)}" before its hello; ignored`);
       return;
     }
+    // I11.5.2: what the fork does with this PC's PuP ring is only logged: nothing here depends on it.
+    if (l.kind === 'pup') return this.log(l.showing ? `VPX: pup showing ${l.showing.width}x${l.showing.height} (the watched player's backglass picture)` : 'VPX: pup none (no watched backglass picture now)');
     if (l.kind === 'failed') return this.onFailed(l.reason);
     if (l.state === 'watching') return this.onWatching();
     return this.onPlaying();

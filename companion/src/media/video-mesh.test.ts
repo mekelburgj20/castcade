@@ -501,3 +501,124 @@ describe('the mesh and a helper that restarts', () => {
   });
 });
 
+describe('the PuP track (I11.5.2, docs/design/pup-video.md §4)', () => {
+  const WGC = { kind: 'wgc' as const, titles: ['PUPSCREEN2', 'Form1', 'B2S Backglass Server', 'B2S Background', 'B2S DMD'], width: 1280, height: 720, fps: 24 };
+
+  it('nothing PuP is said to a helper until a match wants it; then the source and sink go as commands, again to a helper that restarts, and none at close', () => {
+    const h = stubHelper();
+    const log: string[] = [];
+    const mesh = createVideoMesh({ helper: h.helper, localId: 'bbb', sendSignal: () => undefined, log: (l) => log.push(l) });
+    h.ready();
+    mesh.setPeers(['aaa']);
+    mesh.setPupSource({ kind: 'none' });
+    mesh.setPupSink({ kind: 'none' });
+    expect(h.sent.filter((c) => c.cmd.startsWith('pup'))).toEqual([]);
+    mesh.setPupSource(WGC);
+    expect(h.sent.at(-1)).toEqual({ cmd: 'pupsource', ...WGC });
+    mesh.setPupSink({ kind: 'ring', token: 'PUPring_ABCDEFG' });
+    expect(h.sent.at(-1)).toEqual({ cmd: 'pupsink', kind: 'ring', token: 'PUPring_ABCDEFG' });
+    // The same again says nothing.
+    const n = h.sent.length;
+    mesh.setPupSource({ ...WGC, titles: [...WGC.titles] });
+    mesh.setPupSink({ kind: 'ring', token: 'PUPring_ABCDEFG' });
+    expect(h.sent).toHaveLength(n);
+    // A restart: told again, after the main sink and before the turn.
+    h.set({ helper: 'starting', reason: 'restarting' });
+    h.sent.length = 0;
+    h.ready();
+    expect(h.sent.map((c) => c.cmd)).toEqual(['ice', 'source', 'sink', 'pupsource', 'pupsink', 'rungs', 'send', 'peer']);
+    // A window over this PC's own backglass, then nothing.
+    mesh.setPupSink({ kind: 'window', over: [...WGC.titles] });
+    expect(h.sent.at(-1)).toEqual({ cmd: 'pupsink', kind: 'window', over: WGC.titles });
+    h.sent.length = 0;
+    mesh.close();
+    // (The main source and sink were none all along: only what changed goes out.)
+    expect(h.sent).toEqual([
+      { cmd: 'pupsource', kind: 'none' },
+      { cmd: 'pupsink', kind: 'none' },
+      { cmd: 'close', id: 'aaa' },
+    ]);
+  });
+
+  it('the source as the helper says it: one line per change, with the window and its size', () => {
+    const h = stubHelper();
+    const log: string[] = [];
+    const mesh = createVideoMesh({ helper: h.helper, localId: 'bbb', sendSignal: () => undefined, log: (l) => log.push(l) });
+    h.ready();
+    mesh.setPupSource(WGC);
+    h.say({ event: 'pupsource', kind: 'wgc', state: 'missing', fps_in: 0 });
+    h.say({ event: 'pupsource', kind: 'wgc', state: 'missing', fps_in: 0 });
+    h.say({ event: 'pupsource', kind: 'wgc', state: 'ok', window: 'PUPSCREEN2', width: 1280, height: 720, fps_in: 30 });
+    h.say({ event: 'pupsource', kind: 'wgc', state: 'ok', window: 'PUPSCREEN2', width: 1280, height: 720, fps_in: 29.5 });
+    h.say({ event: 'pupsink', kind: 'window', state: 'hidden' });
+    h.say({ event: 'pupsource', kind: 'none', state: 'none', fps_in: 0 });
+    expect(log.filter((l) => l.startsWith('video: pup source ') && !l.includes('wanted'))).toEqual(['video: pup source missing', 'video: pup source ok PUPSCREEN2 1280x720', 'video: pup source none']);
+    expect(log).toContain('video: pup sink window hidden');
+    mesh.close();
+  });
+
+  it('a helper from before the PuP track answers bad_command: said once, nothing PuP is sent to it again, the main video goes on', () => {
+    const h = stubHelper();
+    const log: string[] = [];
+    const mesh = createVideoMesh({ helper: h.helper, localId: 'bbb', sendSignal: () => undefined, log: (l) => log.push(l) });
+    h.ready();
+    mesh.setPupSource(WGC);
+    mesh.setPupSink({ kind: 'window', over: [...WGC.titles] });
+    // An error about something else is not about the PuP track.
+    h.say({ event: 'error', code: 'bad_command', text: 'rungs: pin is 1..6' });
+    expect(log.filter((l) => l.includes('does not know the PuP track'))).toHaveLength(0);
+    h.say({ event: 'error', code: 'bad_command', text: 'unknown cmd pupsource' });
+    h.say({ event: 'error', code: 'bad_command', text: 'unknown cmd pupsink' });
+    expect(log.filter((l) => l.includes('does not know the PuP track'))).toHaveLength(1);
+    const n = h.sent.length;
+    mesh.setPupSource({ kind: 'none' });
+    mesh.setPupSink({ kind: 'ring', token: 'PUPring_ABCDEFG' });
+    mesh.setSink({ kind: 'window' });
+    mesh.setSending(true);
+    expect(h.sent.slice(n)).toEqual([
+      { cmd: 'sink', kind: 'window' },
+      { cmd: 'send', on: true },
+    ]);
+    h.sent.length = 0;
+    mesh.close();
+    expect(h.sent.filter((c) => c.cmd.startsWith('pup'))).toEqual([]);
+  });
+
+  it('`video: pup from <name>` once per turn, after 5 s of PuP frames from that player; a gap starts the 5 s over', () => {
+    const h = stubHelper();
+    const log: string[] = [];
+    let t = 1_000_000;
+    const mesh = createVideoMesh({ helper: h.helper, localId: 'bbb', sendSignal: () => undefined, log: (l) => log.push(l), name: (id) => (id === 'aaa' ? 'Krobs' : id), now: () => t });
+    h.ready();
+    mesh.setPeers(['aaa']);
+    mesh.setTurn('aaa 1');
+    const pupStats = (fps: number): void => h.say({ event: 'stats', id: 'aaa', dir: 'recv', fps: 60, kbps: 8000, width: 1354, height: 1440, pup: { dir: 'recv', fps, kbps: 1400, width: 1280, height: 720, codec: 'VP8' } });
+    const said = () => log.filter((l) => l.startsWith('video: pup from'));
+    for (let i = 0; i < 5; i++, t += 1000) pupStats(24);
+    expect(said()).toEqual([]);
+    // A gap of more than 3 s: the 5 s start over.
+    t += 4000;
+    for (let i = 0; i < 5; i++, t += 1000) pupStats(24);
+    expect(said()).toEqual([]);
+    pupStats(23.9);
+    expect(said()).toEqual(['video: pup from Krobs 1280x720 23.9 fps 1400 kbps']);
+    t += 1000;
+    pupStats(24);
+    expect(said()).toHaveLength(1);
+    // The next turn: logged again once its frames have run 5 s; a second without frames starts over too.
+    mesh.setTurn('aaa 2');
+    for (let i = 0; i < 3; i++, t += 1000) pupStats(24);
+    pupStats(0);
+    t += 1000;
+    for (let i = 0; i < 5; i++, t += 1000) pupStats(24);
+    expect(said()).toHaveLength(1);
+    pupStats(24);
+    expect(said()).toHaveLength(2);
+    // A send line of our own is never a picture from them.
+    mesh.setTurn('bbb 3');
+    for (let i = 0; i < 8; i++, t += 1000) h.say({ event: 'stats', id: 'aaa', dir: 'send', fps: 60, kbps: 8000, width: 1354, height: 1440, pup: { dir: 'send', fps: 24, kbps: 1400, width: 1280, height: 720 } });
+    expect(said()).toHaveLength(2);
+    mesh.close();
+  });
+});
+

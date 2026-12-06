@@ -113,13 +113,13 @@ import { ForeignVersionError, WsPeerTransport, type ErrorHandler } from '../matc
 // A17 step 4: on a line of its own, away from the controller's other names above (another branch edits that line).
 import { pausedForPlayerUp } from '../match/controller.js';
 import type { MatchMedia, MediaSignalling, MediaStatus, PanelMenuPoint, PanelState, PanelVolume, VrOverlay, VrOverlayStatus, VrPointerEvent, VrViewMode } from '../media/match-media-types.js';
-import { DEFAULT_MEDIA_SETTINGS, iceServers, type MediaSettingsStore, type TurnServer, type VideoPath } from '../media/media-settings.js';
+import { DEFAULT_MEDIA_SETTINGS, iceServers, type MediaSettingsStore, type PupVideo, type TurnServer, type VideoPath } from '../media/media-settings.js';
 import type { MicDevice } from '../media/panel-page.js';
 import { scoreboardWanted } from '../media/scoreboard-page.js';
 import { previewAdvice } from '../media/preview-stereo.js';
 import type { NativeVideoHook, RtcHost } from '../media/rtc-host.js';
 import { splitSignalling } from '../media/rtc-signaling.js';
-import type { VideoHelper, VideoSink } from '../media/video-helper.js';
+import { PUP_SOURCE_BOX, PUP_TITLES, type PupSink, type PupSource, type VideoHelper, type VideoSink } from '../media/video-helper.js';
 import { clampMaxKbps, clampPin, createVideoMesh, headsetVideoLine, THEATER_ON_RING, THEATER_RING_BACK_MS, THEATER_RING_EMPTY_MS, theaterPathStep, videoDirectPeers, type TheaterPathState, type VideoMesh, type VideoRungs } from '../media/video-mesh.js';
 import { clipFolderName, listClips, loadClip, type ClipSummary, type SaveFramesResult } from '../media/frame-clip.js';
 import { benchHint, benchRequestFrom, benchStep, liveRefusal, type BenchState, type BenchStatus, type BenchView } from '../media/bench.js';
@@ -322,6 +322,8 @@ export interface MatchStatus {
    */
   videoMaxKbps: number;
   videoPin: number | null;
+  /** I11.5.2 (2026-12-06): media.json `pupVideo`: the backglass picture sent and shown (`auto`), or neither (`off`). */
+  pupVideo: PupVideo;
   locked: boolean;
   /**
    * I11.4.2: the state stream of this match: this PC's VPX on the control connection, who is shown in 3D now, and one
@@ -440,6 +442,8 @@ export interface MatchHost {
   setTurn(turn: { url: string; username: string; credential: string | null } | null): MatchStatus;
   /** D10.3 (2026-11-07): the spectator video path (saved in media.json, used from the next match on). */
   setVideoPath(path: VideoPath): MatchStatus;
+  /** I11.5.2 (2026-12-06): the backglass picture (saved in media.json); reaches a running match and the fork at once. */
+  setPupVideo(v: PupVideo): MatchStatus;
   /**
    * D10.5 (2026-11-07): the Match tab's quality controls: the ceiling (saved in media.json, 500..50000 kbps) and the
    * manual pin (1..6 or null for auto; kept in memory for this run). Either may be absent; both reach a running mesh at once.
@@ -593,9 +597,10 @@ export interface MatchHostOptions {
   /**
    * D10.3 (2026-11-07, spectator-video-native.md §6.4): the native spectator-video helper (`media/video-helper.ts`)
    * and the two frame-ring tokens of this companion run (`send`: the layer camera → the helper; `recv`: the helper →
-   * the layer's theater), one pair per start. Absent → the Electron video path only.
+   * the layer's theater), one pair per start. Absent → the Electron video path only. I11.5.2: `pupRing`, this run's
+   * `pup` ring (the helper → the fork, which draws the watched player's backglass picture); absent → no ring sink.
    */
-  nativeVideo?: { helper: VideoHelper; sendRing: string; recvRing: string };
+  nativeVideo?: { helper: VideoHelper; sendRing: string; recvRing: string; pupRing?: string };
   /**
    * I11.4.2: the state stream inside a match (`main/stream3d-host.ts`): the control server the VPX fork connects to,
    * the tunnel and the 3D-or-2D decision. Absent → every match is 2D, as before.
@@ -1247,6 +1252,7 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       videoPath: videoPath(),
       videoMaxKbps: videoMaxKbps(),
       videoPin,
+      pupVideo: pupVideo(),
       locked,
       stream3d: a?.stream?.status() ?? null,
       settings: { ...settings },
@@ -2472,6 +2478,7 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
   /** The `video` side of each controller's signalling, for the mesh `openVideo` makes once the panel is up. */
   const videoSides = new WeakMap<MatchController, MediaSignalling>();
   const videoPath = (): VideoPath => opts.mediaSettings?.get().videoPath ?? DEFAULT_MEDIA_SETTINGS.videoPath;
+  const pupVideo = (): PupVideo => opts.mediaSettings?.get().pupVideo ?? DEFAULT_MEDIA_SETTINGS.pupVideo;
   // D10.5: the ladder's controls: the ceiling from media.json, the pin for this run only (never saved).
   const videoMaxKbps = (): number => opts.mediaSettings?.get().videoMaxKbps ?? DEFAULT_MEDIA_SETTINGS.videoMaxKbps;
   let videoPin: number | null = null;
@@ -2496,7 +2503,7 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     const side = videoSides.get(a.controller);
     if (!side) return;
     nv.helper.start();
-    const mesh = createVideoMesh({ helper: nv.helper, localId: a.engine.localId, sendSignal: (to, s) => side.send(to, s), log: (l) => log.info(l) });
+    const mesh = createVideoMesh({ helper: nv.helper, localId: a.engine.localId, sendSignal: (to, s) => side.send(to, s), log: (l) => log.info(l), name: (id) => nameIn(a.controller.status(), id) });
     a.video = mesh;
     a.offs.push(side.onSignal((from, s) => mesh.onSignal(from, s)));
     const hook: NativeVideoHook = {
@@ -2576,6 +2583,7 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     const where = videoSink(a);
     const sink: VideoSink = where.kind === 'window' && (a.stream?.showing3d() ?? false) ? { kind: 'none' } : where;
     mesh.setSink(sink);
+    syncPupVideo(a, mesh);
     const theater = theaterOnRing(a);
     const up = theater ? panel.playerUp : null;
     const recv = up !== null ? mesh.status().peers[up]?.recv : undefined;
@@ -2586,6 +2594,38 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       log.info(step.state.path === 'pipe' ? `media: theater: no native frames from ${who} for ${THEATER_RING_EMPTY_MS / 1000} s; drawing the Electron frames` : `media: theater: native frames from ${who} for ${THEATER_RING_BACK_MS / 1000} s; drawing the frame ring again`);
     }
     opts.vrLayer?.setVideoRing?.(sink.kind === 'ring' && a.theater.path === 'ring' ? sink.token : null);
+  };
+  /**
+   * I11.5.2 (2026-12-06, docs/design/pup-video.md §4): the backglass picture as the PuP track of the same mesh.
+   *
+   * - Sender: while a table is open on this PC (the witness's reading, the match table) the helper is given the
+   *   backglass window to capture (`pupsource wgc`); it sends it only while this PC is up (`send on`, its own rule).
+   *   `none` once the table is closed, at the end of the match (`close`), and with the setting off.
+   * - Watcher, while another player is up (playing, or paused for them while their ball is live: the main sender's
+   *   rule seen from here): on a headset whose VPX shows that player in 3D (`showing3d()`: the fork is aimed at
+   *   them) the frames go to the `pup` ring the fork draws as its backglass; on a desktop or cabinet (any rig that is
+   *   not a headset) to the helper's own window, laid over this PC's own idle backglass window, 2D and 3D alike (the
+   *   fork draws no backglass outside VR, so a desktop's backglass is that window); on a headset without 3D
+   *   nowhere in this iteration (the layer draws the main picture only, I11.5.2.6).
+   * - `none` at this PC's own turn, between turns, and with the setting off.
+   */
+  const syncPupVideo = (a: Active, mesh: VideoMesh): void => {
+    const on = pupVideo() === 'auto';
+    const tableOpen = isTableOpen(gameFingerprintFrom(witness.status(), RECIPE_VERSION));
+    const source: PupSource = on && tableOpen ? { kind: 'wgc', titles: [...PUP_TITLES], ...PUP_SOURCE_BOX } : { kind: 'none' };
+    mesh.setPupSource(source);
+    const p = a.controller.panel();
+    const me = a.engine.localId;
+    const otherUp = (p.phase === 'playing' || pausedForPlayerUp(p)) && !p.myTurn && p.playerUp !== null && p.playerUp !== me;
+    const ring = opts.nativeVideo?.pupRing;
+    let sink: PupSink = { kind: 'none' };
+    if (on && otherUp) {
+      if (a.rig !== 'vr_headset') sink = { kind: 'window', over: [...PUP_TITLES] };
+      else if (ring && (a.stream?.showing3d() ?? false)) sink = { kind: 'ring', token: ring };
+    }
+    mesh.setPupSink(sink);
+    const grant = (a.controller.currentRole as HostMatch | ClientMatch).state.currentGrant?.grant ?? null;
+    mesh.setTurn(grant ? `${p.playerUp ?? ''} ${grant.grantSeq}` : null);
   };
   const closeVideo = (a: Active): void => {
     if (a.theaterTimer) clearInterval(a.theaterTimer);
@@ -4648,6 +4688,20 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
         store.patch({ videoPath: next });
         log.info(`match: spectator video set to ${next === 'native' ? 'the native helper' : 'the Electron path (0.2.36)'} on the Match tab (used from the next match)`);
       }
+      emit();
+      return status();
+    },
+    setPupVideo(v) {
+      const store = opts.mediaSettings;
+      if (!store) throw new Error('media settings are not available in this build');
+      const next: PupVideo = v === 'off' ? 'off' : 'auto';
+      if (store.get().pupVideo !== next) {
+        store.patch({ pupVideo: next });
+        log.info(`match: backglass picture ${next === 'auto' ? 'on (sent while you are up, theirs shown while they are)' : 'off (none sent, none shown)'} on the Match tab`);
+      }
+      // At once: the running mesh (source and sink) and the fork on the control connection (`pup <token>` / `pup off`).
+      if (active) syncNativeVideo(active);
+      opts.stream3d?.pupChanged();
       emit();
       return status();
     },

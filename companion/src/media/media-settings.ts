@@ -42,15 +42,22 @@ export interface MediaSettings {
    * (D10.5.1). The manual pin is a session knob and is not here (match-host memory only).
    */
   videoMaxKbps: number;
+  /**
+   * I11.5.2 (2026-12-06, docs/design/pup-video.md §4): the backglass picture (a PuP pack's backglass screen or a B2S
+   * backglass) as a second video track: `auto` sends this PC's to the others while it is up and shows theirs while they
+   * are; `off` sends none and shows none. Native video only.
+   */
+  pupVideo: PupVideo;
 }
 
 export type VideoPath = 'native' | 'electron';
+export type PupVideo = 'auto' | 'off';
 
 export const DEFAULT_STUN = ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'];
 export const DEFAULT_VIDEO_MAX_KBPS = 20_000;
 const VIDEO_MAX_KBPS_RANGE = { min: 500, max: 50_000 } as const;
 
-export const DEFAULT_MEDIA_SETTINGS: MediaSettings = { micDeviceId: null, muted: false, turn: null, stun: [...DEFAULT_STUN], mainBounds: null, videoPath: 'native', videoMaxKbps: DEFAULT_VIDEO_MAX_KBPS };
+export const DEFAULT_MEDIA_SETTINGS: MediaSettings = { micDeviceId: null, muted: false, turn: null, stun: [...DEFAULT_STUN], mainBounds: null, videoPath: 'native', videoMaxKbps: DEFAULT_VIDEO_MAX_KBPS, pupVideo: 'auto' };
 
 /** `RTCIceServer` without the DOM lib. */
 export interface IceServer {
@@ -106,6 +113,7 @@ function sanitize(o: Record<string, unknown>, d: MediaSettings): MediaSettings {
     mainBounds: o.mainBounds === null ? null : (readBounds(o.mainBounds) ?? d.mainBounds),
     videoPath: o.videoPath === 'native' || o.videoPath === 'electron' ? o.videoPath : d.videoPath,
     videoMaxKbps: readVideoMaxKbps(o.videoMaxKbps) ?? d.videoMaxKbps,
+    pupVideo: o.pupVideo === 'auto' || o.pupVideo === 'off' ? o.pupVideo : d.pupVideo,
   };
 }
 
