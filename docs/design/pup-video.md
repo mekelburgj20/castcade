@@ -124,3 +124,57 @@ Branch `castcade/pup-video` from `castcade/state-stream` (32c0746); it must merg
 - 24 fps, 1280x720, 1500 kbps, no ladder for the PuP track.
 - The capability is the m-line, not a protocol field; protocol 7 stays.
 - A desktop watcher's PuP picture covers its own idle PuP window instead of opening a window of its own.
+
+## 7. The DMD picture (I11.5.2.5, owner 2026-12-06: "We need to see the scores of the other player")
+
+Same mechanism as the backglass, as a **third m-line**, before anything is released. It covers every DMD that is a
+window of its own on the player's PC: a PuP pack's DMD screen, dmddevice's (freezy's) `Virtual DMD`, FlexDMD /
+UltraDMD's `formDMD`, a `pygame` DMD. Watchers then see the player's scores in the player's own colours. A DMD that
+the table's script draws inside VPX keeps travelling on the state stream (I11.5.1); when both exist, the video wins
+(it is what the player sees).
+
+- **The window:** VPX 10.8's `CaptureExternalDMD` list, in its order (`captureExt.cpp:9-13`): `Virtual DMD`,
+  `pygame`, `PUPSCREEN1`, `formDMD`, `PUPSCREEN5`; title, then class, as in §1. (`B2S DMD` stays on the backglass
+  list, as VPX has it.)
+- **Size and rate:** fit inside 1280x720, aspect kept, never upscaled; 30 fps at most (scores and animations);
+  800 kbps at most; VP8 in software, BALANCED, bitrate priority 0.25, like the backglass.
+
+### Helper (I11.5.2.1, castcade-video 0.3.0 still: nothing has been released)
+
+- The initiator adds the DMD transceiver after the backglass one, so the first offer has three m-lines: main
+  (H.264), backglass (VP8), DMD (VP8), in that order; the answerer pairs them in order. A 0.2.1 helper rejects
+  both extra m-lines and keeps the main one (proved again with `drive-pup.mjs`, both roles).
+- `pupsource` and `pupsink` take `track: backglass | dmd` (absent = `backglass`); each track has its own source,
+  sink, sender and receiver. The `pupsource` / `pupsink` events carry `track`. Stats: `pup` stays the backglass,
+  `dmd` is the same object for the DMD track.
+- Ring role **`dmd`**: `Local\castcade-video-dmd-<token>`, the helper the producer, maxima 1280x720.
+- A `window` sink's `over` works as for the backglass, against this PC's own DMD window.
+
+### Fork (I11.5.2.2, same branch `castcade/pup-video`)
+
+- Control lines `dmd <token>` / `dmd off` (applied whatever else is in the read, as `pup`), and `dmd showing <w>x<h>`
+  / `dmd none`, with the same rules as `pup`.
+- While the session watches and the `dmd` ring has a frame newer than the watch's start, the newest frame goes into a
+  texture of its own, drawn by the DMD flasher and the DMD textbox **instead of** this PC's captured DMD window
+  (`m_texdmd`) and instead of the streamed script DMD (`m_castcadeWatchDmd`), as a captured window is drawn (the
+  full-colour picture, the `_ext` technique). No such frame: I11.5.1 as it is (the streamed script DMD if any, else
+  the own captured window). Dropped at the end of the watch and at a re-aim, as the backglass texture is.
+- Unlike `BackGlass`, the DMD flasher and textbox exist outside VR too, so the path is not VR-only.
+- `[Player] CastcadeWatchDMD = 0` keeps the stock rule for both the script DMD and the DMD picture.
+
+### Companion (I11.5.2.3)
+
+- The DMD source beside the backglass one (`pupsource {track: dmd, titles: [the five of this section], width: 1280,
+  height: 720, fps: 30}`), the `dmd` ring token per start, `pupsink {track: dmd, …}` with the same role rules as the
+  backglass (3D headset watcher: ring and `dmd <token>` to the fork; desktop or cabinet: a window over its own DMD
+  window; a headset without the fork: none), log lines `video: dmd source …` and `video: dmd from <name> …`, the
+  fork's `dmd showing` / `dmd none`.
+- One setting for both: `pupVideo`; the Match tab's switch becomes "Backglass and DMD video" ("Send my backglass,
+  PuP and DMD video to the other players, and show theirs").
+
+### Proof
+
+Helper: `drive-pup.mjs` with a test window for each track (distinct colours): each ring gets only its own track's
+frames, the main sink only main frames; 0.2.1 in both roles. Fork: `match-test.ps1` with a feed on both rings:
+DMD frames drawn in each watch phase through the new texture, none after, I11.5.1's script DMD still drawn in a
+watch with no DMD feed. Companion: `npm run check`. Rig: I11.5.2.4 adds "each sees the other's score on the DMD".
