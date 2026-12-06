@@ -7,7 +7,12 @@
 # Windows x64, MSVC, no dependency but the Windows SDK (CoreAudio). Process loopback needs Windows 10 2004+ at run
 # time only: ActivateAudioInterfaceAsync is looked up at run time, so the exe starts (and mutes) on older Windows.
 cmake_minimum_required(VERSION 3.20)
-project(castcade_audio VERSION 0.2.0 LANGUAGES CXX)
+#
+# 0.3.0 (D2.8.4): the tap also captures the table's side processes (PinUpPlayer.exe, PinUpDisplay.exe,
+# B2SBackglassServerEXE.exe), which COM starts outside VPX's tree, and mixes them into the same CAU1 stream
+# (src/mix.h); the mute logs each session it mutes or skips by process. tools/mix_test.exe (not shipped) checks the
+# mixer and runs after it links: a failed check fails the build, in CI too.
+project(castcade_audio VERSION 0.3.0 LANGUAGES CXX)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "castcade-audio builds for Windows x64 only")
@@ -26,3 +31,13 @@ if(MSVC)
   target_link_options(castcade-audio PRIVATE "$<$<CONFIG:Release>:/LTCG;/OPT:REF;/OPT:ICF>")
 endif()
 target_link_libraries(castcade-audio PRIVATE ole32)
+
+# D2.8.4: mix_test.exe, the checks of the side-process mixer (src/mix.h) that need no audio device. Run after it links;
+# never shipped (fetch-audio-helper.mjs copies castcade-audio.exe alone).
+add_executable(mix_test tools/mix_test.cpp)
+target_include_directories(mix_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_features(mix_test PRIVATE cxx_std_17)
+if(MSVC)
+  target_compile_options(mix_test PRIVATE /W4 /permissive- /utf-8 /EHsc "$<$<CONFIG:Release>:/O2>")
+endif()
+add_custom_command(TARGET mix_test POST_BUILD COMMAND mix_test COMMENT "mix_test: the side-process mixer")

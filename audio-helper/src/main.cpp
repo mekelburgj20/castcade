@@ -4,7 +4,9 @@
 // player is up, and it captures the VPX process tree's own sound (process loopback) while this rig is up, so the
 // companion can send it to the others as a second WebRTC audio track. Nothing runs inside VPX (ADR 0001). D2.10
 // (2026-11-05, 0.2.0): it also sets the session volume of the tree (`level`) while this rig is up, so the player's own
-// table sits under the other players' voices, and puts it back (`unlevel`).
+// table sits under the other players' voices, and puts it back (`unlevel`). D2.8.4 (2026-12-05, 0.3.0): the tap also
+// captures the table's side processes (PinUP Player, the B2S backglass server), which COM starts outside VPX's tree,
+// and mixes them into the same stream (src/mix.h says how); the wire format is unchanged.
 //
 //   castcade-audio.exe [--state <file>] [--version] [-help]
 //
@@ -46,13 +48,17 @@
 #include <cstring>
 #include <deque>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "mix.h"
 
 #ifndef CASTCADE_AUDIO_VERSION
 #define CASTCADE_AUDIO_VERSION "0.0.0-dev"
@@ -96,8 +102,11 @@ constexpr DWORD kRate = 48000;
 constexpr WORD kChannels = 2;
 // One frame on stdout: 10 ms.
 constexpr size_t kFrameSamples = kRate / 100 * kChannels;
-// The table's side processes: COM-launched by the table script, so not in VPX's process tree.
-const wchar_t* const kSideProcesses[] = {L"PinUpPlayer.exe", L"B2SBackglassServerEXE.exe"};
+// The table's side processes: COM-launched by the table script, so not in VPX's process tree. Muted and levelled with
+// it, and (D2.8.4) captured beside its tap. PinUpDisplay.exe is PinUP's display process where a setup runs one.
+const wchar_t* const kSideProcesses[] = {L"PinUpPlayer.exe", L"PinUpDisplay.exe", L"B2SBackglassServerEXE.exe"};
+// A side capture that fails to start is tried again at the next rescans, this many times per process, then left.
+constexpr int kSideAttempts = 3;
 
 // ---- small COM pointer ----
 template <class T>
@@ -240,20 +249,44 @@ DWORD windowsBuild() {
 // ---- processes ----
 bool sameName(const wchar_t* a, const wchar_t* b) { return CompareStringOrdinal(a, -1, b, -1, TRUE) == CSTR_EQUAL; }
 
-// The pid, its descendants, and the side processes (by name).
-std::set<DWORD> processTree(DWORD root) {
-  std::set<DWORD> out{root};
+bool isSideName(const wchar_t* name) {
+  for (const wchar_t* side : kSideProcesses)
+    if (sameName(name, side)) return true;
+  return false;
+}
+
+struct Proc {
+  DWORD pid = 0;
+  DWORD parent = 0;
+  std::wstring name;
+};
+
+std::vector<Proc> snapshotProcesses() {
+  std::vector<Proc> out;
   HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (snap == INVALID_HANDLE_VALUE) return out;
-  std::multimap<DWORD, DWORD> children;
   PROCESSENTRY32W e{};
   e.dwSize = sizeof e;
-  for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) {
-    if (e.th32ProcessID != e.th32ParentProcessID) children.emplace(e.th32ParentProcessID, e.th32ProcessID);
-    for (const wchar_t* side : kSideProcesses)
-      if (sameName(e.szExeFile, side)) out.insert(e.th32ProcessID);
-  }
+  for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) out.push_back({e.th32ProcessID, e.th32ParentProcessID, e.szExeFile});
   CloseHandle(snap);
+  return out;
+}
+
+// The exe name of `pid` in the snapshot, for the log ("pid N" when it is gone).
+std::string nameOf(const std::vector<Proc>& procs, DWORD pid) {
+  for (const Proc& p : procs)
+    if (p.pid == pid) return narrow(p.name);
+  return "pid " + std::to_string(pid);
+}
+
+// The pid and its descendants; `withSides`: plus the side processes (by name).
+std::set<DWORD> treeOf(const std::vector<Proc>& procs, DWORD root, bool withSides) {
+  std::set<DWORD> out{root};
+  std::multimap<DWORD, DWORD> children;
+  for (const Proc& p : procs) {
+    if (p.pid != p.parent) children.emplace(p.parent, p.pid);
+    if (withSides && isSideName(p.name.c_str())) out.insert(p.pid);
+  }
   std::vector<DWORD> todo{root};
   while (!todo.empty()) {
     const DWORD p = todo.back();
@@ -261,6 +294,35 @@ std::set<DWORD> processTree(DWORD root) {
     auto range = children.equal_range(p);
     for (auto it = range.first; it != range.second; ++it)
       if (out.insert(it->second).second) todo.push_back(it->second);
+  }
+  return out;
+}
+
+// The pid, its descendants, and the side processes (by name): what a mute or a level covers.
+std::set<DWORD> processTree(DWORD root) { return treeOf(snapshotProcesses(), root, true); }
+
+// D2.8.4: the side processes the tap of `root` needs a capture of its own for (pid → exe name): every one by name,
+// except one already inside root's tree (root's own tap carries it) or under another side process (that one's
+// capture carries it, process loopback taking the target's tree too).
+std::map<DWORD, std::wstring> sideTargets(const std::vector<Proc>& procs, DWORD root) {
+  const std::set<DWORD> rootTree = treeOf(procs, root, false);
+  std::map<DWORD, DWORD> parentOf;
+  std::map<DWORD, std::wstring> sides;
+  for (const Proc& p : procs) {
+    parentOf[p.pid] = p.parent;
+    if (isSideName(p.name.c_str()) && !rootTree.count(p.pid)) sides.emplace(p.pid, p.name);
+  }
+  std::map<DWORD, std::wstring> out;
+  for (const auto& kv : sides) {
+    bool under = false;
+    DWORD at = kv.first;
+    for (int depth = 0; depth < 64 && !under; depth++) {  // bounded: a recycled parent pid can make a loop
+      const auto up = parentOf.find(at);
+      if (up == parentOf.end() || up->second == at || up->second == 0) break;
+      at = up->second;
+      if (sides.count(at)) under = true;
+    }
+    if (!under) out.emplace(kv.first, kv.second);
   }
   return out;
 }
@@ -352,12 +414,15 @@ class ActivateHandler final : public IActivateAudioInterfaceCompletionHandler, p
   HANDLE done_;
 };
 
-class Tap {
+// One process-loopback capture of a process tree. Its thread converts each packet to float32 stereo 48 kHz and hands
+// it to the sink: the VPX tap's sink frames it for stdout, a side capture's sink fills its jitter buffer (D2.8.4).
+class Capture {
  public:
-  explicit Tap(ActivateAudioInterfaceAsyncFn activate) : activate_(activate) {}
-  ~Tap() { stop(); }
-  Tap(const Tap&) = delete;
-  Tap& operator=(const Tap&) = delete;
+  using Sink = std::function<void(const float* samples, size_t count)>;
+  Capture(ActivateAudioInterfaceAsyncFn activate, Sink sink) : activate_(activate), sink_(std::move(sink)) {}
+  ~Capture() { stop(); }
+  Capture(const Capture&) = delete;
+  Capture& operator=(const Capture&) = delete;
 
   bool running() const { return thread_.joinable(); }
   DWORD pid() const { return pid_; }
@@ -381,7 +446,7 @@ class Tap {
     HRESULT hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, buffer, 0, &fmt, nullptr);
     pcm16_ = false;
     if (FAILED(hr)) {
-      logLine("audio: float capture refused (" + hex(hr) + "); trying 16-bit PCM");
+      logLine("audio: float capture of pid " + std::to_string(pid) + " refused (" + hex(hr) + "); trying 16-bit PCM");
       client.reset();
       if (!activateFor(pid, client, why)) return false;
       fmt.wFormatTag = WAVE_FORMAT_PCM;
@@ -414,6 +479,9 @@ class Tap {
     event_ = ev;
     pid_ = pid;
     stop_ = false;
+    frames_ = 0;
+    audibleFrames_ = 0;
+    peak_ = 0.0f;
     thread_ = std::thread([this] { loop(); });
     return true;
   }
@@ -430,6 +498,15 @@ class Tap {
     if (event_) CloseHandle(event_);
     event_ = nullptr;
     pid_ = 0;
+  }
+
+  // What the last capture carried, read after stop(): how long, how much of it with sound, its loudest sample. A
+  // capture that ran for minutes with no second of sound is a silent process, or one muted in Windows' mixer.
+  std::string summary() const {
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "%.1f s captured, %.1f s with sound, peak %.3f", static_cast<double>(frames_) / kRate,
+                  static_cast<double>(audibleFrames_) / kRate, static_cast<double>(peak_));
+    return buf;
   }
 
   // The capture thread ended on its own (an error); `failure` says why.
@@ -482,8 +559,8 @@ class Tap {
 
   void loop() {
     const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    std::vector<float> pending;
-    pending.reserve(kFrameSamples * 4);
+    std::vector<float> packetBuf;
+    packetBuf.reserve(kFrameSamples * 4);
     std::string failure;
     while (!stop_.load()) {
       WaitForSingleObject(event_, 50);
@@ -505,24 +582,25 @@ class Tap {
           break;
         }
         const size_t samples = static_cast<size_t>(frames) * kChannels;
+        packetBuf.clear();
         if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data) {
-          pending.insert(pending.end(), samples, 0.0f);
+          packetBuf.insert(packetBuf.end(), samples, 0.0f);
         } else if (pcm16_) {
           const int16_t* s = reinterpret_cast<const int16_t*>(data);
-          for (size_t i = 0; i < samples; i++) pending.push_back(static_cast<float>(s[i]) / 32768.0f);
+          for (size_t i = 0; i < samples; i++) packetBuf.push_back(static_cast<float>(s[i]) / 32768.0f);
         } else {
           const float* f = reinterpret_cast<const float*>(data);
-          pending.insert(pending.end(), f, f + samples);
+          packetBuf.insert(packetBuf.end(), f, f + samples);
         }
         capture_->ReleaseBuffer(frames);
+        float peak = 0.0f;
+        for (float v : packetBuf) peak = std::max(peak, std::fabs(v));
+        frames_ += frames;
+        if (peak > 1.0f / 32768.0f) audibleFrames_ += frames;
+        peak_ = std::max(peak_, peak);
+        sink_(packetBuf.data(), packetBuf.size());
       }
       if (!failure.empty()) break;
-      size_t at = 0;
-      while (pending.size() - at >= kFrameSamples) {
-        sendFrame(pending.data() + at, kFrameSamples);
-        at += kFrameSamples;
-      }
-      pending.erase(pending.begin(), pending.begin() + static_cast<std::ptrdiff_t>(at));
       if (g_outBroken.load()) break;
     }
     if (!failure.empty()) {
@@ -533,6 +611,7 @@ class Tap {
   }
 
   ActivateAudioInterfaceAsyncFn activate_;
+  Sink sink_;
   Com<IAudioClient> client_;
   Com<IAudioCaptureClient> capture_;
   HANDLE event_ = nullptr;
@@ -542,13 +621,61 @@ class Tap {
   std::thread thread_;
   std::mutex failMu_;
   std::string failure_;
+  // Written by the capture thread only, read by summary() after stop() has joined it.
+  uint64_t frames_ = 0;
+  uint64_t audibleFrames_ = 0;
+  float peak_ = 0.0f;
+};
+
+// D2.8.4: the side captures' jitter buffers, filled by their capture threads and drained by the VPX tap's thread
+// (src/mix.h: the approach). Empty, mix() changes nothing, so the stream is what the VPX tap alone gives.
+class SideMix {
+ public:
+  void add(DWORD pid) {
+    std::lock_guard<std::mutex> lk(mu_);
+    sources_[pid] = std::make_unique<castcade_audio::JitterBuffer>();
+  }
+
+  // Forgets the source; `report` gets its jitter counts (left as it was when the source was not there).
+  void remove(DWORD pid, std::string& report) {
+    std::lock_guard<std::mutex> lk(mu_);
+    const auto it = sources_.find(pid);
+    if (it == sources_.end()) return;
+    report = std::to_string(it->second->underruns()) + " underrun(s), " +
+             std::to_string(it->second->dropped() / kChannels * 1000 / kRate) + " ms dropped as late";
+    sources_.erase(it);
+  }
+
+  void push(DWORD pid, const float* samples, size_t count) {
+    std::lock_guard<std::mutex> lk(mu_);
+    const auto it = sources_.find(pid);
+    if (it != sources_.end()) it->second->push(samples, count);
+  }
+
+  bool mix(float* frame, size_t count) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (sources_.empty()) return false;
+    ptrs_.clear();
+    for (auto& kv : sources_) ptrs_.push_back(kv.second.get());
+    return castcade_audio::mixFrame(frame, count, ptrs_, scratch_);
+  }
+
+ private:
+  std::mutex mu_;
+  std::map<DWORD, std::unique_ptr<castcade_audio::JitterBuffer>> sources_;
+  std::vector<castcade_audio::JitterBuffer*> ptrs_;
+  std::vector<float> scratch_;
 };
 
 // ---- the worker: mutes, rescans, taps ----
 class Engine {
  public:
   Engine(IMMDeviceEnumerator* devices, std::string stateFile, ActivateAudioInterfaceAsyncFn activate, std::string tapUnavailable)
-      : devices_(devices), stateFile_(std::move(stateFile)), tap_(activate), tapUnavailable_(std::move(tapUnavailable)) {}
+      : devices_(devices),
+        stateFile_(std::move(stateFile)),
+        activate_(activate),
+        tapUnavailable_(std::move(tapUnavailable)),
+        tap_(activate, [this](const float* s, size_t n) { onTapSamples(s, n); }) {}
 
   // A crash of an earlier run left sessions muted or levelled: the state file names them (saveState's format).
   void recover() {
@@ -658,11 +785,11 @@ class Engine {
     for (DWORD pid : levelPids()) scanLevel(pid, false);
     std::string failure;
     if (tap_.failed(failure)) {
-      const DWORD pid = tap_.pid();
-      tap_.stop();
-      logLine("audio: tap of pid " + std::to_string(pid) + " stopped: " + failure);
+      logLine("audio: tap of pid " + std::to_string(tap_.pid()) + " stopped: " + failure);
+      endTap();
       say("tap-error " + failure);
     }
+    scanSides();
   }
 
   void shutdown() {
@@ -690,6 +817,11 @@ class Engine {
     float previous = 1.0f;
     float set = 1.0f;
     Com<ISimpleAudioVolume> volume;
+  };
+  // D2.8.4: a side process's own capture (exe name for the log).
+  struct Side {
+    std::string name;
+    std::unique_ptr<Capture> capture;
   };
 
   size_t countFor(DWORD target) const {
@@ -780,15 +912,25 @@ class Engine {
   }
 
   // Mutes every not-yet-recorded, not-already-muted session of the tree. `always`: report even when nothing changed.
+  // D2.8.4: one log line per session muted, naming its process, and one per session skipped as already muted (once
+  // per mute of the target), so a silent PinUP can be told from a silent VPX in the log.
   void scanTarget(DWORD target, bool always) {
-    const std::set<DWORD> tree = processTree(target);
+    const std::vector<Proc> procs = snapshotProcesses();
+    const std::set<DWORD> tree = treeOf(procs, target, true);
     size_t added = 0;
     for (SessionRef& s : allSessions(devices_)) {
       if (!tree.count(s.pid) || muted_.count(s.id)) continue;
       BOOL already = FALSE;
       if (FAILED(s.volume->GetMute(&already))) continue;
-      if (already) continue;  // the player muted it themselves: never ours to unmute
+      if (already) {
+        // The player muted it themselves: never ours to unmute.
+        if (skipLogged_.insert(s.id).second)
+          logLine("audio: a session of " + nameOf(procs, s.pid) + " (pid " + std::to_string(s.pid) +
+                  ") is already muted in Windows' mixer: left alone as the player's choice (it is silent here, and in the tap)");
+        continue;
+      }
       if (FAILED(s.volume->SetMute(TRUE, nullptr))) continue;
+      logLine("audio: muted a session of " + nameOf(procs, s.pid) + " (pid " + std::to_string(s.pid) + ") for pid " + std::to_string(target));
       Muted m;
       m.target = target;
       m.pid = s.pid;
@@ -802,6 +944,7 @@ class Engine {
 
   void unmute(DWORD target) {
     targets_.erase(target);
+    if (targets_.empty()) skipLogged_.clear();
     size_t n = 0;
     for (auto it = muted_.begin(); it != muted_.end();) {
       if (it->second.target != target) {
@@ -827,10 +970,15 @@ class Engine {
       say("tap-on " + std::to_string(pid));
       return;
     }
+    endTap();
+    pending_.clear();
     std::string why;
     if (tap_.start(pid, why)) {
-      logLine("audio: tapping pid " + std::to_string(pid) + " (process loopback, its tree)");
+      const std::vector<Proc> procs = snapshotProcesses();
+      logLine("audio: tapping " + nameOf(procs, pid) + " (pid " + std::to_string(pid) + "; process loopback, its tree; " +
+              sessionNote(treeOf(procs, pid, false)) + ")");
       say("tap-on " + std::to_string(pid));
+      scanSides();
     } else {
       logLine("audio: could not tap pid " + std::to_string(pid) + ": " + why);
       say("tap-error " + why);
@@ -838,9 +986,99 @@ class Engine {
   }
 
   void untap() {
-    if (!tap_.running()) return;
+    if (endTap()) say("tap-off");
+  }
+
+  // Stops the side captures, then the tap, and logs what each carried. False when no tap ran.
+  bool endTap() {
+    for (auto it = sides_.begin(); it != sides_.end();) it = stopSide(it, "the tap ended");
+    sideAttempts_.clear();
+    if (!tap_.running()) return false;
+    const DWORD pid = tap_.pid();
     tap_.stop();
-    say("tap-off");
+    logLine("audio: tap of pid " + std::to_string(pid) + " ended: " + tap_.summary());
+    return true;
+  }
+
+  // The VPX tap's thread: every packet it reads. 10 ms frames go out as they fill, each mixed with the side buffers
+  // first (SideMix: with no side capture the frame goes out untouched, as before 0.3.0).
+  void onTapSamples(const float* samples, size_t count) {
+    pending_.insert(pending_.end(), samples, samples + count);
+    size_t at = 0;
+    while (pending_.size() - at >= kFrameSamples) {
+      mix_.mix(pending_.data() + at, kFrameSamples);
+      sendFrame(pending_.data() + at, kFrameSamples);
+      at += kFrameSamples;
+    }
+    pending_.erase(pending_.begin(), pending_.begin() + static_cast<std::ptrdiff_t>(at));
+  }
+
+  // D2.8.4: while the VPX tap runs, every side process outside its tree (sideTargets) gets a capture of its own, mixed
+  // in. Run at the tap's start and at every rescan: a side process that starts later is added, one that exited or
+  // whose capture failed is dropped. A side capture never touches the VPX tap: its failure is logged and that process
+  // tried again at the next rescans, kSideAttempts times in all.
+  void scanSides() {
+    if (!tap_.running()) return;
+    for (auto it = sides_.begin(); it != sides_.end();) {
+      std::string failure;
+      if (!it->second.capture->failed(failure)) {
+        ++it;
+        continue;
+      }
+      sideAttempts_[it->first]++;  // a capture that keeps failing is given up like one that never starts
+      it = stopSide(it, "stopped: " + failure);
+    }
+    const std::vector<Proc> procs = snapshotProcesses();
+    const std::map<DWORD, std::wstring> want = sideTargets(procs, tap_.pid());
+    for (auto it = sides_.begin(); it != sides_.end();) it = want.count(it->first) ? std::next(it) : stopSide(it, "its process is gone");
+    for (auto it = sideAttempts_.begin(); it != sideAttempts_.end();) it = want.count(it->first) ? std::next(it) : sideAttempts_.erase(it);
+    for (const auto& kv : want) {
+      const DWORD pid = kv.first;
+      if (sides_.count(pid)) continue;
+      int& attempts = sideAttempts_[pid];
+      if (attempts >= kSideAttempts) continue;
+      const std::string name = narrow(kv.second);
+      auto capture = std::make_unique<Capture>(activate_, [this, pid](const float* s, size_t n) { mix_.push(pid, s, n); });
+      mix_.add(pid);
+      std::string why;
+      if (capture->start(pid, why)) {
+        logLine("audio: capturing " + name + " (pid " + std::to_string(pid) + ") too, mixed into the tap of pid " + std::to_string(tap_.pid()) +
+                " (" + sessionNote({pid}) + ")");
+        sides_.emplace(pid, Side{name, std::move(capture)});
+      } else {
+        std::string ignored;
+        mix_.remove(pid, ignored);
+        attempts++;
+        logLine("audio: could not capture " + name + " (pid " + std::to_string(pid) + "): " + why +
+                (attempts >= kSideAttempts ? "; not trying it again" : "; trying again at the next rescan") + "; the tap goes on without it");
+      }
+    }
+  }
+
+  std::map<DWORD, Side>::iterator stopSide(std::map<DWORD, Side>::iterator it, const std::string& why) {
+    it->second.capture->stop();
+    std::string jitter = "no jitter counts";
+    mix_.remove(it->first, jitter);
+    logLine("audio: capture of " + it->second.name + " (pid " + std::to_string(it->first) + ") ended, " + why + ": " +
+            it->second.capture->summary() + "; " + jitter);
+    return sides_.erase(it);
+  }
+
+  // How many audio sessions the processes have, and how many of them are muted in Windows' mixer (a muted session taps
+  // as silence: README "Mute versus tap"), for the tap's log lines.
+  std::string sessionNote(const std::set<DWORD>& pids) {
+    size_t n = 0;
+    size_t muted = 0;
+    for (SessionRef& s : allSessions(devices_)) {
+      if (!pids.count(s.pid)) continue;
+      n++;
+      BOOL m = FALSE;
+      if (SUCCEEDED(s.volume->GetMute(&m)) && m) muted++;
+    }
+    if (n == 0) return "no audio session yet";
+    std::string out = std::to_string(n) + " audio session(s)";
+    if (muted > 0) out += ", " + std::to_string(muted) + " muted in Windows' mixer, so silent in the tap";
+    return out;
   }
 
   // One line per session held: a muted one is its id alone; a levelled one is `level <previous volume> <id>`.
@@ -861,8 +1099,16 @@ class Engine {
 
   IMMDeviceEnumerator* devices_;
   std::string stateFile_;
-  Tap tap_;
+  ActivateAudioInterfaceAsyncFn activate_;
   std::string tapUnavailable_;
+  // D2.8.4. Declared before the captures that use them, so they outlive every capture thread. pending_ belongs to the
+  // VPX tap's thread while it runs (cleared between taps, when none runs).
+  SideMix mix_;
+  std::vector<float> pending_;
+  Capture tap_;
+  std::map<DWORD, Side> sides_;
+  std::map<DWORD, int> sideAttempts_;
+  std::set<std::wstring> skipLogged_;
   std::set<DWORD> targets_;
   std::map<std::wstring, Muted> muted_;
   // D2.10: the pids whose tree is levelled (pid -> gain 0.1–1.0) and the sessions set so far.

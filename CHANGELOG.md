@@ -25,6 +25,17 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
   fact adds `vpxSyncs`, `selfSyncs` and `lastVpxSyncMsAgo`. Pipe protocol stays 6. A long press of the left menu
   button is Virtual Desktop's own menu; Castcade's opens on a short press. `vr-layer/src/layer.cpp` (`pointerTick`,
   `Hook_xrSyncActions`), `vr-layer/src/pointer.h` (`pointerSelfSyncDue`, checked by `pointer_test`).
+- **A PuP pack and the B2S backglass are heard by the other players** (D2.8.4, castcade-audio **0.3.0**; the owner,
+  Blood Machines with Krobs: "I couldn't hear Krobs' game audio when he was playing"). PinUP Player and the B2S server
+  are started by COM outside VPX's process tree, so the tap of VPX never carried their callouts and video sound. While
+  this rig is up the helper now captures `PinUpPlayer.exe`, `PinUpDisplay.exe` and `B2SBackglassServerEXE.exe` too
+  (process loopback each, found again every 2 s as they start and exit) and mixes them into the same `CAU1` stream:
+  the VPX tap stays the clock, each side capture has a 20 to 100 ms jitter buffer, the sum goes through a soft limiter,
+  and a frame with no side sound goes out untouched, so with no PinUP or B2S running the stream is byte for byte as
+  before. A side capture that fails never stops the VPX tap. The log names the process of every session muted or
+  skipped as already muted, and says per capture how long it ran with sound, so a silent PinUP is told from a silent
+  VPX. `audio-helper/src/main.cpp`, `src/mix.h`, `tools/mix_test.cpp` (the mixer's checks, run by the build). Wire
+  format unchanged; reaches players with the next helper release and its pin in `fetch-audio-helper.mjs`.
 - **The table sound sent no longer drops with "My table while I play"** (D2.8.5; the owner, 0.2.57, two PCs in 3D
   watch, Die Hard Trilogy: "we are not hearing each other's game or mechanical audio. We do hear our own though").
   "My table while I play" sets the Windows session volume of VPX, which sits before the process-loopback tap, and the
