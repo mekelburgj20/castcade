@@ -1188,6 +1188,27 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
   // ------------------------------------------------------------------------------ capture --
 
   /**
+   * A19 (owner ruling 2026-12-07): the game Castcade's own reset for a match start ends (the warm-up game on the
+   * table) posts no score anywhere and does not count as finished or abandoned. Set by `dropGameForReset` just before
+   * the reset; the next game of that VPX to end by a shutdown inside the window (`game_abandoned`, its journal) is
+   * dropped, and so is a close-time post of that process (basic mode, the `.nv` read) in the window. A game that ended
+   * normally before the reset went out as it always does.
+   */
+  let resetDrop: { pid: number | null; table: string | null; until: number; why: string } | null = null;
+  const RESET_DROP_MS = 120_000;
+  const resetDropFor = (pid: number | null, table: string | null): boolean => {
+    const d = resetDrop;
+    if (d === null) return false;
+    if (clock.now() > d.until) {
+      resetDrop = null;
+      return false;
+    }
+    if (d.pid !== null && pid !== null && d.pid !== pid) return false;
+    if (d.table !== null && table !== null && d.table.toLowerCase() !== table.toLowerCase()) return false;
+    return true;
+  };
+
+  /**
    * The one posting path for both modes: resolve identity and attestation, name the table for
    * ArcAid, send the player-session report (basic mode) and the score, record the outcome. A
    * `live` game leaves the player-session bookkeeping alone (`lastCaptureAt`, the nvram baseline,
@@ -1220,6 +1241,12 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     midnightSpan?: 'same' | 'rose' | null;
   }): Promise<void> => {
     const { session, rom, map, nvBytes, started, ended, decision, details, live } = p;
+    if (!live && resetDropFor(session.launch.pid, session.launch.table)) {
+      // A19: the `.nv` this sitting wrote as Castcade's reset ended its game: neither the report nor a score goes out.
+      log(`witness: ${session.launch.table ?? `pid ${session.launch.pid}`}: the game ended by Castcade's reset for a match start (${resetDrop?.why ?? 'the match start'}): no score posted from the close-time read`);
+      resetDrop = null;
+      return;
+    }
     const { deviceId, token } = store.get();
     const romName = rom ? await corpus.romName(rom) : null;
     const identity = await identityForCapture(session, rom, romName).catch((err: unknown) => {
@@ -2098,6 +2125,20 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     /** The ball in play when the game was abandoned (B16's `quit_ball`), when the machine says. */
     ball: number | null,
   ): Promise<void> => {
+    if (reason === 'shutdown' && resetDropFor(session.launch.pid, live.tableId)) {
+      // A19: Castcade's reset for a match start ended this game. It is not a finished game and not an abandoned one:
+      // nothing is posted, and the close-time `.nv` read of this process is not taken for it either (`captures`).
+      log(`witness: ${live.tableId}: the game ended by Castcade's reset for a match start (${resetDrop?.why ?? 'the match start'}): no score posted${scores[0] ? ` (it stood at ${scores[0]})` : ''}`);
+      resetDrop = null;
+      if (live.gameKey) await postedGames.add(live.gameKey).catch((err: unknown) => fail(`posted games: ${err instanceof Error ? err.message : String(err)}`));
+      live.gameKey = null;
+      live.captures++;
+      live.attempt = null;
+      live.engineGame = [];
+      refreshTableStatus();
+      emitStatus();
+      return;
+    }
     const rom = live.rom;
     const map = rom ? await corpus.mapFor(rom) : null;
     const score = scores[0] ?? null;
@@ -2578,6 +2619,20 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
         `witness: ${live.tableId}: score ${score} ${check.qualifies ? 'makes' : 'does not make'} the machine's high-score list (${check.listed ? 'already on it' : `lowest entry ${check.lowest ?? '?'}`})`,
       );
       return check.qualifies;
+    },
+
+    dropGameForReset(why) {
+      if (why === null) {
+        if (resetDrop !== null) log(`witness: ${resetDrop.table ?? 'the open table'}: Castcade's reset was not carried out (nothing was asked of VPX): the game on it counts as before`);
+        resetDrop = null;
+        return;
+      }
+      const session = activeSession();
+      const pid = session?.launch.pid ?? status.currentPid ?? null;
+      const table = session?.live?.tableId ?? session?.launch.table ?? status.currentTable ?? null;
+      resetDrop = { pid, table, until: clock.now() + RESET_DROP_MS, why };
+      const g = liveGame;
+      log(`witness: ${table ?? 'the open table'}${pid !== null ? ` (pid ${pid})` : ''}: Castcade ends the game on it to put the table back to its start (${why}); that game posts no score${g?.inGame ? ` (it stands at ${g.scores[0] ?? 0}, ball ${g.ball ?? '?'})` : ''}`);
     },
 
     // A17 step 3: the session map itself: a process is dropped from it at the top of `onExit`.

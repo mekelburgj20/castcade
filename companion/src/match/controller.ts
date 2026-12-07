@@ -401,6 +401,14 @@ export interface MatchControllerOptions {
   onNotice?: (sentence: string) => void;
   /** A17 step 7: this player's choice when the controller is made (match.json `stance`); the lobby's word replaces it. */
   stance?: Stance;
+  /**
+   * A19 (2026-12-07, the owner: "What happens in the lobby stays in the lobby until a match begins"): put this PC's
+   * table back to its start, ending the game on it, because a start asks for it (`HELLO_ACK.start.resetting`). The
+   * shell ends the game (never posted anywhere), puts the table back, and calls `done` once: `ok` true when the game
+   * is gone (the table is at its start, or closed and on its way back); false with the sentence for this player when
+   * it could not. Absent: this PC never resets its table (it says `canReset: false`), and a start waits for its game.
+   */
+  resetTable?: (done: (r: { ok: true; how: string } | { ok: false; why: string }) => void) => void;
 }
 
 /**
@@ -772,6 +780,13 @@ export class MatchController {
   private tableAskTimer: unknown = null;
   /** The lobby was told that a game the match does not own runs on this table (`ownGame`). */
   private ownGameSaid = false;
+  /**
+   * A19: what the lobby was last told about putting this table back to its start (`canReset`; null: nothing yet), the
+   * reset under way or done for the start that is announced (`running`: the shell is at work; `done`: the game is gone;
+   * `failed`: it could not, and this start waits for the game as before), and the start it belongs to.
+   */
+  private canResetSaid: boolean | null = null;
+  private reset: { state: 'running' | 'done' | 'failed'; start: string } | null = null;
   /** A17 step 10: where this PC stands on its way to the lobby's table, as the lobby was last told, and the sentence for its own panel. */
   private tableChangeSaid: TableChange | null = null;
   private tableChangeLine: string | null = null;
@@ -3037,9 +3052,92 @@ export class MatchController {
     // start that was taken away again leaves it a game of this player's own (A12's rule).
     if (this.tableAsk === 'asked' && s !== null && s.players[0] === me) this.settleTableAsk('match', null);
     else if (this.tableAsk === 'match' && s === null && (this.phase === 'lobby' || this.phase === 'over')) this.settleTableAsk('own', null);
+    this.syncReset();
     this.syncOwnGame();
     this.syncLobbyLock();
     this.push();
+  }
+
+  /**
+   * A19 (2026-12-07, the owner: "What happens in the lobby stays in the lobby until a match begins"): a start that
+   * waits for the game on this table asks for the table back at its start (`start.resetting` names this player). The
+   * shell ends the game (posted nowhere) and puts the table back (`MatchControllerOptions.resetTable`); this player is
+   * told on the panel's line and the Match tab, and the table stays locked from then until the start begins or is gone,
+   * so that no new game of their own begins on it in between. Once per start. Also says `canReset` to the lobby.
+   */
+  private syncReset(): void {
+    if (!this.lobbyOn || this.closed) return;
+    const s = this.ack?.start ?? null;
+    const me = this.localId;
+    const key = s === null ? null : `${s.by}|${s.newMatch ? 'new' : 'next'}`;
+    // What is left of a reset of a start that is gone (a reset still at work is let finish: its answer clears it).
+    if (this.reset !== null && this.reset.state !== 'running' && (key === null || this.reset.start !== key || !s?.players.includes(me))) this.reset = null;
+    this.syncCanReset();
+    if (s === null || key === null || this.reset !== null || !this.opts.resetTable) return;
+    if (s.waitsFor !== 'own_games' || !(s.resetting ?? []).includes(me) || !s.players.includes(me)) return;
+    this.reset = { state: 'running', start: key };
+    this.opts.log("match: the start asks for this table back at its start: the game on it is ended by Castcade and is posted nowhere (what happens in the lobby stays in the lobby)");
+    this.flash('Starting the match: your table is going back to its start. The game on it does not count.');
+    this.syncLobbyLock();
+    const resetTable = this.opts.resetTable;
+    let answered = false;
+    const answer = (r: { ok: true; how: string } | { ok: false; why: string }): void => {
+      if (answered) return;
+      answered = true;
+      // (Never inside the call that asked: the answer says things to the lobby, which says the lobby again.)
+      this.opts.setTimeout(() => this.afterReset(key, r), 0);
+    };
+    try {
+      resetTable(answer);
+    } catch (e) {
+      answer({ ok: false, why: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  /** A19: the shell's answer to a reset of this table (`syncReset`). */
+  private afterReset(key: string, r: { ok: true; how: string } | { ok: false; why: string }): void {
+    if (this.closed) return;
+    const mine = this.reset !== null && this.reset.start === key;
+    if (r.ok) {
+      // The game is gone whatever became of the start meanwhile: Castcade ended it.
+      this.tableGameRunning = false;
+      if (mine) this.reset = { state: 'done', start: key };
+      this.opts.log(`match: this table is back at its start (${r.how}); no game of this player's own runs on it`);
+    } else {
+      if (mine) this.reset = { state: 'failed', start: key };
+      this.opts.log(`match: this table could not go back to its start: ${r.why}`);
+      if (mine) this.flash(`Your table could not go back to its start (${r.why}). The match starts once the game on it has ended.`);
+    }
+    // A start that went away meanwhile leaves nothing to hold.
+    const s = this.ack?.start ?? null;
+    if (this.reset !== null && this.reset.state !== 'running' && (s === null || `${s.by}|${s.newMatch ? 'new' : 'next'}` !== this.reset.start)) this.reset = null;
+    this.syncCanReset();
+    this.syncOwnGame();
+    this.syncLobbyLock();
+    this.push();
+  }
+
+  /**
+   * A19: the lobby is told whether this PC can put its table back to its start (`canReset`): it can when the shell
+   * gave it the means, except for the rest of a start for which it just could not. Never said before there is a
+   * reason (a lobby's PC that never hears it takes it as no).
+   */
+  private syncCanReset(): void {
+    if (!this.lobbyOn || this.closed) return;
+    const want = this.opts.resetTable !== undefined && this.reset?.state !== 'failed';
+    if (want === this.canResetSaid || (this.canResetSaid === null && !want)) return;
+    const r = this.role;
+    try {
+      if (isHostRole(r)) (r as LobbyHostRole).updateLocal({ canReset: want });
+      else {
+        if (!(r as LobbyClientRole).isJoined) return;
+        (r as LobbyClientRole).updateParticipant({ canReset: want });
+      }
+    } catch (e) {
+      this.opts.log(`match: the lobby was not told whether this table can go back to its start: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    this.canResetSaid = want;
   }
 
   /** The lobby as its PC would say it now, read from the engine (before its first `lobby` event). */
@@ -3381,6 +3479,9 @@ export class MatchController {
     // Before the countdown's rule: this table stays locked through a countdown too, whatever runs on it.
     if (this.tableKept()) return true;
     const s = a?.start ?? null;
+    // A19: the table is going back to its start for this start, or is back: it stays as it is until the start begins
+    // or is gone (no game of this player's own may begin on it meanwhile; it would be ended again).
+    if (this.reset !== null && this.reset.state !== 'failed' && s !== null && s.players.includes(me)) return true;
     if (s !== null && s.waitsFor === null && s.players.includes(me)) return !ownRunning;
     return false;
   }
@@ -3619,8 +3720,22 @@ export class MatchController {
         if (wanted !== null && open !== null && open !== wanted) return `${by} ${what} once ${this.namesOf(on)} ${on[0] === me ? 'have' : 'has'} ${wanted} open (${open} is open there)`;
         return `${by} ${what} once ${this.namesOf(on)} ${many || on[0] === me ? 'have' : 'has'} the lobby's table open (another table is open there)`;
       }
-      case 'own_games':
-        return `${by} ${what} once the game on ${whose} table${many ? 's' : ''} has ended`;
+      case 'own_games': {
+        // A19: the tables the start asked back to their start (`resetting`), and the games it waits for as before:
+        // a PC that cannot, one whose table did not go back in time or could not (`notReset`).
+        const back = on.filter((id) => (s.resetting ?? []).includes(id));
+        if (back.length === 0 && (s.notReset ?? []).length === 0) return `${by} ${what} once the game on ${whose} table${many ? 's' : ''} has ended`;
+        const rest = on.filter((id) => !back.includes(id));
+        const late = rest.filter((id) => (s.notReset ?? []).includes(id));
+        const whoseOf = (ids: readonly PlayerId[]): string => ids.map((id) => (id === me ? 'your' : possessive(this.nameOf(id)))).join(', ');
+        const parts: string[] = [];
+        if (back.length > 0) parts.push(`${whoseOf(back)} table${back.length > 1 ? 's are' : ' is'} back at the start (Castcade ends the game on ${back.length > 1 ? 'them' : 'it'}: it does not count)`);
+        if (rest.length > 0) {
+          const note = late.length === 0 ? '' : ` (${whoseOf(late)} table${late.length > 1 ? 's' : ''} could not go back to the start in time)`;
+          parts.push(`the game on ${whoseOf(rest)} table${rest.length > 1 ? 's' : ''} has ended${note}`);
+        }
+        return `${by} ${what} once ${parts.join(', and once ')}`;
+      }
       default:
         // I11.4.9's words: for whose connection, for how long at most, and what a second press costs.
         return `${by} ${what} once ${this.wait3dWords(on)} is up (${Math.round(this.holdMs() / 1000)} s at most; started without it, the first turn may be the 2D video)`;

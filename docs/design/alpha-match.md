@@ -1018,6 +1018,10 @@ not always the host.
 - **Never in the middle of a game of one's own** (A14's rule, §9.3). A watcher who is playing alone when a game of
   the match starts keeps their table, their view and their sound until their own game ends; then the lock goes on
   and the player up is shown. The roster says `OWN GAME` for them meanwhile.
+- **A warm-up game in the lobby never counts once a match starts** (A19, owner 2026-12-07: "What happens in the
+  lobby stays in the lobby until a match begins"). A player of the start who is in a game of their own has their
+  table put back to its start at the start's press (§11.4, the row of games of their own), and that game posts no
+  score anywhere. A watcher's game of their own is not touched: the rule above stands for it.
 - **A person who joins while a ball is in play** gets the voice at once, with everyone. The `video` and `stream`
   connections between their PC and the PC of the player who is up are opened when that ball ends, so nothing is
   set up on the PC of a person who is playing (an encoder in their video helper, a tunnel beside their VPX). With
@@ -1084,7 +1088,7 @@ countdown come off. While a start counts down or waits:
 | Two or more people play it (§11.3: set to Play, here, with the table; with a match open, its players only) | Refused: "Only MekelburgJ is set to Play: a match needs two." With a match open and somebody outside it set to Play: "Only MekelburgJ of this match is set to Play. Press Start a new match to play with Dana." |
 | Each of their tables is open | The start **waits** (A11's armed start): "The match starts once Krobs' table is open." |
 | Each of their open tables is the lobby's table, not another game (`OTHER TABLE`) | The start **waits**: "The match starts once Krobs has Monster Bash open (he has Congo open)." |
-| None of them is in a game of their own (other than the starter's `fromTable` game) | The start **waits** (A12, for everyone): "The match starts once Krobs' game on his table has ended." |
+| None of them is in a game of their own (other than the starter's `fromTable` game) | The start **waits**, and from A19 the tables are put back to their start (below): "The match starts once Krobs' table is back at the start (Castcade ends the game on it: it does not count)." A PC that cannot reset waits as before (A12, for everyone): "The match starts once the game on Krobs' table has ended." |
 | Each of their tables can report ball ends (A13) | Refused unless the asker confirmed (`anyway`): the sentence of today, and Start anyway. The player concerned ends each of their balls with End my ball |
 | Their 3D connections are settled (I11.4.9) | The start **waits**, 45 s at most from the first held start, as today |
 
@@ -1092,6 +1096,35 @@ countdown come off. While a start counts down or waits:
   for and what it waits for (`HELLO_ACK.start`, §11.7; today a client is told nothing of a held start). It is
   dropped when that person leaves, switches to Watch or cancels, when (for a start from the table) their game ends,
   and when fewer than two are left to play it. When what it waits for is over, the countdown begins.
+- **Warm-up games go back to the start** (A19, owner 2026-12-07; `host.ts` `askResets`, `controller.ts`
+  `syncReset`, `main/table-reset.ts`). A PC that has a way to reset its table says so (`PARTICIPANT_UPDATE.canReset`,
+  optional, protocol 7). A start that would wait for games of their own names the players whose PC can reset in
+  `HELLO_ACK.start.resetting`; each of those PCs ends the game on its table and puts the table back before ball 1,
+  once per start, and the start goes on when their `ownGame` is false (the countdown, then `MATCH_READY` or
+  `NEXT_GAME`). Castcade inserts no coin and presses no Start: each player presses Start at their first turn, as at
+  any start. The starter's `fromTable` game is never reset (it is the match's first). The person reads "Starting the
+  match: your table is going back to its start. The game on it does not count." on the panel and the Match tab, and
+  their table stays locked from the reset until the start begins or is gone; the others read "… once Krobs' table
+  is back at the start (Castcade ends the game on it: it does not count)".
+  - **The rungs** (`table-reset.ts`): first the Castcade VPX build's `restart` control line, only to the build
+    Castcade started for the open table and only when it said `caps restart` after its hello (state-stream-in-match.md
+    §3; 1.4 to 2.8 s on the owner's rig, the same process); else the table is closed by the closer (`quit`, then the
+    front-end close request, as for a change of table) and the same file is started again (`OneStep.restartTable`,
+    about 6 s). A restart that went out and did not come back in 20 s is not closed on top of; it fails.
+  - **The game posts nothing** (owner ruling): the witness is told before either rung acts
+    (`Witness.dropGameForReset`), and the next game of that VPX that ends by a shutdown within two minutes is dropped:
+    no score, no close-time `.nv` post, not counted as finished or abandoned; `companion.log` says so. A game that
+    ended normally before the reset posts as always. When neither rung asked anything of VPX the drop is taken back.
+    On a Limited-attempts board the attempt was already used at the warm-up game's start (`reportAttempt`); voiding it
+    is ArcAid's to add.
+  - **The limit**: one per start, 40 s from the first ask (`DEFAULT_RESET_LIMIT_MS`). A player still in their game
+    then is not asked again in that start, and the start waits for the game to end as before A19
+    (`start.notReset`, "… once the game on Krobs' table has ended (Krobs' table could not go back to the start in
+    time)"). A PC whose reset failed says `canReset: false` for the rest of that start, with its reason on its panel,
+    and is waited for the same way.
+  - **Mixed versions**: the keys are optional. A PC from before A19 never says `canReset`, so its game is waited for
+    as before; a lobby's PC from before A19 never sends `resetting`, so nobody resets; an older member drops the new
+    keys of `HELLO_ACK.start` and reads the old sentence.
 - **A second press of Start by anyone, while a start waits, starts without what is waited for** (`now`): without the
   3D connections (as today), and without the people whose table is not ready (loading, another game, a game of
   their own), if two are left. The button then reads **Start without Krobs**. One person who has gone to bed with

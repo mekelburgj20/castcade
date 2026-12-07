@@ -128,6 +128,8 @@ ending in `\n`.
 | companion → fork | `watch <host>:<port>` | watch the stream at that address; a second `watch` re-aims (the next player is up) |
 | companion → fork | `play` | come back to the own table |
 | companion → fork | `quit` | close this table and VPX with it (rule 17; fork branch `castcade/quit-line`) |
+| fork → companion | `caps <word>…` | what this build can do beyond this table, as its own line right after `hello` (rule 18); today `caps restart` |
+| companion → fork | `restart` | play this table again from its start in the same VPX (rule 18; A19, fork branch `castcade/restart-line`) |
 
 An older fork build ignores `CASTCADE_STREAM=match` (no session: plain VPX), so no control connection ever
 arrives; the companion then treats that PC as having no 3D (§4.2).
@@ -203,6 +205,33 @@ Added with the lobby's table change (A17 step 3, 2026-11-25; `companion/src/laun
     The fork's side is on `castcade/quit-line` only, in no tester zip: until a build with it ships, every fork
     gets the 6 s and then the window. **Not run on a rig yet**: the fork half was compiled, and the companion
     half is tested against a scripted fork.
+
+Added with the reset of warm-up games at a match start (A19, 2026-12-07; `companion/src/main/table-reset.ts`):
+
+18. `restart` stops the fork's table and plays the same table again in the same VPX process, from its start:
+    the fork sets `Player::CS_STOP_PLAY` (the player closes in its own frame loop, so the table's Exit event fires
+    and a ROM table's VPinMAME stops and writes its NVRAM, as at any stop), `Player::OnClose` does not show the
+    editor while a restart is pending, and `VPinball::MainMsgLoop` calls `DoPlay` again once the player is gone.
+    The game that was on the table is gone (the hook's journal says `table_exit`, then `table_loaded`); no coin is
+    inserted and no Start is pressed. The new session connects again and says `hello` (the same stream port: the
+    process's own), `caps restart` and `state playing`, so the companion's answer is "the restarted table said
+    hello on the same port". Of several commands in one read a `restart` is the one acted on (the others are
+    logged, not answered); a `restart` while the table is not playing, or a second one before the first is done,
+    is logged and not acted on; an exit of VPX during a restart cancels it.
+
+    `caps` is a line of its own, never a sixth `hello` field: the companion's `hello` parser takes exactly the
+    fields of rule 9, and a companion from before the line drops a connection whose first line it cannot parse.
+    After a `hello` a companion from before the line hears `caps restart` as an unknown fork line and ignores it.
+    The companion sends `restart` only to the build it would send `quit` to (rule 17's checks: the process
+    Castcade started, whose `hello` names that start's stream port) and only when that connection said
+    `caps restart`; it waits 20 s for the new `hello`, and a restart that does not come back is not closed on top
+    of. A fork from before the line never says `caps restart` and is never sent it: the companion closes the table
+    and starts it again instead (alpha-match.md §11.4, "Warm-up games go back to the start").
+
+    Measured on the owner's rig (2026-12-07, `tools/castcade/restart-test.ps1` in the fork, Attack from Mars
+    `afm_113b`, desktop 960x540): restart line to the new `hello` 1.4 to 1.5 s from playing, 2.8 s from a watch;
+    the same process throughout; five restarts added 79 MB of private memory. Closing the table with the
+    front-end request and starting it again took 6.0 to 6.1 s. **Not run in the headset yet.**
 
 That review found three defects in getting the own game back that the swap test could not see (a lamp's
 second stored state left at the file's value, so the first light sequence after a watched turn switched the
