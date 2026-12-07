@@ -276,6 +276,21 @@ describe('the in-game menu on the panel (A17 step 9, 2026-11-27)', () => {
     }
   });
 
+  it('wears the Arcaid menu (G26, ADR 0014): a heading with the logo triangle and the place in the list, lines with no boxes on a lit rail with one pinball at the chosen line, the question as a pink block, the keys under a separator, and the headset sizes kept', () => {
+    for (const vr of [false, true]) {
+      const html = panelPageHtml({ vr });
+      expect(html).toContain('<div id="menuhead"><svg id="menumark"');
+      expect(html).toContain('<div id="menucount"></div>');
+      expect(html).toMatch(/\.mi::after \{[^}]*width: 0\.35vmin;/);
+      expect(html).toMatch(/\.mi\.sel::before \{[^}]*border-radius: 50%;/);
+      expect(html).toMatch(/#menunote \{ --t: var\(--aw-pink\);/);
+      expect(html).toMatch(/#menu::after \{[^}]*inset 0 0 0 0\.6vmin/);
+      // A line is not smaller than it was (5vmin), and the chosen one is told apart by more than colour: weight, a line round it, the ball.
+      expect(html).toMatch(/\.mi \{[^}]*font-size: 5vmin; font-weight: 600;/);
+      expect(html).toMatch(/\.mi\.sel \{ font-weight: 700;[^}]*box-shadow: inset 0 0 0 0\.3vmin/);
+    }
+  });
+
   it('the page is as wide as its window and no wider, and its line wraps: a long sentence does not push the header and the scores off the panel', () => {
     for (const vr of [false, true]) {
       const html = panelPageHtml({ vr });
@@ -602,6 +617,7 @@ describe('panel page script (D2)', () => {
     expect(p.el('menuitems').children.map((c) => c.className)).toEqual(['mi off', 'mi sel']);
     expect(p.el('menuitems').text()).toContain('Voice volume 150 %');
     expect(p.el('menunote').textContent).toBe('Nobody has joined yet');
+    expect(p.el('menucount').textContent).toBe('2 / 2');
     expect(p.el('menuhint').textContent).toBe('Ctrl+Alt+M: next line');
     p.emit(PANEL_CHANNELS.menu, null);
     expect(p.el('menu').className).toBe('');
