@@ -602,6 +602,8 @@ interface MatchSettings {
   changeTablesForMe: boolean;
   /** D8.10.3: the headset controllers point at the match panel and the trigger clicks (OpenXR layer 0.9.0); off: the menu keys only. */
   vrPointer: boolean;
+  /** The score bar: the Castcade VPX build draws every player's score beside the table's DMD during a match; off: no bar. */
+  dmdScores: boolean;
 }
 
 /** I11.4.2 (mirrors main/stream3d-host.ts Stream3dView): the state stream of a match on this PC. */

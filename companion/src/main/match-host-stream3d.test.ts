@@ -1699,3 +1699,38 @@ describe('A17 step 2 (2026-11-24): what ends with a match, what ends with the lo
     expect([H, K, C].map((x) => x.tunnel())).toEqual(tunnels);
   }, 60_000);
 });
+
+describe('the score bar at the table DMD (2026-12-07, match/score-bar.ts)', () => {
+  const boards = (f: Fork): string[] => f.got.filter((l) => l.startsWith('board'));
+  it('a fork that said `caps board=1` gets the match board as it changes, none in the lobby, none while the setting is off (applied live), `board off` when the match ends; a fork that said nothing gets nothing', async () => {
+    const hub = new TunnelHub();
+    const {
+      seats: [H, K],
+      forks: { Hosty: fh, Krobs: fk },
+    } = (await lobby(hub, [['Hosty'], ['Krobs']])) as { seats: [Seat, Seat]; forks: Record<string, Fork> };
+    fh!.say('caps board=1');
+    await until(() => H.lines.includes('stream3d: VPX can draw the score bar (caps board=1)'), 4000, 'the caps line read');
+    // The lobby before the first game: no board.
+    await sleep(100);
+    expect(boards(fh!)).toEqual([]);
+    await H.mh.start();
+    await fh!.next(/^board 1 ball=1 p=Hosty,-,u p=Krobs,-,-$/, 0, 8000);
+    await endBall(H, 1, 1000);
+    await fh!.next(/^board 1 ball=1 p=Hosty,1000,- p=Krobs,-,u$/, 0, 8000);
+    // Off on the Match tab: taken away at once; on again: back at once.
+    H.mh.setSettings({ dmdScores: false });
+    await fh!.next('board off', 0, 4000);
+    expect(H.lines).toContain("match: scores at the table's DMD set to off on the Match tab");
+    const atOff = boards(fh!).length;
+    await endBall(K, 1, 900);
+    await sleep(100);
+    expect(boards(fh!)).toHaveLength(atOff);
+    H.mh.setSettings({ dmdScores: true });
+    await until(() => /^board 1 ball=2 p=Hosty,1000,u p=Krobs,900,-$/.test(boards(fh!).at(-1) ?? ''), 4000, `the board back (${JSON.stringify(boards(fh!))})`);
+    // Krobs's fork never said it can draw one.
+    expect(boards(fk!)).toEqual([]);
+    // The match ends: the bar goes.
+    await H.mh.leave();
+    await until(() => boards(fh!).at(-1) === 'board off', 4000, `board off at the end (${JSON.stringify(boards(fh!))})`);
+  }, 60_000);
+});

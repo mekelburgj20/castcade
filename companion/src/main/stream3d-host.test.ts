@@ -695,6 +695,97 @@ describe('the PuP ring (I11.5.2, docs/design/pup-video.md §3)', () => {
   });
 });
 
+describe('the score bar (match/score-bar.ts, docs/design/state-stream-in-match.md rule 18)', () => {
+  const B1 = 'board 1 ball=1 p=Owner,1000,u p=Krobs,-,-';
+  const B2 = 'board 1 ball=1 p=Owner,2500,u p=Krobs,-,-';
+  const boards = (f: ScriptedFork): string[] => f.got.filter((l) => l.startsWith('board'));
+
+  it('sent only after the fork said `caps board=1`; each change once; again to a fork that connects again; `board off` at the match\'s end', async () => {
+    const hub = new TunnelHub();
+    const a = pc(hub, 'a');
+    const fa = await forkOf(a);
+    const s = a.host.open({ localId: 'a', setting: 'auto', sendSignal: () => undefined });
+    await until(() => s.status().fork === 'ready');
+    // Before the capability: nothing (a build from before the bar says no caps line at all).
+    s.setBoard?.(B1);
+    await sleep(60);
+    expect(boards(fa)).toEqual([]);
+    fa.say('caps board=1');
+    await fa.next(B1);
+    expect(a.logs).toContain('stream3d: VPX can draw the score bar (caps board=1)');
+    expect(a.logs.some((l) => l.includes('does not know'))).toBe(false);
+    // The same board again is not sent; a new one is; the line itself is never logged.
+    s.setBoard?.(B1);
+    s.setBoard?.(B2);
+    await fa.next(B2);
+    expect(boards(fa)).toEqual([B1, B2]);
+    expect(a.logs.some((l) => l.includes('p=Owner'))).toBe(false);
+    // The same VPX connects again: nothing until its caps line, then the board it should show.
+    fa.close();
+    const again = await forkOf(a);
+    await until(() => s.status().fork === 'ready');
+    await sleep(60);
+    expect(boards(again)).toEqual([]);
+    again.say('caps board=1');
+    await again.next(B2);
+    // Taken away by hand (the setting off, no game), then the match ends: `board off` once, nothing after.
+    s.setBoard?.(null);
+    await again.next('board off');
+    s.setBoard?.(B1);
+    await until(() => boards(again).length === 3);
+    await s.close();
+    await until(() => boards(again).length === 4);
+    expect(boards(again)).toEqual([B2, 'board off', B1, 'board off']);
+    expect(a.logs).toContain('stream3d: board off told to VPX (the score bar goes away)');
+  });
+
+  it('nothing to a fork that said `caps board=0` (turned off in its ini) or no caps line, and nothing outside a match', async () => {
+    const hub = new TunnelHub();
+    // Turned off in the fork's ini.
+    const a = pc(hub, 'a');
+    const fa = await forkOf(a);
+    const sa = a.host.open({ localId: 'a', setting: 'auto', sendSignal: () => undefined });
+    fa.say('caps board=0');
+    await until(() => a.logs.includes('stream3d: VPX draws no score bar (caps board=0: turned off in its ini)'));
+    sa.setBoard?.(B1);
+    // A build from before the bar: no caps line.
+    const b = pc(hub, 'b');
+    const fb = await forkOf(b);
+    const sb = b.host.open({ localId: 'b', setting: 'auto', sendSignal: () => undefined });
+    await until(() => sb.status().fork === 'ready');
+    sb.setBoard?.(B1);
+    // Outside a match: a fork on the control port with the capability, no match open; then a match that ended.
+    const c = pc(hub, 'c');
+    const fc = await forkOf(c);
+    fc.say('caps board=1');
+    await until(() => c.logs.includes('stream3d: VPX can draw the score bar (caps board=1)'));
+    const sc = c.host.open({ localId: 'c', setting: 'auto', sendSignal: () => undefined });
+    await sc.close();
+    sc.setBoard?.(B1);
+    await sleep(80);
+    expect(boards(fa)).toEqual([]);
+    expect(boards(fb)).toEqual([]);
+    expect(boards(fc)).toEqual([]);
+  });
+
+  it('a match that is not the current one any more sends nothing; the new match starts with no bar', async () => {
+    const hub = new TunnelHub();
+    const a = pc(hub, 'a');
+    const fa = await forkOf(a);
+    fa.say('caps board=1');
+    const first = a.host.open({ localId: 'a', setting: 'auto', sendSignal: () => undefined });
+    first.setBoard?.(B1);
+    await fa.next(B1);
+    const second = a.host.open({ localId: 'a', setting: 'auto', sendSignal: () => undefined });
+    await fa.next('board off');
+    first.setBoard?.(B2);
+    await sleep(60);
+    expect(boards(fa)).toEqual([B1, 'board off']);
+    second.setBoard?.(B2);
+    await fa.next(B2);
+  });
+});
+
 describe('the control connection as a socket', () => {
   it('lines arrive whole whatever the writes: in pieces, two at once, with a carriage return', async () => {
     const hub = new TunnelHub();

@@ -166,7 +166,7 @@ export function Match({ state }: { state: CastcadeState }) {
     );
   };
   const setView = (
-    patch: Partial<Pick<MatchSettings, 'theaterDuringMyTurn' | 'spectate' | 'previewStereo' | 'theaterScale' | 'cameraSource' | 'tableMuteMine' | 'tableSendMine' | 'tableHearOthers' | 'preMatchPlay' | 'startTableOnHost' | 'scoreboard' | 'scoreboardCorner' | 'scoreboardAnchor' | 'watch3d' | 'changeTablesForMe' | 'vrPointer'>>,
+    patch: Partial<Pick<MatchSettings, 'theaterDuringMyTurn' | 'spectate' | 'previewStereo' | 'theaterScale' | 'cameraSource' | 'tableMuteMine' | 'tableSendMine' | 'tableHearOthers' | 'preMatchPlay' | 'startTableOnHost' | 'scoreboard' | 'scoreboardCorner' | 'scoreboardAnchor' | 'watch3d' | 'changeTablesForMe' | 'vrPointer' | 'dmdScores'>>,
   ) => {
     void bridge.match.setSettings(patch).then(setSt, (e: unknown) => setError(describe(e)));
   };
@@ -1129,6 +1129,23 @@ export function Match({ state }: { state: CastcadeState }) {
               <select id="match-watch3d" className="cc-input" value={st.settings.watch3d} onChange={(e) => setView({ watch3d: e.target.value === 'off' ? 'off' : 'auto' })}>
                 <option value="auto">Auto: their game on your own table when both PCs can</option>
                 <option value="off">Off: always the 2D video</option>
+              </select>
+            </Field>
+            {/* The score bar (2026-12-07): every player's score beside the table's DMD, drawn by the Castcade VPX build. */}
+            <Field
+              label="Scores at the table's DMD"
+              htmlFor="match-dmd-scores"
+              help={
+                <>
+                  On: during a match, a small dot-matrix bar right under the table&apos;s DMD shows every player&apos;s score, who is up and the ball, in the
+                  DMD&apos;s own colour; on a table without a DMD in view it lies over the apron. It never covers a PuP or backglass picture. Needs the Castcade VPX
+                  build (the 3D watch above); a table in any other VPX shows nothing. Takes effect at once.
+                </>
+              }
+            >
+              <select id="match-dmd-scores" className="cc-input" value={st.settings.dmdScores ? 'on' : 'off'} onChange={(e) => setView({ dmdScores: e.target.value !== 'off' })}>
+                <option value="on">On</option>
+                <option value="off">Off</option>
               </select>
             </Field>
             {/* A17 step 3 (2026-11-25): the lobby's table changed: Castcade closes the open table and opens the new one, or only offers it. */}

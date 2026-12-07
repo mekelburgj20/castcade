@@ -128,6 +128,9 @@ ending in `\n`.
 | companion → fork | `watch <host>:<port>` | watch the stream at that address; a second `watch` re-aims (the next player is up) |
 | companion → fork | `play` | come back to the own table |
 | companion → fork | `quit` | close this table and VPX with it (rule 17; fork branch `castcade/quit-line`) |
+| fork → companion | `caps board=1` or `caps board=0` | after the first `state playing` of a connection: whether it draws the score bar (rule 18; fork branch `castcade/score-bar`) |
+| companion → fork | `board 1 ball=<n\|-\|over> p=<name>,<score\|->,<flags\|-> …` | the match scoreboard for the score bar at the table's DMD (rule 18) |
+| companion → fork | `board off` | take the score bar away (rule 18) |
 
 An older fork build ignores `CASTCADE_STREAM=match` (no session: plain VPX), so no control connection ever
 arrives; the companion then treats that PC as having no 3D (§4.2).
@@ -203,6 +206,35 @@ Added with the lobby's table change (A17 step 3, 2026-11-25; `companion/src/laun
     The fork's side is on `castcade/quit-line` only, in no tester zip: until a build with it ships, every fork
     gets the 6 s and then the window. **Not run on a rig yet**: the fork half was compiled, and the companion
     half is tested against a scripted fork.
+
+Added with the score bar (the owner, 2026-12-07: every player's score at the table's DMD; companion
+`match/score-bar.ts`, fork `src/castcade/CastcadeBoard.*` and `CastcadeScoreBar.*` on `castcade/score-bar`):
+
+18. **The score bar.** The fork says `caps board=1` (or `caps board=0` when `[Player] CastcadeScoreBar = 0`
+    turns it off) once a connection, after its first `state playing`. A new line, not a seventh `hello` field:
+    an older companion rejects a `hello` of another length, and ignores an unknown line (it logs it once). The
+    companion sends `board` lines only to a fork that said `caps board=1`, only while a match is the current one
+    on this PC, only while the Match tab's "Scores at the table's DMD" is on (the default), and only when the
+    line differs from the last one that connection was told; a game not started yet (`idle`), the end of a
+    series and the end of the match send `board off`, and so does the setting turned off (applied at once). A
+    connection that drops takes the bar away on the fork's side; the next connection is told the board again
+    after its own `caps` line.
+
+    `board 1 ball=<n|-|over> p=<name>,<score|->,<flags|-> p=…`, players in turn order, eight at most. The name
+    is percent-encoded as `encodeURIComponent` does (a space, a comma, an umlaut survive the space-separated
+    line), at most 16 code points before encoding; the fork spells it in its own 5x7 font (Latin-1 and Latin
+    Extended-A letters as their base letter, anything else `?`) and cuts it to the room it has. The score is a
+    decimal integer of at most 19 digits, `-` before the first ball. Flags: `u` the player who is up, `o` out of
+    the game (A18.2), `a` away from the match link (A18); `-` for none; none once a game's result is in
+    (`ball=over`, which the bar shows as GAME OVER). The fork ignores keys and flags it does not know, hides the
+    bar for a version other than 1 (said once in its log), and never answers a `board` line. Like `pup` and
+    `dmd`, `board` lines are taken out of a read before the last command is picked (rule 15).
+
+    What the fork draws, and how it keeps clear of PuP's pictures, is the header of `CastcadeScoreBar.h` on the
+    fork branch: a dot-matrix bar in the table's world, under the DMD flasher or textbox the table draws (over
+    the apron on a table with none in view), in the DMD's colour; never over a captured PuP or B2S backglass,
+    the watched player's backglass or another DMD flasher; `CaptureExternalDMD`, `CapturePUP` and the stream a
+    watcher receives are untouched. Its cost: one quad a frame and a texture upload per board change.
 
 That review found three defects in getting the own game back that the swap test could not see (a lamp's
 second stored state left at the file's value, so the first light sequence after a watched turn switched the

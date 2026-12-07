@@ -129,6 +129,7 @@ import { tableAudioPid, tableAudioPlan } from '../media/table-audio-policy.js';
 import { RECIPE_VERSION } from '../patcher/render.js';
 import { openPort, portMappingLine, type PortMapping, type PortMapResult } from './port-mapping.js';
 import type { MatchStream3d, Stream3dHost, Stream3dView } from './stream3d-host.js';
+import { boardLine } from '../match/score-bar.js';
 import type { Logger } from './log.js';
 import { describeError } from './log.js';
 import { typingReason, type VpxForeground } from './vpx-foreground.js';
@@ -1684,6 +1685,14 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     });
   };
   /**
+   * The score bar (2026-12-07): the Castcade VPX build on this PC draws every player's score beside the table's DMD,
+   * from the match board line (match/score-bar.ts) while the Match tab's setting is on; off, or no game being played,
+   * takes it away. The stream host sends only a change, and only to a build that said it can draw one.
+   */
+  const syncDmdScores = (a: Active): void => {
+    a.stream?.setBoard?.(settings.dmdScores ? boardLine(a.controller.panel()) : null);
+  };
+  /**
    * D8.10.3 (2026-12-04): the headset controllers point at the panel (the layer's own action set, its laser) while the
    * Match tab's setting is on and the panel is the OpenXR layer's. Idempotent (`setPointer` sends only a change).
    */
@@ -1858,6 +1867,7 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       // D10.3: the native sender follows the turn beside the headset mode.
       syncNativeVideo(active);
       syncScoreboard(active); // D8.12
+      syncDmdScores(active); // the score bar
       syncPointer(active); // D8.10.3
       scheduleSeriesEnd(active);
     }
@@ -4678,7 +4688,10 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       const volumeBefore = `${settings.voiceVolume}/${settings.othersTableVolume}/${settings.myTableWhileUp}`;
       const menuKeysBefore = `${settings.menuKey}/${settings.menuChooseKey}`;
       const watch3dBefore = settings.watch3d;
+      const dmdScoresBefore = settings.dmdScores;
       saveSettings(patchMatchSettings(settings, patch));
+      // The score bar: applied in `emit` (syncDmdScores), to a table already open too.
+      if (settings.dmdScores !== dmdScoresBefore) log.info(`match: scores at the table's DMD set to ${settings.dmdScores ? 'on' : 'off'} on the Match tab`);
       // I11.4.2: the setting reaches a running match in `emit` (syncStream); a table already started stays in the VPX it is in.
       if (settings.watch3d !== watch3dBefore) {
         log.info(`stream3d: 3D watch set to ${settings.watch3d === 'auto' ? 'auto (3D whenever both PCs can)' : 'off (the 2D video)'} on the Match tab${active ? '' : '; from the next match table Castcade starts'}`);
