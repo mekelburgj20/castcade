@@ -631,6 +631,22 @@ export class ClientMatch {
   /** A17.17: the lobby's PC said an order of play in its last HELLO_ACK (a build from A17.17 on). */
   private hostKeepsOrder = false;
 
+  /**
+   * A18.2 (2026-12-07): ask the lobby's PC to take `player` out of the game being played (PARTICIPANT_UPDATE
+   * `dropPlayer`). A player of that game may, for another player of it. The answer is the FORFEIT in the log
+   * (`forfeit`), or a REJECT with the sentence (`reject`). False when nothing was sent (no lobby, not joined, or a
+   * lobby's PC from before A18.2, whose last HELLO_ACK had no `dropClock`).
+   */
+  dropPlayer(player: PlayerId): boolean {
+    this.assertActive();
+    if (!this.lobbyOn || !this.joined || !this.hostTakesDrops) return false;
+    this.sendToHost(this.s.build('PARTICIPANT_UPDATE', { dropPlayer: player }, this.lobbyIdForWire()));
+    return true;
+  }
+
+  /** A18.2: the lobby's PC said `dropClock` in its last HELLO_ACK (a build from A18.2 on). */
+  private hostTakesDrops = false;
+
   /** A17 step 6: take back the start that counts down or waits (START_CANCEL). Anybody in the lobby may. */
   cancelStart(): boolean {
     this.assertActive();
@@ -1174,6 +1190,7 @@ export class ClientMatch {
     const before = this.lobbyAck;
     this.lobbyAck = ack;
     this.hostKeepsOrder = ack.order !== undefined;
+    this.hostTakesDrops = ack.dropClock !== undefined;
     if (first) {
       this.holdsLog = !ack.match;
       this.catchingUp = ack.match?.matchId ?? null;

@@ -632,6 +632,10 @@ interface LobbyView {
     flags: Array<'away' | 'loading' | 'no_table' | 'other_table' | 'own_game' | 'close_table' | 'asked' | 'changing'>;
     /** Since when this PC has known the member to be away (ms, this PC's clock); null: here. */
     awaySince: number | null;
+    /** A18.2: when (this PC's clock) the lobby's PC takes this player out of the game unless their link is back; null: no such clock runs. */
+    dropAt: number | null;
+    /** A18.2: out of the game being played (dropped, gave up, left). */
+    out: boolean;
   }>;
   match: { id: string; game: number; state: 'game' | 'between'; players: string[] } | null;
   /** A17 step 10: the lobby's table, who picked it, why it cannot be changed now (null: it can), whether a change ends the open match, and whether PCs are on their way to it. */
@@ -648,6 +652,8 @@ interface LobbyView {
   startWithout: string | null;
   end: 'match' | 'everyone' | null;
   giveUp: boolean;
+  /** A18.2: whom this person may drop from the game being played, each with when their drop clock runs out (null: link up), and why not now (controller.ts `LobbyStatus.drop`). */
+  drop: { players: Array<{ id: string; name: string; dropAt: number | null }>; off: string | null } | null;
   hostAway: { since: number; until: number | null } | null;
   over: boolean;
   /** The final review (finding 7): the match that ended last, until the next one begins (controller.ts `LobbyStatus.lastMatch`). */
@@ -841,6 +847,8 @@ interface CastcadeBridge {
     giveUp(o: { about: string | null }): Promise<MatchStatus>;
     answerAway(answer: 'wait' | 'end_ball' | 'play_on', o: { player: string | null }): Promise<MatchStatus>;
     playOnWithout(o: { player: string | null }): Promise<MatchStatus>;
+    /** A18.2: take a player out of the game being played (`lobby.drop`); `about`: the `lobby.gameKey` the question was asked in. */
+    dropPlayer(o: { player: string | null; about: string | null }): Promise<MatchStatus>;
     /** A13: host only: end the turn holder's ball at its last known score and grant the next turn. */
     passTurn(): Promise<MatchStatus>;
     /** A17 step 4: the player who is up ends their own ball at the score as it stands; the turn passes. */

@@ -43,6 +43,8 @@ export interface ScoreboardRow {
    * sees of the match, is where it shows: the row is dimmed and says AWAY.
    */
   away: boolean;
+  /** A18.2 (2026-12-07): this player is out of the game being played (the panel's `out` flag): dimmed as AWAY is, and says OUT. */
+  out?: boolean;
 }
 
 export interface ScoreboardView {
@@ -103,13 +105,19 @@ export function scoreboardView(s: PanelState | null): ScoreboardView | null {
   // game goes on under the player who is up, and this card is all that player sees of it.
   const lobbyPc = s.members && s.members.length > 0 ? s.members[0] : null;
   if (lobbyPc && lobbyPc.flags.indexOf('away') >= 0 && title.indexOf(' AWAY · ') < 0) title = 'LOBBY PC AWAY · ' + title.replace(/^PAUSED · /, '');
-  const rows = s.players.map((p) => ({
-    // The final review (finding 10): cut so that AWAY beside it and the score keep their room.
-    name: shortName(p.name, 11),
-    score: p.score === null ? '–' : p.score.toLocaleString('en-US'),
-    up: s.phase !== 'over' && p.isUp,
-    away: s.phase !== 'over' && (p.flags || []).indexOf('disconnected') >= 0,
-  }));
+  const rows = s.players.map((p) => {
+    const out = s.phase !== 'over' && (p.flags || []).indexOf('out') >= 0;
+    const row: ScoreboardRow = {
+      // The final review (finding 10): cut so that AWAY beside it and the score keep their room.
+      name: shortName(p.name, 11),
+      score: p.score === null ? '–' : p.score.toLocaleString('en-US'),
+      up: s.phase !== 'over' && p.isUp,
+      away: out || (s.phase !== 'over' && (p.flags || []).indexOf('disconnected') >= 0),
+    };
+    // A18.2: out of the game: dimmed as AWAY is, and says OUT (the key only then).
+    if (out) row.out = true;
+    return row;
+  });
   return { title, rows, tally: tallyText(s) };
 }
 
@@ -188,7 +196,7 @@ function render(state) {
     name.textContent = r.name;
     if (r.away) {
       const tag = document.createElement('small');
-      tag.textContent = 'AWAY';
+      tag.textContent = r.out ? 'OUT' : 'AWAY';
       name.appendChild(tag);
     }
     const score = document.createElement('span');

@@ -1468,6 +1468,10 @@ what a lobby needs on top:
 - **Whose drop is it.** When the lobby's PC loses ArcAid, nobody is paused for it: it is the lobby's PC that is
   away, for everyone (the row below, and §11.8a). A pause for a player is raised only for a link that is down while
   the lobby's PC's own connection to ArcAid is up, or for a direct link.
+- **Since A18.2 (2026-12-07): a third clock comes first during a game.** A player of the game whose link has been
+  down 30 s is out of it, wherever the turn is; anyone in the game can drop a player sooner (§11.8b, ADR 0012 as
+  amended). The turn clock and the place still hold and run under it; the table below says what happens in the
+  first 30 s.
 
 | Who drops | In the lobby, or between games | During a game |
 |---|---|---|
@@ -1549,6 +1553,47 @@ in this shape; not a step of §11.12). What it needs:
   code, at once when it hands over and after the 30 s when it is gone. `HOST_TRANSFER.newHostEndpoint` is a `ws://`
   address today and needs an answer for a room.
 - **The media** needs nothing: it never crossed the lobby's PC.
+
+### 11.8b Out of the game after 30 s, or by hand (A18.2, 2026-12-07)
+
+The owner, after a three-player night where the game sat at the turn of a player who had gone: "match needs to
+continue between two players no problem ... Castcade should auto remove them from the match after a disconnect (or
+some other indicator) of about 30 seconds ... The other players or the lobby host should be able to manually drop
+player - mid-match - as well." ADR 0012 is amended with it (points 6 to 8).
+
+- **The drop clock** (`HostMatch.reviewDrops`, `DEFAULT_DROP_AFTER_MS` = 30 s, `LobbyOptions.dropMs`, null for off).
+  For each player of the game being played (not out of it) whose link to the lobby's PC is down, counted from the
+  moment the link went: A18's 5 s grace is inside the 30 s. At 30 s the lobby's PC logs `FORFEIT` "no link for 30
+  seconds"; if the game was paused for that player the pause ends and the next player is granted at once. A player
+  who is waiting is out before their turn comes, so the turn is never waited for. A link that is back inside the 30 s
+  stops the clock and nothing has happened (a player who is up and was paused for gives their own `RESUME`, as
+  before). Not while the lobby's PC is cut off: a link still down at its return has 30 s from the return, plus what is
+  left of the time to return it named (§11.8a). A player who is up and still seen playing (ADR 0012, point 4) is not
+  taken out while they are: looked at again every 5 s (`DROP_RECHECK_MS`), and the lobby PC's question of §11.8 is
+  still theirs.
+- **Who is told.** Past the grace, every member's `HELLO_ACK` carries `lobby.dropClock` (who, and the ms left), so the
+  Match tab's row reads `OUT IN 0:18` beside `AWAY`, and `companion.log` says "Chuck is away: out of this game in 25 s
+  unless back". When it happens, every PC logs "match: Chuck is out of this game (no link for 30 seconds)" and says
+  "Chuck is out of this game: no link for 30 seconds." on the panel's message line for 12 s; the player's row and the
+  scoreboard say `OUT`. The dropped player's own Match tab hears it as a notice; their panel keeps the line about the
+  game still on their table (`GIVEN_UP_*`).
+- **A drop by hand** (`HostMatch.dropPlayer`, `MatchController.dropPlayer`, IPC `match:dropPlayer`). During a game the
+  lobby's PC, and any player of the game who is not out of it, has **Drop Chuck** for each other player of it: a
+  button on the Match tab with a confirmation row ("Drop Chuck from this game? ..."), and a line in the in-game menu
+  after Give up this game whose first choose asks and second drops. A member's drop is PARTICIPANT_UPDATE
+  `dropPlayer`; the lobby's PC carries it out as its own `FORFEIT` "dropped by Krobs", or answers `REJECT
+  unexpected_state` with the sentence why not (a watcher; oneself: "To leave the game yourself, give it up."; a
+  player already out). The player the lobby's PC is waiting for has Play on without them on that PC instead.
+- **What a drop is**: a forfeit, as Give up and Play on without them always were. The score stays; the `RESULT` goes
+  out for everyone when the others finish, with `disconnected` for that player when the game had paused for their
+  link and `forfeit` otherwise; the order, balls and scores of the others are untouched; one player left plays the
+  game out alone; the dropped person stays a lobby member, is in the next game of the match, and a return during the
+  game does not put them back in it. Leave lobby on one's own turn is the same forfeit, and the game goes on at once.
+- **Wire**: additive, protocol 7 (`HELLO_ACK.lobby.dropClock`, `PARTICIPANT_UPDATE.dropPlayer`, neither ever logged).
+  A member whose lobby's PC sends no `dropClock` has Drop off: "The lobby's PC runs an older Castcade: it cannot drop
+  a player." An older member ignores both and still sees the `FORFEIT`.
+- Tests: `lobby-drop.test.ts` (the engine), `match-menu.test.ts` (the lines), `story-fixtures.test.ts` (`drop-clock`,
+  `dropped`).
 
 ### 11.9 The screens
 

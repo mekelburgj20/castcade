@@ -104,6 +104,8 @@ export const IPC = {
   matchGiveUp: 'match:giveUp',
   matchAnswerAway: 'match:answerAway',
   matchPlayOnWithout: 'match:playOnWithout',
+  /** A18.2: Drop <player> from the game being played (the Match tab, after its question). */
+  matchDropPlayer: 'match:dropPlayer',
   matchRejoin: 'match:rejoin',
   matchForgetResume: 'match:forgetResume',
   matchSettingsSet: 'match:settings:set',
@@ -324,6 +326,8 @@ export interface CastcadeApi {
     answerAway(answer: 'wait' | 'end_ball' | 'play_on', o: { player: string | null }): Promise<MatchStatus>;
     /** A17 step 7: the lobby's PC: Play on without the player the game waits for (`lobby.waitedFor`). */
     playOnWithout(o: { player: string | null }): Promise<MatchStatus>;
+    /** A18.2: take a player out of the game being played (`lobby.drop`); `about`: the `lobby.gameKey` the question was asked in. */
+    dropPlayer(o: { player: string | null; about: string | null }): Promise<MatchStatus>;
     /** A13: host only, during a game: end the turn holder's ball at its last known score and grant the next turn (TURN_PASS). */
     passTurn(): Promise<MatchStatus>;
     /** A17 step 4 (2026-11-24): the player who is up ends their own ball at the score as it stands; the turn passes (BALL_END, `manual`). */

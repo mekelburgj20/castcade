@@ -15,6 +15,11 @@ import { helloProofBody } from './result.js';
 const client = (r: StarRig, id: string): ClientMatch => r.clients[id] as ClientMatch;
 const logged = (r: StarRig): string[] => r.host.log.entries().map((e) => `${e.message?.type ?? e.event?.type}${e.message?.type === 'PAUSE' ? `(${e.message.payload.reason} ${e.message.payload.player})` : ''}`);
 const MIN = 60_000;
+/**
+ * A18.2 (2026-12-07): a player of the game who has no link for 30 s is out of it (`lobby-drop.test.ts`). The tests of
+ * the clocks under that one (the turn clock, the time to return) run with the drop clock off, as `dropMs: null` does.
+ */
+const NO_DROP = { dropMs: null } as const;
 /** Every answer of this run names the head of the log it carries (and there was at least one answer to look at). */
 function headsNamed(r: StarRig): void {
   const seen = expectHeadsNamed(r, (ok, what) => expect(ok, what).toBe(true));
@@ -135,7 +140,7 @@ describe('A17 step 6: a member who is away keeps their place, for a while', () =
 
 describe('A17 step 6: the turn clock runs only from the pause at that player`s own turn', () => {
   it('a waiting player drops: nothing is logged and nothing pauses during another player`s ball; at their turn the game waits 3 minutes, then goes on without them', async () => {
-    const r = await starLobby(['a', 'b'], { balls: 2 });
+    const r = await starLobby(['a', 'b'], { balls: 2, lobby: NO_DROP });
     r.host.start();
     await flush();
     const before = logged(r);
@@ -178,7 +183,7 @@ describe('A17 step 6: the turn clock runs only from the pause at that player`s o
   });
 
   it('waited for at their turn, the player comes back: their own RESUME, then the grant; and the owner can play on without them sooner', async () => {
-    const r = await starLobby(['a', 'b']);
+    const r = await starLobby(['a', 'b'], { lobby: NO_DROP });
     r.host.startMatch(['h', 'b', 'a']);
     await flush();
     await r.cut('b');
@@ -194,7 +199,7 @@ describe('A17 step 6: the turn clock runs only from the pause at that player`s o
     await flush();
     expect(client(r, 'b').myGrant).toMatchObject({ player: 'b', ballNumber: 1 });
     // Play on without Krobs, before the three minutes are up.
-    const q = await starLobby(['a', 'b']);
+    const q = await starLobby(['a', 'b'], { lobby: NO_DROP });
     q.host.startMatch(['h', 'b', 'a']);
     await flush();
     await q.cut('b');
@@ -333,7 +338,7 @@ describe('A17 step 6: the lobby`s PC itself is cut off (design 11.8a)', () => {
   });
 
   it('a member who is still gone when the lobby`s PC is back gets the grace from zero, then is away, and the clocks start then', async () => {
-    const r = await starLobby(['a', 'b']);
+    const r = await starLobby(['a', 'b'], { lobby: NO_DROP });
     const left: string[] = [];
     r.host.on('peerLeft', (p) => left.push(p));
     r.host.startMatch(['h', 'a', 'b']);
@@ -365,7 +370,7 @@ describe('A17 step 6: the lobby`s PC itself is cut off (design 11.8a)', () => {
 
   it('step 7 (the review of PR 136): with a time to return named (`returnAllowMs`), a member who was away at the lobby PC`s return is away and paused for after the grace as ever, but neither clock counts against them until that time has passed: back at the latest moment their schedule allows, even after one failed ask, they have lost nothing', async () => {
     const ALLOW = 200_000;
-    const r = await starLobby(['a', 'b'], { stances: { b: 'watch' }, lobby: { returnAllowMs: ALLOW } });
+    const r = await starLobby(['a', 'b'], { stances: { b: 'watch' }, lobby: { returnAllowMs: ALLOW, ...NO_DROP } });
     const left: string[] = [];
     const removed: string[] = [];
     const asked: string[] = [];
@@ -417,7 +422,7 @@ describe('A17 step 6: the lobby`s PC itself is cut off (design 11.8a)', () => {
 
   it('step 7 (the review of PR 136): a member who does not return at all is counted out when the time to return and then the clock have both passed, to the millisecond; the owner can play on without them at any time before', async () => {
     const ALLOW = 200_000;
-    const r = await starLobby(['a', 'b'], { lobby: { returnAllowMs: ALLOW } });
+    const r = await starLobby(['a', 'b'], { lobby: { returnAllowMs: ALLOW, ...NO_DROP } });
     r.host.startMatch(['a', 'h', 'b']);
     await flush();
     r.host.setCutOff(true);
@@ -437,7 +442,7 @@ describe('A17 step 6: the lobby`s PC itself is cut off (design 11.8a)', () => {
     expect(r.host.state.currentGrant?.grant.player).toBe('h');
 
     // The owner need not wait for any of it: Play on without them is there as soon as the game waits.
-    const q = await starLobby(['a', 'b'], { lobby: { returnAllowMs: ALLOW } });
+    const q = await starLobby(['a', 'b'], { lobby: { returnAllowMs: ALLOW, ...NO_DROP } });
     q.host.startMatch(['a', 'h', 'b']);
     await flush();
     q.host.setCutOff(true);
@@ -452,7 +457,7 @@ describe('A17 step 6: the lobby`s PC itself is cut off (design 11.8a)', () => {
 
   it('step 7 (the review of PR 138): the time to return is for members who were here when the lobby`s PC went away. One who was away by themselves before it gets none: their turn clock is the three minutes it was; and none for anybody when the caller says they cannot come back', async () => {
     const ALLOW = 200_000;
-    const r = await starLobby(['a', 'b'], { lobby: { returnAllowMs: ALLOW } });
+    const r = await starLobby(['a', 'b'], { lobby: { returnAllowMs: ALLOW, ...NO_DROP } });
     r.host.startMatch(['a', 'h', 'b']);
     await flush();
     // A, who is up, drops by itself; the game waits for A, and A's turn clock runs.
@@ -474,7 +479,7 @@ describe('A17 step 6: the lobby`s PC itself is cut off (design 11.8a)', () => {
     expect(r.host.state.players['a']?.status).toBe('forfeit');
 
     // `returning: false`: the room the members came through is closed for good.
-    const q = await starLobby(['a', 'b'], { lobby: { returnAllowMs: ALLOW } });
+    const q = await starLobby(['a', 'b'], { lobby: { returnAllowMs: ALLOW, ...NO_DROP } });
     q.host.startMatch(['a', 'h', 'b']);
     await flush();
     q.host.setCutOff(true);
@@ -1173,7 +1178,7 @@ describe('A17 step 6, the review of 2026-11-25: the clocks, and the lobby`s PC c
 
   it('the final review (finding 3): a Resume is refused while the game waits for a member who is away: nothing is logged, the grant of a player who is up and away stays theirs, and the question about them is still asked', async () => {
     // A: a waiting player is away at their own turn. A press of Resume changed nothing and logged RESUME, PAUSE each time.
-    const r = await starLobby(['a', 'b']);
+    const r = await starLobby(['a', 'b'], { lobby: NO_DROP });
     r.host.startMatch(['h', 'b', 'a']);
     await flush();
     await r.cut('b');

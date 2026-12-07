@@ -272,6 +272,13 @@
         "before"
       ],
       "additionalProperties": false
+    },
+    "dropPlayer": {
+      "description": "A18.2: the sender, a player of the game being played, asks the lobby's PC to take `dropPlayer` out of that game. The lobby's PC carries it out as its own FORFEIT (logged; `reason` `dropped by <the sender's name>`), and the game goes on among the others; or answers REJECT (`unexpected_state`) whose `message` is the sentence the sender is shown (no game is being played, that player is out of it already, the sender is not a player of it). Not about the sender's own facts: it rides this message, as `orderMove` does, so that a lobby of 0.2.51 to 0.2.60 meets it without a new message type.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
     }
   },
   "additionalProperties": false,

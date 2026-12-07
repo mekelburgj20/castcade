@@ -541,6 +541,21 @@ is in the match being played; a **watcher** is a member who is not.
     resumes. A player who holds the grant and whose picture still reaches the lobby's PC is never forfeited by
     the clock: the owner of the lobby's PC decides (wait on, end their ball with `TURN_PASS`, or play on
     without them);
+  - **A18.2 (2026-12-07): a player the game still needs is taken out of it 30 s after their link dropped** (the
+    grace included), wherever the turn is: a `FORFEIT` from the host (`reason` `no link for 30 seconds`), and a
+    game paused for them is resumed, so the turn goes to the next player at once. Their score stays as the log
+    has it (the end of their last ball the host saw), their `RESULT` entry is `disconnected` (paused for) or
+    `forfeit` (not), and the game goes on among the others in the same order. `HELLO_ACK.dropClock` lists the
+    players whose clock runs, with the ms left. A player back on a link inside the 30 s is not listed any more
+    and nothing happened. A player who holds the grant and whose picture or state stream still reaches the
+    lobby's PC is not taken out while it does (looked at again every 5 s), and the 3-minute wait above stays
+    the rule for them. The clock stands still while the lobby's PC is cut off, as the others do, and starts again
+    from that PC's return;
+  - **A18.2: a player can be dropped by hand.** The lobby's PC, or any player of the game being played who is
+    not out of it, may take another player of it out: `PARTICIPANT_UPDATE.dropPlayer` from a member (sent only
+    to a lobby whose `HELLO_ACK` has `dropClock`), the same `FORFEIT` from the host with `reason`
+    `dropped by <name>`, or `REJECT` `unexpected_state` with the sentence. A player taken out stays a member:
+    they watch the rest of the game and play the next one when set to Play;
   - while the lobby's PC is itself cut off from the relay, the members' links drop through no fault of theirs:
     no leave is counted, nobody is listed as away or paused for, both waits and the host's two timeouts (the
     ball end, the wait for `LOG_SIGN`) stand still, and a game that ends then waits for its signatures. When it

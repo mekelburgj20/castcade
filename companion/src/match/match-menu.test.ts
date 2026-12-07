@@ -751,3 +751,33 @@ describe('A17.17: the order of play in the headset menu', () => {
     expect(menuLobbyOf({ ...l, order: { players, off: 'x', kept: false } }, true)).not.toHaveProperty('order');
   });
 });
+
+describe('A18.2: Drop a player, in the headset menu', () => {
+  const base: MenuLobby = { opener: false, stance: 'play', start: { label: 'Start match', off: null }, announced: null, newMatch: null, end: null, giveUp: true, waitedFor: null, awayQuestion: null, game: 'g1' };
+  const drop = { players: [{ id: 'h', name: 'MekelburgJ' }, { id: 'c', name: 'ChuckRibbits' }], off: null };
+  const inGame = (l: Partial<MenuLobby> = {}, f: Partial<MenuFacts> = {}): MenuFacts => facts({ role: 'client', phase: 'playing', lobby: { ...base, drop, ...l }, ...f });
+  const lines = (f: MenuFacts) => menuItems(f).filter((i) => i.id.startsWith('drop:'));
+
+  it('a line per other player of the game, after Give up; the first choose asks, the second drops them and closes the menu', () => {
+    const f = inGame();
+    const ids = menuItems(f).map((i) => i.id);
+    expect(ids.slice(ids.indexOf('giveUp'), ids.indexOf('giveUp') + 3)).toEqual(['giveUp', 'drop:h', 'drop:c']);
+    expect(lines(f).map((i) => [i.label, i.off, i.confirm])).toEqual([
+      ['Drop MekelburgJ', null, 'Choose again: MekelburgJ is out of this game'],
+      ['Drop ChuckRibbits', null, 'Choose again: ChuckRibbits is out of this game'],
+    ]);
+    const at: MenuState = { open: true, at: 'drop:c', confirming: null, note: null };
+    const asked = menuPress(at, menuItems(f), f, 'choose');
+    expect(asked.effect).toBeNull();
+    expect(asked.state).toMatchObject({ at: 'drop:c', note: 'Choose again: ChuckRibbits is out of this game' });
+    expect(menuPress(asked.state, menuItems(f), f, 'choose')).toEqual({ state: MENU_CLOSED, effect: { kind: 'drop', player: 'c', about: 'g1' } });
+  });
+
+  it('not in the lobby; not the player the game waits for (Play on without them is that line); off with the sentence why', () => {
+    expect(lines(inGame({}, { phase: 'lobby' }))).toEqual([]);
+    expect(lines(inGame({ drop: null }))).toEqual([]);
+    expect(lines(inGame({ waitedFor: 'ChuckRibbits' })).map((i) => i.id)).toEqual(['drop:h']);
+    const off = inGame({ drop: { ...drop, off: "The lobby's PC is away." } });
+    expect(lines(off).every((i) => i.off === "The lobby's PC is away.")).toBe(true);
+  });
+});

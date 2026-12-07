@@ -152,6 +152,17 @@
  *     to sign; `answerAway` takes the score for "End their ball" and `awayQuestionOff` withdraws a question;
  *   - a sentence that goes into a bounded key is cut where it is built, and in a lobby nothing thrown inside this
  *     engine leaves a transport's handler or a timer (`guard`, `engineError`).
+ * - A18.2 (2026-12-07, ADR 0012 amended; the owner: "When in a match with (example) three players, and one player
+ *   drops ... match needs to continue between two players no problem"), still behind the option:
+ *   - **the drop clock** (`reviewDrops`, `lobby.dropMs`, 30 s): a player the game still needs whose link has been down
+ *     that long, counted from the drop (A18's grace included), is taken out of the game (`takeOut`: this PC's FORFEIT,
+ *     `reason` `no link for 30 seconds`, and a pause that was for them resumed), wherever the turn is. A link back
+ *     inside it changes nothing. A player who holds the grant and is still seen playing (`lobby.stillSeen`) is not
+ *     taken out while they are (looked at again every `DROP_RECHECK_MS`); the turn clock and its question stay
+ *     theirs. It stands still while this PC is cut off, and counts from its return. HELLO_ACK `dropClock` says whose
+ *     clock runs and for how long;
+ *   - **a drop by hand** (`dropPlayer`, a member's PARTICIPANT_UPDATE `dropPlayer`): this PC's owner, or a player of
+ *     the game who is not out of it, takes another player of it out, the same way (`reason` `dropped by <name>`).
  */
 import {
   MATCH_LOG_PAGE_SIZE,
@@ -224,6 +235,12 @@ export interface LobbyOptions {
   placeMs?: number;
   /** Step 6: how long a player is waited for, from the pause at their own turn. Default 3 minutes. */
   turnMs?: number;
+  /**
+   * A18.2 (2026-12-07): how long after their link dropped (A18's grace included) a player the game still needs is
+   * taken out of it (`DEFAULT_DROP_AFTER_MS`, 30 s). Null: never by a clock (the turn clock above is then the only
+   * one; the engine's own tests of it). At most 10 minutes.
+   */
+  dropMs?: number | null;
   /**
    * Step 7 (2026-11-25, the review of PR 136): after this PC itself was cut off and is back (`setCutOff(false)`), how
    * long a member whose link was down at that moment has to find the lobby again before either clock counts against
@@ -492,6 +509,12 @@ export interface HostEvents extends Record<string, unknown> {
   /** A17 step 6 (review): a member left on purpose (LEAVE_LOBBY): their row is gone and their place is free. */
   memberLeft: PlayerId;
   /**
+   * A18.2 (2026-12-07): `player` was taken out of the game being played: `by` null, by the drop clock (no link for
+   * `DEFAULT_DROP_AFTER_MS`); else by that member's hand (this PC's owner, or a player of the game). The FORFEIT that
+   * did it has gone out (and its `forfeit` event) before this.
+   */
+  dropped: { player: PlayerId; by: PlayerId | null; reason: string };
+  /**
    * A17 step 6 (review): in a lobby, something threw inside this engine while it handled a frame, a dropped link or
    * one of its own timers (`where`). It is reported here and nowhere else: nothing is thrown out of a transport's
    * handler or a timer, and the engine goes on. Without a lobby an error is thrown as it always was.
@@ -510,6 +533,27 @@ const DEFAULT_BALL_END_TIMEOUT_MS = 20 * 60 * 1000;
 export const DEFAULT_START_COUNTDOWN_MS = 5_000;
 /** A17 step 6: the place clock and the turn clock (design 11.8): three minutes each. */
 export const DEFAULT_AWAY_MS = 3 * 60 * 1000;
+/**
+ * A18.2 (2026-12-07, the owner: "Castcade should auto remove them from the match after a disconnect ... of about 30
+ * seconds. This gives them time to rejoin within 30 seconds if it was a simple blip"): a player the game still needs
+ * whose link has been down this long, counted from the drop (A18's 5 s grace included), is taken out of the game.
+ */
+export const DEFAULT_DROP_AFTER_MS = 30_000;
+/**
+ * A18.2: a player who holds the grant and is still seen playing (`LobbyOptions.stillSeen`) when their drop clock runs
+ * out is not taken out (ADR 0012, 4): the clock looks again this often, and takes them out once nothing of theirs
+ * arrives any more.
+ */
+export const DROP_RECHECK_MS = 5_000;
+/** A18.2: the reason a FORFEIT of the drop clock gives (`FORFEIT.reason`, every PC's message line and log). */
+export function noLinkReason(dropMs: number): string {
+  const s = Math.round(dropMs / 1000);
+  return s >= 120 && s % 60 === 0 ? `no link for ${s / 60} minutes` : `no link for ${s} seconds`;
+}
+/** A18.2: the reason a FORFEIT by a member's hand gives. */
+export function droppedByReason(name: string): string {
+  return `dropped by ${name}`;
+}
 /** A17 step 6: a start waits for its players' 3D connections this long at most, from the first time it was held (I11.4.9). */
 export const DEFAULT_START_3D_MAX_MS = 45_000;
 const DEFAULT_LOG_SIGN_TIMEOUT_MS = 10_000;
@@ -687,6 +731,12 @@ export class HostMatch {
   private cutOff = false;
   private readonly placeTimers = new Map<PlayerId, TimerHandle>();
   private turnClock: { player: PlayerId; timer: TimerHandle | null; since: number; asked: boolean } | null = null;
+  /** A18.2: `LobbyOptions.dropMs` (null: off). */
+  private readonly dropMs: number | null;
+  /** A18.2: when each member's link went down (this PC's clock), while it is down; from this PC's own return after it was cut off. */
+  private readonly dropSince = new Map<PlayerId, number>();
+  /** A18.2: the drop clock of each player the game needs whose link is down: its timer, when it runs out, and whether they were seen playing at that moment. */
+  private readonly dropClocks = new Map<PlayerId, { timer: TimerHandle; at: number; seen: boolean }>();
 
   constructor(opts: HostOptions, session?: Session) {
     this.s = session ?? new Session({ transport: opts.transport, keys: opts.keys, clock: opts.clock });
@@ -709,6 +759,8 @@ export class HostMatch {
     this.pickGapMs = Math.max(0, lobby?.pickGapMs ?? PICK_GAP_MS);
     this.pickMemberGapMs = Math.max(0, lobby?.pickMemberGapMs ?? PICK_MEMBER_GAP_MS);
     this.turnMs = Math.max(0, lobby?.turnMs ?? DEFAULT_AWAY_MS);
+    const drop = lobby?.dropMs === undefined ? DEFAULT_DROP_AFTER_MS : lobby.dropMs;
+    this.dropMs = drop === null ? null : Math.max(0, Math.min(600_000, drop));
     this.returnAllowMs = Math.max(0, lobby?.returnAllowMs ?? 0);
     this.start3dMaxMs = Math.max(0, lobby?.start3dMaxMs ?? DEFAULT_START_3D_MAX_MS);
     this.stillSeen = lobby?.stillSeen ?? (() => false);
@@ -2343,6 +2395,8 @@ export class HostMatch {
       return;
     }
     this.gone.add(peer);
+    // A18.2: the drop clock counts from here, the grace included (`reviewDrops`).
+    this.dropSince.set(peer, this.s.clock.now());
     // A18: not a disconnect yet. Nothing is sent to the peer from here on; what it misses is in its RECONNECT_ACK.
     // (A game that ended waits for this player's signature until the grace is over: `confirmLeave`.)
     if (final || this.graceMs <= 0) {
@@ -2350,6 +2404,8 @@ export class HostMatch {
       return;
     }
     this.startGrace(peer);
+    // A18.2: the drop clock of a player the game needs starts now; nobody is told until the grace is over.
+    if (this.lobbyOn) this.reviewClocks();
   }
 
   /**
@@ -2618,7 +2674,7 @@ export class HostMatch {
   }
 
   /** A17: what HELLO_ACK says in a lobby beyond a match's lobby of before. */
-  private lobbyFacts(): Pick<PayloadOf<'HELLO_ACK'>, 'stances' | 'away' | 'noCopy' | 'ownGame' | 'otherTable' | 'tableChange' | 'tablePickedBy' | 'ballsPerGame' | 'starter' | 'match' | 'start' | 'startOff' | 'order'> {
+  private lobbyFacts(): Pick<PayloadOf<'HELLO_ACK'>, 'stances' | 'away' | 'noCopy' | 'ownGame' | 'otherTable' | 'tableChange' | 'tablePickedBy' | 'ballsPerGame' | 'starter' | 'match' | 'start' | 'startOff' | 'order' | 'dropClock'> {
     const ids = this.lobby.map((p) => p.playerId);
     const off = this.startOffNote;
     this.startOffNote = null;
@@ -2638,6 +2694,8 @@ export class HostMatch {
       start: this.announcedStart(),
       ...(off !== null ? { startOff: off } : {}),
       ...(this.keptMs !== null ? { hostQuit: { keptMs: this.keptMs } } : {}),
+      // A18.2: whose drop clock runs (empty: nobody's); its presence also tells a member that this PC takes a drop by hand.
+      dropClock: this.dropClock(),
     };
   }
 
@@ -3099,6 +3157,115 @@ export class HostMatch {
       this.turnClock = { player: waited, timer: null, since: this.s.clock.now(), asked: false };
       this.armTurnClock();
     }
+    this.reviewDrops();
+  }
+
+  /**
+   * A18.2 (2026-12-07): the drop clocks, set to what the lobby is now. One runs for every player the game still
+   * needs (in the game being played, not out of it) whose link is down, inside A18's grace or past it, wherever the
+   * turn is: `dropMs` from the moment the link went (from this PC's own return, for a link that was down when this
+   * PC was cut off; plus what is left of `returnAllowMs`). A member who is back, or out of the game, has none. Called
+   * from `reviewClocks`, so never while this PC is cut off or the lobby is over.
+   */
+  private reviewDrops(): void {
+    const st = this.s.state;
+    for (const id of [...this.dropSince.keys()]) if (!this.gone.has(id)) this.dropSince.delete(id);
+    const needs = (id: PlayerId): boolean => this.dropMs !== null && st.phase === 'running' && st.players[id]?.status === 'playing' && this.isMember(id);
+    for (const [id, c] of [...this.dropClocks]) {
+      if (this.gone.has(id) && needs(id)) continue;
+      this.s.clock.clearTimeout(c.timer);
+      this.dropClocks.delete(id);
+    }
+    if (this.dropMs === null) return;
+    for (const id of this.gone) {
+      if (!needs(id) || this.dropClocks.has(id)) continue;
+      const now = this.s.clock.now();
+      const since = this.dropSince.get(id) ?? now;
+      this.dropSince.set(id, since);
+      this.armDrop(id, Math.max(0, since + this.dropMs - now) + this.returnLeft(id), false);
+    }
+  }
+
+  private armDrop(id: PlayerId, inMs: number, seen: boolean): void {
+    const at = this.s.clock.now() + inMs;
+    const timer = this.s.clock.setTimeout(
+      this.guarded('the end of a drop clock', () => {
+        const c = this.dropClocks.get(id);
+        if (c?.timer !== timer) return;
+        this.dropClocks.delete(id);
+        if (this.detached || this.cutOff || this.ended || !this.gone.has(id)) return;
+        const st = this.s.state;
+        if (st.phase !== 'running' || st.players[id]?.status !== 'playing') return;
+        // ADR 0012, 4: a player who holds the grant and whose picture or state stream still reaches this PC is
+        // playing: not taken out while it does. Looked at again in a moment; the turn clock's question stays theirs.
+        if (st.currentGrant?.grant.player === id && this.stillSeen(id)) {
+          this.armDrop(id, DROP_RECHECK_MS, true);
+          if (!seen) this.resendAck();
+          return;
+        }
+        this.takeOut(id, noLinkReason(this.dropMs ?? DEFAULT_DROP_AFTER_MS), null);
+      }),
+      inMs,
+    );
+    this.dropClocks.set(id, { timer, at, seen });
+  }
+
+  /**
+   * A18.2: what HELLO_ACK `dropClock` says: every player whose drop clock runs and who is away (A18: nobody is told
+   * of a link inside its grace), with the ms left; not one who was seen playing when it ran out (they are not taken
+   * out while they are).
+   */
+  dropClock(): Array<{ playerId: PlayerId; leftMs: number }> {
+    if (!this.lobbyOn || this.dropMs === null) return [];
+    const now = this.s.clock.now();
+    return [...this.dropClocks]
+      .filter(([id, c]) => !c.seen && this.away(id))
+      .map(([playerId, c]) => ({ playerId, leftMs: Math.max(0, Math.min(600_000, Math.round(c.at - now))) }));
+  }
+
+  /**
+   * A18.2 (2026-12-07, the owner: "The other players or the lobby host should be able to manually drop player -
+   * mid-match"): take `player` out of the game being played, by hand. `by`: who asked: this PC's owner (the lobby's
+   * PC), or a player of that game who is not out of it (a member's PARTICIPANT_UPDATE `dropPlayer` comes here). The
+   * game goes on among the others at once (`takeOut`). Null when it is done, or the sentence why not.
+   */
+  dropPlayer(player: PlayerId, by: PlayerId = this.localId): string | null {
+    this.assertActive();
+    if (!this.lobbyOn) return 'this match has no lobby';
+    if (this.ended) return 'The lobby is closed.';
+    const st = this.s.state;
+    if (st.phase !== 'running') return 'No game is being played.';
+    const p = st.players[player];
+    const name = this.nameOf(player);
+    if (!p) return `${name} is not a player of this game.`;
+    if (player === by) return 'To leave the game yourself, give it up.';
+    if (by !== this.localId) {
+      const me = st.players[by];
+      if (!me) return "Only the players of this game and the lobby's PC can drop a player.";
+      if (me.status === 'forfeit') return 'You are out of this game: only its players can drop a player.';
+    }
+    if (p.status === 'forfeit') return `${name} is out of this game already.`;
+    if (p.status !== 'playing') return `${possessiveOf(name)} game is over already.`;
+    this.takeOut(player, droppedByReason(this.nameOf(by)), by);
+    return null;
+  }
+
+  /**
+   * A18.2: `player` is out of the game being played: the engine's own FORFEIT (their score stays as the log has it),
+   * and a pause that was for them is over, so the turn goes on to the next player at once. The others' order, balls
+   * and scores are untouched; a game left with one player goes on for that player as after any forfeit, and one
+   * left with nobody playing ends.
+   */
+  private takeOut(player: PlayerId, reason: string, by: PlayerId | null): void {
+    const st = this.s.state;
+    if (st.phase !== 'running' || st.players[player]?.status !== 'playing') return;
+    const words = reason.slice(0, REASON_MAX);
+    this.forfeit(player, words);
+    const now = this.s.state;
+    if (now.phase === 'running' && now.paused && now.paused.player === player) this.resumeNow();
+    this.events.emit('dropped', { player, by, reason: words });
+    // Everyone's row says so now (the FORFEIT went out in the log; the clock list is said here).
+    this.resendAck();
   }
 
   /** The turn clock is over without having done anything; a question that was open about that player is withdrawn. */
@@ -3141,6 +3308,8 @@ export class HostMatch {
     for (const t of this.placeTimers.values()) this.s.clock.clearTimeout(t);
     this.placeTimers.clear();
     this.stopTurnClock();
+    for (const c of this.dropClocks.values()) this.s.clock.clearTimeout(c.timer);
+    this.dropClocks.clear();
   }
 
   /**
@@ -3232,6 +3401,8 @@ export class HostMatch {
     // they came through is closed for good).
     this.returnedAt = this.s.clock.now();
     if (o.returning !== false) for (const id of this.gone) if (!this.awayBefore.has(id)) this.returning.add(id);
+    // A18.2: every link that is down now is counted from this PC's return: nobody could come back to it meanwhile.
+    for (const id of this.gone) this.dropSince.set(id, this.returnedAt);
     this.awayBefore.clear();
     // Every member whose link is down and whose leave was told to nobody gets the grace from zero.
     for (const id of [...this.grace.keys()]) {
@@ -3515,6 +3686,12 @@ export class HostMatch {
       const move = msg.payload.orderMove;
       if (move !== undefined) {
         const why = this.moveInOrder(move.player, move.before, msg.from);
+        if (why !== null) this.reject(msg, 'unexpected_state', why);
+      }
+      // A18.2: so does a drop by a player's hand, carried out here as this PC's own FORFEIT.
+      const drop = msg.payload.dropPlayer;
+      if (drop !== undefined) {
+        const why = this.dropPlayer(drop, msg.from);
         if (why !== null) this.reject(msg, 'unexpected_state', why);
       }
       this.updateMember(msg.from, msg.payload, msg);
@@ -4150,6 +4327,8 @@ export class HostMatch {
       this.grace.delete(player);
     }
     this.gone.delete(player);
+    // A18.2: a drop clock that ran for this player stops.
+    if (this.lobbyOn) this.reviewClocks();
     if (timer === undefined) {
       this.events.emit('reconnected', { playerId: player, entries: 0, quiet: false });
       return;
@@ -4158,6 +4337,11 @@ export class HostMatch {
     this.advance();
     this.settleNextGame();
   }
+}
+
+/** "Krobs' game", "Dana's game". */
+function possessiveOf(name: string): string {
+  return `${name}${/s$/i.test(name) ? "'" : "'s"}`;
 }
 
 function sameGame(a: GameFingerprint, b: GameFingerprint | undefined): boolean {

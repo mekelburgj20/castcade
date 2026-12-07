@@ -408,6 +408,12 @@ export interface MatchHost {
    */
   playOnWithout(o?: { player?: string | null }): Promise<MatchStatus>;
   /**
+   * A18.2 (2026-12-07): take `player` out of the game being played (the lobby's PC: anyone in it; a player of it: another
+   * player of it; `lobby.drop`). The Match tab and the menu confirm first. `about` (`lobby.gameKey` at the press):
+   * refused when another game is being played by now. Throws with the sentence when it cannot be done.
+   */
+  dropPlayer(o: { player: string | null; about?: string | null }): Promise<MatchStatus>;
+  /**
    * A13 (2026-11-12): host only, during a game: end the turn holder's ball at its last known score and grant the next
    * turn, as if its BALL_END had arrived (TURN_PASS in the match log). The Match tab confirms first.
    */
@@ -2971,6 +2977,10 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
         log.info(`match: the answer about the player who is away, chosen in the menu: ${effect.answer}`);
         void api.answerAway(effect.answer).catch(said('the answer about the player who is away'));
         return;
+      case 'drop':
+        log.info('match: Drop a player chosen in the menu');
+        void api.dropPlayer({ player: effect.player, about: effect.about }).catch(said('Drop'));
+        return;
       case 'playOn':
         log.info('match: Play on without the player who is away, chosen in the menu');
         void api.playOnWithout().catch(said('Play on without'));
@@ -4548,6 +4558,19 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       if (!ok) return fail(new Error(`The game is not waiting for ${who} any more`));
       lastError = null;
       log.info(`match: ${a.code}: Play on without ${who}: they are out of this game, and the game goes on`);
+      emit();
+      return status();
+    },
+    async dropPlayer(o) {
+      const a = active;
+      if (!a) return fail(new Error('No lobby'));
+      if (o.player === null) return fail(new Error('Drop: not understood, nobody was dropped'));
+      if (o.about != null && o.about !== '' && o.about !== a.controller.status().lobby?.gameKey) return fail(new Error('Nobody was dropped: the game that press was about is over.'));
+      const who = nameIn(a.controller.status(), o.player);
+      const no = a.controller.dropPlayer(o.player);
+      if (no !== null) return fail(new Error(no));
+      lastError = null;
+      log.info(`match: ${a.code}: Drop ${who} was chosen on this PC`);
       emit();
       return status();
     },

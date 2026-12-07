@@ -2444,7 +2444,8 @@ describe('match host: the in-game menu and the quiet lobby (D8.9 / D8.10, 2026-1
     expect(menus.at(-1)).toMatchObject({ index: 0 });
     // A17 step 4: it is this player's ball, so End my ball is on the menu. A17 step 7: with the lobby's lines around
     // it (design 11.9): Play or watch first, then what a match's menu had; this PC opened the lobby and plays.
-    expect(menus.at(-1)!.items.map((i) => i.label)).toEqual(['Play or watch', 'Voice volume', 'Their table sound', 'My table while I play', 'Microphone', 'End my ball', 'Give up this game', 'End match for everyone', 'Close lobby', 'Close menu']);
+    // A18.2 (2026-12-07): and a Drop line for each other player of the game.
+    expect(menus.at(-1)!.items.map((i) => i.label)).toEqual(['Play or watch', 'Voice volume', 'Their table sound', 'My table while I play', 'Microphone', 'End my ball', 'Give up this game', 'Drop Krobs', 'End match for everyone', 'Close lobby', 'Close menu']);
     expect(menus.at(-1)!.items[0]).toEqual({ label: 'Play or watch', value: 'PLAY', off: false });
     // The volumes: the arrow raises, the choose key raises too; saved and pushed live.
     press('Down');
@@ -2512,7 +2513,7 @@ describe('match host: the in-game menu and the quiet lobby (D8.9 / D8.10, 2026-1
 
     press('Control+Alt+M');
     // A17 step 7: the lobby's lines around the ones a match had (design 11.9). This PC opened the lobby and plays.
-    expect(labels()).toEqual(['Play or watch', 'Voice volume', 'Their table sound', 'My table while I play', 'Microphone', 'End my ball', 'Give up this game', 'End match for everyone', 'Close lobby', 'Close menu']);
+    expect(labels()).toEqual(['Play or watch', 'Voice volume', 'Their table sound', 'My table while I play', 'Microphone', 'End my ball', 'Give up this game', 'Drop Krobs', 'End match for everyone', 'Close lobby', 'Close menu']);
     for (let i = 0; i < 5; i++) press('Down');
     expect(menus.at(-1)!.index).toBe(5);
     // The first choose asks, with the score as it stands; the ball is still this player's.
@@ -2570,11 +2571,11 @@ describe('match host: the in-game menu and the quiet lobby (D8.9 / D8.10, 2026-1
     expect(C.mh.status().panel?.players.find((p) => p.name === 'Owner')).toMatchObject({ score: 12_400_000, ballsDone: 1 });
     // It is the client's ball now: the host's menu has no such line any more.
     press('Control+Alt+M');
-    expect(labels()).toEqual(['Play or watch', 'Voice volume', 'Their table sound', 'My table while I play', 'Microphone', 'Give up this game', 'End match for everyone', 'Close lobby', 'Close menu']);
+    expect(labels()).toEqual(['Play or watch', 'Voice volume', 'Their table sound', 'My table while I play', 'Microphone', 'Give up this game', 'Drop Krobs', 'End match for everyone', 'Close lobby', 'Close menu']);
     // Finding 4 for the line that ends things (A17 step 7: on the lobby's PC it is Close lobby): a held choose key
     // asks and does not answer; a press of its own does.
-    for (let i = 0; i < 7; i++) press('Down');
-    expect(menus.at(-1)!.index).toBe(7);
+    for (let i = 0; i < 8; i++) press('Down');
+    expect(menus.at(-1)!.index).toBe(8);
     press('Control+Alt+K');
     press('Control+Alt+K', 30);
     press('Right', 30);
@@ -2623,7 +2624,7 @@ describe('match host: the in-game menu and the quiet lobby (D8.9 / D8.10, 2026-1
     // In the match: the line is there, between the microphone and Leave match; choosing it asks the layer once and closes the menu.
     press('Control+Alt+M');
     // A17 step 7: one line of the lobby's stands above the volumes (Play or watch), and its others follow End my ball.
-    expect(labels()).toEqual(['Play or watch', 'Voice volume', 'Their table sound', 'My table while I play', 'Microphone', LINE, 'End my ball', 'Give up this game', 'End match for everyone', 'Close lobby', 'Close menu']);
+    expect(labels()).toEqual(['Play or watch', 'Voice volume', 'Their table sound', 'My table while I play', 'Microphone', LINE, 'End my ball', 'Give up this game', 'Drop Krobs', 'End match for everyone', 'Close lobby', 'Close menu']);
     expect(menus.at(-1)!.items[5]!.off).toBe(false);
     for (let i = 0; i < 5; i++) press('Down');
     expect(placed).toBe(0);

@@ -77,11 +77,13 @@ export function Match({ state }: { state: CastcadeState }) {
     | { what: 'playOn'; player: string; about: string }
     | { what: 'awayEnd'; player: string; about: string }
     | { what: 'awayPlayOn'; player: string; about: string }
+    // A18.2: Drop <player> from the game being played, asked about that player in that game.
+    | { what: 'drop'; player: string; about: string }
     | null
   >(null);
   // Design 11.9: a member who is away is "AWAY 0:42": the seconds are counted here, only while somebody is away.
   const [now, setNow] = useState(() => Date.now());
-  const anyAway = (st?.lobby?.members.some((m) => m.awaySince !== null) ?? false) || (st?.lobby?.hostAway ?? null) !== null;
+  // A18.2: and \
   useEffect(() => {
     if (!anyAway) return;
     setNow(Date.now());
@@ -645,6 +647,48 @@ export function Match({ state }: { state: CastcadeState }) {
                     </span>
                   </div>
                 )
+              )}
+              {/* A18.2 (2026-12-07, the owner: "The other players or the lobby host should be able to manually drop player - mid-match"):
+                  a button per other player of the game, each asked again below. The lobby's PC carries it out, and every PC says who dropped whom. */}
+              {(() => {
+                const d = st.lobby?.drop ?? null;
+                const players = (d?.players ?? []).filter((p) => p.id !== st.lobby?.waitedFor?.player);
+                if (!d || players.length === 0) return null;
+                return (
+                  <div className="cc-line">
+                    <span className="cc-help">{d.off ?? 'Drop a player who cannot go on: they are out of this game, and it goes on without them.'}</span>
+                    <span className="cc-row">
+                      {players.map((p) => (
+                        <Button
+                          key={p.id}
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy || d.off !== null || (confirming?.what === 'drop' && confirming.player === p.id && confirming.about === st.lobby?.gameKey)}
+                          title={p.dropAt !== null ? `${short(p.name)} is away: out of this game by itself in ${Math.max(0, Math.ceil((p.dropAt - now) / 1000))} s unless back` : undefined}
+                          onClick={() => setConfirming({ what: 'drop', player: p.id, about: st.lobby?.gameKey ?? '' })}
+                        >
+                          Drop {short(p.name)}
+                        </Button>
+                      ))}
+                    </span>
+                  </div>
+                );
+              })()}
+              {confirming?.what === 'drop' && confirming.about === st.lobby?.gameKey && (st.lobby?.drop?.players ?? []).some((p) => p.id === confirming.player) && (
+                <div className="cc-ask">
+                  <p>
+                    Drop {short(nameOf(st, confirming.player))} from this game? They are out of it and it goes on without them; they stay in the lobby. Everyone sees that you dropped them.
+                  </p>
+                  {answer(
+                    `Drop ${short(nameOf(st, confirming.player))}`,
+                    () => {
+                      const { player, about } = confirming;
+                      setConfirming(null);
+                      void run(() => bridge.match.dropPlayer({ player, about }));
+                    },
+                    true,
+                  )}
+                </div>
               )}
               {/* The review of PR 136: as the in-game menu asks a second choose for them. Each row is about one player, and is gone when the game no longer waits for that player. */}
               {confirming?.what === 'awayEnd' && st.lobby?.awayQuestion && confirming.player === st.lobby.awayQuestion.player && confirming.about === st.lobby.gameKey && (
@@ -1716,7 +1760,10 @@ export function memberWords(st: MatchStatus, id: string, now: number): { text: s
   // The Arcaid-look pass: "starts from the table" only while the lobby has a table to start from.
   const starts = m.starter && st.phase !== 'playing' && st.phase !== 'paused' && (st.lobby?.table.name ?? null) !== null;
   const text = ` · ${RIG_SHORT[m.rig]} · ${m.stance === 'play' ? 'PLAY' : 'WATCH'}${inIt}${starts ? ' · starts from the table' : ''}`;
-  return { text, flags: m.flags.map((f) => flag[f]) };
+  // A18.2: out of the game being played; or, while their drop clock runs, how long before they are.
+  const left = typeof m.dropAt !== 'number' ? null : Math.max(0, Math.ceil((m.dropAt - now) / 1000));
+  const extra = m.out ? ['OUT OF THIS GAME'] : left !== null ? [`OUT IN ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`] : [];
+  return { text, flags: [...m.flags.map((f) => flag[f]), ...extra] };
 }
 
 /**

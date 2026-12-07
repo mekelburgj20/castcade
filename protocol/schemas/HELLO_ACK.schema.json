@@ -631,6 +631,34 @@
       ],
       "additionalProperties": false
     },
+    "dropClock": {
+      "description": "A18.2: the players of the game being played whose link to the lobby's PC is down, each with the time left before the lobby's PC takes them out of the game (a FORFEIT whose `reason` says why, and the game goes on among the others). A player back on a link before it runs out is not listed any more and nothing happened. A player who is up and whose picture or state stream still reaches the lobby's PC is not listed while it does (they are playing: ADR 0012). Empty: nobody. Absent: the lobby's PC is from before A18.2: it takes nobody out by itself, and takes no `PARTICIPANT_UPDATE.dropPlayer`.",
+      "maxItems": 16,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "playerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "description": "Stable participant id for this match: the ArcAid user id, or a fakeclient label."
+          },
+          "leftMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 600000,
+            "description": "The ms left before the lobby's PC takes this player out of the game, as it stood when this message was sent."
+          }
+        },
+        "required": [
+          "playerId",
+          "leftMs"
+        ],
+        "additionalProperties": false
+      }
+    },
     "startOff": {
       "description": "A17: on the one HELLO_ACK that takes an announced start away without starting anything: the sentence that says why (\"Krobs cancelled the start.\"). Absent otherwise.",
       "anyOf": [

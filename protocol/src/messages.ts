@@ -194,6 +194,18 @@ const HelloAckLobby = {
     })
     .optional()
     .describe("A17.17: the lobby's order of play. Absent: the lobby's PC keeps no order (a build before A17.17): whoever asks for a start goes first."),
+  // A18.2 (2026-12-07, the owner: "Castcade should auto remove them from the match after a disconnect ... of about 30
+  // seconds ... The other players or the lobby host should be able to manually drop player - mid-match"): optional and
+  // never logged, so still protocol 7 by the precedent of `order`. The removal itself is a FORFEIT, logged as every
+  // forfeit always was, so a member of 0.2.51 to 0.2.60 folds it and shows the player out; it only does not see the
+  // clock run. A lobby's PC from before never sends the key, and a member on the new build then offers no drop.
+  dropClock: z
+    .array(z.object({ playerId: PlayerId, leftMs: z.number().int().min(0).max(600_000).describe('The ms left before the lobby\'s PC takes this player out of the game, as it stood when this message was sent.') }))
+    .max(16)
+    .optional()
+    .describe(
+      "A18.2: the players of the game being played whose link to the lobby's PC is down, each with the time left before the lobby's PC takes them out of the game (a FORFEIT whose `reason` says why, and the game goes on among the others). A player back on a link before it runs out is not listed any more and nothing happened. A player who is up and whose picture or state stream still reaches the lobby's PC is not listed while it does (they are playing: ADR 0012). Empty: nobody. Absent: the lobby's PC is from before A18.2: it takes nobody out by itself, and takes no `PARTICIPANT_UPDATE.dropPlayer`.",
+    ),
   // A17 step 6 (2026-11-25): not in the design's list. A start can go away for a reason only the lobby's PC knows
   // (who cancelled, who set themselves to Watch, which check failed when the countdown ran out), and every panel is
   // to say it; without this key the others could only see that `start` is null again.
@@ -362,6 +374,11 @@ export const ParticipantUpdate = z
       .describe(
         "A17.17: a change of the lobby's order of play (`HELLO_ACK.order`), asked by the sender for anyone: `player` goes directly before `before` in `order.ids`, and the order is `fixed` from then on. Up is a member put before the one above; down is the one below put before the member. The host answers with the HELLO_ACK that carries the order, or with REJECT (`unexpected_state`) whose `message` is the sentence the sender is shown (no change while a start is announced). Not about the sender's own facts, unlike the other keys: it rides this message so that a lobby of 0.2.51 to 0.2.59 meets it without a new message type.",
       ),
+    // A18.2 (2026-12-07): optional, never logged, sent only to a lobby whose HELLO_ACK has `dropClock`. A lobby's PC from
+    // before strips the key and the update changes nothing.
+    dropPlayer: PlayerId.optional().describe(
+      "A18.2: the sender, a player of the game being played, asks the lobby's PC to take `dropPlayer` out of that game. The lobby's PC carries it out as its own FORFEIT (logged; `reason` `dropped by <the sender's name>`), and the game goes on among the others; or answers REJECT (`unexpected_state`) whose `message` is the sentence the sender is shown (no game is being played, that player is out of it already, the sender is not a player of it). Not about the sender's own facts: it rides this message, as `orderMove` does, so that a lobby of 0.2.51 to 0.2.60 meets it without a new message type.",
+    ),
   })
   .describe(
     "client -> host in the lobby: replaces the sender's HELLO `participant.rig` and `game`; the host compares the fingerprint again and re-sends HELLO_ACK to every client; (I11.4.9) `stream3dWaitMs` says whether the sender's 3D connection is still being made. After MATCH_READY (A6.1, 2026-11-01) only `rig`, (B26) `advisory` and (B26.4) `midnightMode` count: the roster in the log stays final, and the host passes the update on to every other participant (`from` preserved) and sends its own the same way, so each Match tab and panel shows the rig each player has now. Never logged. In a lobby (A17) it counts in every phase for `rig`, `game`, `ballEndReady`, `midnightMode`, `stance`, `noCopy`, `ownGame`, `tableChange` and `pickCopy`: the host answers with HELLO_ACK to every member, and a match's logged roster and fingerprint stay what its MATCH_READY said.",

@@ -148,8 +148,8 @@ export type MatchRole = HostRole | ClientRole;
 
 /** A17 step 7: what a lobby's role offers beyond a match's (the engines made with the `lobby` option). */
 export type LobbyHostRole = HostRole &
-  Pick<HostMatch, 'isLobby' | 'requestStart' | 'cancelStart' | 'requestEnd' | 'updateLocal' | 'announcedStart' | 'waitedFor' | 'members' | 'stanceOf' | 'starter' | 'openMatch' | 'table' | 'publicKey' | 'pickTable' | 'tableChanges' | 'tableObjects' | 'order' | 'orderIsFixed' | 'moveInOrder'>;
-export type LobbyClientRole = ClientRole & Pick<ClientMatch, 'isLobby' | 'isJoined' | 'requestStart' | 'cancelStart' | 'requestEnd' | 'updateParticipant' | 'holdsOpenLog' | 'hostAway' | 'pickTable' | 'lastPickSeq' | 'moveInOrder'>;
+  Pick<HostMatch, 'isLobby' | 'requestStart' | 'cancelStart' | 'requestEnd' | 'updateLocal' | 'announcedStart' | 'waitedFor' | 'members' | 'stanceOf' | 'starter' | 'openMatch' | 'table' | 'publicKey' | 'pickTable' | 'tableChanges' | 'tableObjects' | 'order' | 'orderIsFixed' | 'moveInOrder' | 'dropPlayer' | 'dropClock'>;
+export type LobbyClientRole = ClientRole & Pick<ClientMatch, 'isLobby' | 'isJoined' | 'requestStart' | 'cancelStart' | 'requestEnd' | 'updateParticipant' | 'holdsOpenLog' | 'hostAway' | 'pickTable' | 'lastPickSeq' | 'moveInOrder' | 'dropPlayer'>;
 /** A17 step 7: the role is a lobby's (its engine was made with the `lobby` option). */
 export function isLobbyRole(role: MatchRole): boolean {
   return (role as { isLobby?: boolean }).isLobby === true;
@@ -177,7 +177,12 @@ export interface LobbyStatus {
   /** The one member whose Start on their own table asks for a game; null: nobody can. */
   starter: PlayerId | null;
   /** Every member, the lobby's PC first, then in the order they joined. */
-  members: Array<{ id: PlayerId; name: string; rig: ParticipantInfo['rig']; stance: Stance; opener: boolean; me: boolean; starter: boolean; inMatch: boolean; flags: LobbyFlag[]; awaySince: number | null }>;
+  /**
+   * A18.2: `dropAt`: a player of the game being played whose link is down, and when (this PC's clock) the lobby's PC
+   * takes them out of it unless they are back; null: no such clock runs for them. `out`: they are out of the game
+   * being played (dropped, gave up, left, or counted out); false outside a game.
+   */
+  members: Array<{ id: PlayerId; name: string; rig: ParticipantInfo['rig']; stance: Stance; opener: boolean; me: boolean; starter: boolean; inMatch: boolean; flags: LobbyFlag[]; awaySince: number | null; dropAt: number | null; out: boolean }>;
   /** The match that is open: its id, the game, whether one is being played, and its players. Null: none. */
   match: { id: string; game: number; state: 'game' | 'between'; players: PlayerId[] } | null;
   /**
@@ -220,6 +225,13 @@ export interface LobbyStatus {
   end: 'match' | 'everyone' | null;
   /** A player of the game being played may give it up. */
   giveUp: boolean;
+  /**
+   * A18.2 (2026-12-07): the players this person may drop from the game being played (the lobby's PC: any; a player of
+   * it who is not out of it: the others), each with when their drop clock runs out (`dropAt`, this PC's clock; null:
+   * their link is up), and why a drop cannot be asked for now (`off`; null: it can). Null: no game is being played,
+   * or this person may drop nobody (a watcher, a player who is out of it).
+   */
+  drop: { players: Array<{ id: PlayerId; name: string; dropAt: number | null }>; off: string | null } | null;
   /** A client: the lobby's PC is away, since when, and until when this PC goes on trying (null: no limit by time). */
   hostAway: { since: number; until: number | null } | null;
   /** The lobby is over for this PC (it was closed, or its PC did not come back): nothing follows. */
@@ -626,6 +638,8 @@ export class MatchController {
   private readonly left = new Set<PlayerId>();
   /** A17 step 7 (design 11.9, "AWAY 0:42"): since when this PC has known each member who is away to be away (its own clock). */
   private readonly awayAt = new Map<PlayerId, number>();
+  /** A18.2: when the lobby's PC takes each player whose drop clock runs out of the game (this PC's clock; HELLO_ACK `dropClock`). */
+  private readonly dropAt = new Map<PlayerId, number>();
   /** A18: players in `left` whose media connection was closed too, because it was not up any more: made again at their return. */
   private readonly mediaClosed = new Set<PlayerId>();
   /**
@@ -1916,7 +1930,7 @@ export class MatchController {
     offs.push(h.on('ballEnd', (m) => this.onBallEndMsg(m.from, m.payload.finalScore)));
     offs.push(h.on('turnPassed', (m) => this.onTurnPassed(m.payload)));
     offs.push(h.on('gameOver', (m) => this.onScoreMsg(m.from, m.payload.finalScore)));
-    offs.push(h.on('forfeit', (m) => this.onForfeitMsg(m.payload.player)));
+    offs.push(h.on('forfeit', (m) => this.onForfeitMsg(m.payload.player, m.payload.reason)));
     offs.push(h.on('state', (m) => this.onScoreMsg(m.from, m.payload.score)));
     offs.push(h.on('pause', () => this.onPause()));
     offs.push(h.on('resume', () => this.onResume()));
@@ -1996,7 +2010,7 @@ export class MatchController {
     offs.push(c.on('ballEnd', (m) => this.onBallEndMsg(m.from, m.payload.finalScore)));
     offs.push(c.on('turnPassed', (m) => this.onTurnPassed(m.payload)));
     offs.push(c.on('gameOver', (m) => this.onScoreMsg(m.from, m.payload.finalScore)));
-    offs.push(c.on('forfeit', (m) => this.onForfeitMsg(m.payload.player)));
+    offs.push(c.on('forfeit', (m) => this.onForfeitMsg(m.payload.player, m.payload.reason)));
     offs.push(c.on('state', (m) => this.onScoreMsg(m.from, m.payload.score)));
     offs.push(
       c.on('pause', () => {
@@ -2553,12 +2567,34 @@ export class MatchController {
   }
 
   /** A FORFEIT in the log. This player's own, when it was not their press (Play on without them, a clock): their table game is spent. */
-  private onForfeitMsg(player: PlayerId): void {
+  private onForfeitMsg(player: PlayerId, reason = ''): void {
     if (player === this.localId && !this.replaying()) {
       this.spendForfeitedGame();
       // The lobby hears of the game that is still on this table now, not at its next word.
       this.syncOwnGame();
     }
+    // A18.2 (2026-12-07): every PC writes who is out of the game and why in its log; a drop ("dropped by MekelburgJ",
+    // "no link for 30 seconds") is also said on the panel's line for a while. A Give up, a Leave and Play on without
+    // them have their own lines already.
+    if (this.lobbyOn && !this.replaying()) {
+      const why = reason.trim();
+      const mine = player === this.localId;
+      this.opts.log(`match: ${mine ? 'this player is' : `${this.nameOf(player)} is`} out of this game${why ? ` (${why})` : ''}`);
+      if (/^(dropped by |no link for )/.test(why)) {
+        if (!mine) {
+          this.flash(`${this.nameOf(player)} is out of this game: ${why}.`);
+          return;
+        }
+        // This player's own: the panel's line keeps saying what to do about the game still on the table (GIVEN_UP_*);
+        // the Match tab hears why.
+        try {
+          this.opts.onNotice?.(`You are out of this game: ${why}.`);
+        } catch {
+          /* the shell's own business */
+        }
+      }
+    }
+    if (player === this.localId && !this.replaying()) this.myGameOver = true;
     this.push();
   }
 
@@ -2976,6 +3012,16 @@ export class MatchController {
       this.closeDeadMedia(id);
     }
     for (const id of [...this.awayAt.keys()]) if (!away.has(id)) this.awayAt.delete(id);
+    // A18.2: whose drop clock runs, as a time on this PC's clock (a duration on the wire: the clocks need not agree).
+    const clock = new Map((ack.dropClock ?? []).map((x) => [x.playerId, x.leftMs]));
+    for (const id of [...this.dropAt.keys()]) if (!clock.has(id)) this.dropAt.delete(id);
+    for (const [id, leftMs] of clock) {
+      const at = this.opts.now() + leftMs;
+      const was = this.dropAt.get(id);
+      // The same clock said again: kept as first heard (a second's rounding is not a change of the row).
+      if (was === undefined || Math.abs(was - at) > 2_000) this.dropAt.set(id, at);
+      if (was === undefined) this.opts.log(`match: ${this.nameOf(id)} is away: out of this game in ${Math.ceil(leftMs / 1000)} s unless back`);
+    }
     for (const id of [...this.left]) {
       if (away.has(id)) continue;
       this.left.delete(id);
@@ -3022,6 +3068,7 @@ export class MatchController {
       ballsPerGame: this.opts.ballsPerGame ?? null,
       starter: h.starter(),
       order: { ids: h.order(), fixed: h.orderIsFixed },
+      dropClock: h.dropClock(),
       match: h.openMatch(),
       start: h.announcedStart(),
     };
@@ -3674,9 +3721,24 @@ export class MatchController {
       if (way === 'waits_person') flags.push('close_table');
       else if (way === 'offered') flags.push('asked');
       else if (way === 'closing' || way === 'opening') flags.push('changing');
-      return { id, name: p.displayName, rig: p.rig, stance: id === me ? this.myStance : (stanceOf.get(id) ?? 'play'), opener: id === this.hostId, me: id === me, starter: starter === id, inMatch: match?.players.includes(id) ?? false, flags, awaySince: flags.includes('away') ? (this.awayAt.get(id) ?? null) : null };
+      const out = (this.phase === 'playing' || this.phase === 'paused') && this.role.state.players[id]?.status === 'forfeit';
+      return { id, name: p.displayName, rig: p.rig, stance: id === me ? this.myStance : (stanceOf.get(id) ?? 'play'), opener: id === this.hostId, me: id === me, starter: starter === id, inMatch: match?.players.includes(id) ?? false, flags, awaySince: flags.includes('away') ? (this.awayAt.get(id) ?? null) : null, dropAt: out ? null : (this.dropAt.get(id) ?? null), out };
     });
     const game = this.phase === 'playing' || this.phase === 'paused';
+    // A18.2: whom this person may drop from the game being played, and why not now.
+    const stg = this.role.state;
+    const mineNow = stg.players[me];
+    const mayDrop = game && (isHostRole(r) || (mineNow !== undefined && mineNow.status !== 'forfeit'));
+    let dropOff: string | null = null;
+    if (this.seriesOver) dropOff = 'The lobby is closed.';
+    else if (this.hostIsAway) dropOff = "The lobby's PC is away.";
+    else if (!isHostRole(r) && a?.dropClock === undefined) dropOff = "The lobby's PC runs an older Castcade: it cannot drop a player.";
+    const drop = mayDrop
+      ? {
+          players: stg.playerOrder.filter((id) => id !== me && stg.players[id]?.status === 'playing').map((id) => ({ id, name: this.nameOf(id), dropAt: this.dropAt.get(id) ?? null })),
+          off: dropOff,
+        }
+      : null;
     const between = this.phase === 'over' && match !== null;
     const s = a?.start ?? null;
     const players = this.wouldPlay(between);
@@ -3752,6 +3814,7 @@ export class MatchController {
           : null,
       end: this.seriesOver || this.hostIsAway ? null : between ? 'match' : game && isHostRole(r) ? 'everyone' : null,
       giveUp: game && this.inPlay() && !this.myGameDone(),
+      drop,
       hostAway: this.hostIsAway && !isHostRole(r) ? (r as LobbyClientRole).hostAway() : null,
       over: this.seriesOver,
       lastMatch: this.lastMatch && match === null ? { ...this.lastMatch, standing: this.lastMatch.standing.map((x) => ({ ...x })) } : null,
@@ -3983,6 +4046,30 @@ export class MatchController {
     return no;
   }
 
+  /**
+   * A18.2 (2026-12-07, the owner: "The other players or the lobby host should be able to manually drop player -
+   * mid-match"): take `player` out of the game being played (the Match tab's Drop, the menu's line, each after a
+   * second press). The lobby's PC does it at once; a player asks the lobby's PC, which carries it out as its own
+   * FORFEIT. Null: done or asked (the FORFEIT in the log says it on every PC, or a refusal comes as a notice); a
+   * sentence: not, and why.
+   */
+  dropPlayer(player: PlayerId): string | null {
+    if (!this.lobbyOn || this.closed || this.seriesOver) return 'There is no lobby';
+    const d = this.lobbyStatus()?.drop ?? null;
+    if (!d) return 'No game is being played that you can drop a player from.';
+    if (d.off !== null) return d.off;
+    if (!d.players.some((p) => p.id === player)) return `${this.nameOf(player)} is not playing this game any more.`;
+    const r = this.role;
+    let no: string | null = 'The player could not be dropped';
+    this.call(() => {
+      if (isHostRole(r)) no = (r as LobbyHostRole).dropPlayer(player, r.localId);
+      else no = (r as LobbyClientRole).dropPlayer(player) ? null : 'This PC is not in the lobby yet';
+    }, 'the drop of a player');
+    if (no !== null) this.opts.log(`match: ${this.nameOf(player)} was not dropped: ${no}`);
+    else this.opts.log(`match: this player ${isHostRole(r) ? 'dropped' : 'asked the lobby to drop'} ${this.nameOf(player)} from this game`);
+    return no;
+  }
+
   /** A17 step 7 (design 11.3): this player's own choice, Play or Watch; it counts from the next start. */
   setStance(stance: Stance): void {
     if (!this.lobbyOn || this.closed || this.seriesOver || stance === this.myStance) return;
@@ -4075,7 +4162,9 @@ export class MatchController {
       const words = mismatchWords(this.mismatch.get(p.playerId) ?? []);
       if (words.table) flags.push('table_mismatch');
       if (words.build) flags.push('build_mismatch');
-      if (this.left.has(p.playerId) || prog?.connected === false) flags.push('disconnected');
+      // A18.2: out of the game (dropped, gave up, left, counted out) says OUT, not AWAY: the game no longer waits for them.
+      if (this.lobbyOn && this.phase !== 'lobby' && prog?.status === 'forfeit') flags.push('out');
+      else if (this.left.has(p.playerId) || prog?.connected === false) flags.push('disconnected');
       if (this.phase === 'lobby' && this.loadingIds.includes(p.playerId)) flags.push('loading');
       // B26: Midnight Madness ran on one of this player's balls of this game.
       if (this.phase !== 'lobby' && this.midnightBalls(p.playerId).length > 0) flags.push('midnight');

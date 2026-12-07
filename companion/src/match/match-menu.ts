@@ -104,7 +104,9 @@ export type MenuItemId =
   | 'openTable'
   | `table:${string}`
   // A17.17: one line per player of the next start, by their id: a choose moves them one place up.
-  | `order:${string}`;
+  | `order:${string}`
+  // A18.2: one line per player this person may drop from the game being played, by their id: two chooses drop them.
+  | `drop:${string}`;
 export type MenuVolume = 'voice' | 'theirTable' | 'myTable';
 
 /** What the match host knows that decides the menu's lines. */
@@ -199,6 +201,11 @@ export interface MenuLobby {
    * now (null: it can). Absent, or a lobby's PC that keeps no order: no order lines.
    */
   order?: { players: ReadonlyArray<{ id: string; name: string }>; off: string | null } | null;
+  /**
+   * A18.2 (2026-12-07): the players this person may drop from the game being played (controller.ts`
+   * `LobbyStatus.drop`), and why a drop cannot be asked for now (null: it can). Absent: no drop lines.
+   */
+  drop?: { players: ReadonlyArray<{ id: string; name: string }>; off: string | null } | null;
 }
 
 export interface MenuItem {
@@ -406,6 +413,15 @@ function lobbyItems(f: MenuFacts, l: MenuLobby): MenuItem[] {
   }
   commonItems(f, items, subject);
   if (l.giveUp) items.push({ id: 'giveUp', label: 'Give up this game', value: null, off: null, confirm: 'Choose again to give up this game', subject });
+  // A18.2 (2026-12-07): a line per other player of the game: two chooses take them out of it (the lobby's PC carries
+  // it out, and every PC says who dropped whom). Not the player the lobby's PC can already play on without (below).
+  if (game && l.drop) {
+    for (const p of l.drop.players) {
+      if (l.waitedFor !== null && p.name === l.waitedFor) continue;
+      const who = shortName(p.name, 16);
+      items.push({ id: `drop:${p.id}`, label: `Drop ${who}`, value: null, off: l.drop.off, confirm: `Choose again: ${who} is out of this game`, subject });
+    }
+  }
   if (l.awayQuestion) {
     // The final review (2026-11-28, finding 9): the three answers are the first lines of the menu while the question
     // stands (`awayItems`, above): they were lines 8 to 10, seven presses down in the headset.
@@ -485,6 +501,8 @@ export function menuLobbyOf(
     table?: { name: string | null; off: string | null; endsMatch: boolean } | null;
     /** A17.17: the order of play of the next start (controller.ts `LobbyStatus.order`). */
     order?: { players: ReadonlyArray<{ id: string; name: string }>; off: string | null; kept: boolean } | null;
+    /** A18.2: whom this person may drop from the game being played (controller.ts `LobbyStatus.drop`). */
+    drop?: { players: ReadonlyArray<{ id: string; name: string }>; off: string | null } | null;
   },
   opener: boolean,
 ): MenuLobby {
@@ -503,6 +521,7 @@ export function menuLobbyOf(
     awayQuestion: l.awayQuestion ? { name: l.awayQuestion.name, score: l.awayQuestion.score } : null,
     ...(l.table ? { table: { name: l.table.name, off: l.table.off, endsMatch: l.table.endsMatch } } : {}),
     ...(l.order?.kept ? { order: { players: l.order.players.map((p) => ({ id: p.id, name: p.name })), off: l.order.off } } : {}),
+    ...(l.drop && l.drop.players.length > 0 ? { drop: { players: l.drop.players.map((p) => ({ id: p.id, name: p.name })), off: l.drop.off } } : {}),
   };
 }
 
@@ -537,7 +556,9 @@ export type MenuEffect =
   /** D8.10.4: make this table of this PC's the lobby's table; `about`: the lobby's game key the question was asked in. */
   | { kind: 'pickTable'; path: string; name: string; about: string }
   /** A17.17: this player of the next start goes one place up in the order of play. */
-  | { kind: 'moveUp'; player: string };
+  | { kind: 'moveUp'; player: string }
+  /** A18.2: take this player out of the game being played (asked twice); `about`: the lobby's game key the question was asked in. */
+  | { kind: 'drop'; player: string; about: string };
 
 /**
  * The index of the chosen line among `items`, for the picture of the menu (the first line when the chosen one is
@@ -676,6 +697,7 @@ export function menuPress(state: MenuState, items: readonly MenuItem[], facts: M
       // The menu closes: the table comes up in the headset.
       return { state: MENU_CLOSED, effect: { kind: 'openTable', table: facts.openOffer?.table ?? item.label.replace(/^Open /, '') } };
     default:
+      if (item.id.startsWith('drop:')) return { state: MENU_CLOSED, effect: { kind: 'drop', player: item.id.slice('drop:'.length), about: item.subject ?? '' } };
       if (item.id.startsWith('order:')) {
         // The menu stays open, on the same player's line: it moves up with them once the lobby says the new order.
         return { state: here, effect: { kind: 'moveUp', player: item.id.slice('order:'.length) } };

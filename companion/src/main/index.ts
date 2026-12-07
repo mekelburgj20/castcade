@@ -774,6 +774,7 @@ function registerIpc(
     return mh().answerAway(r.answer, { player: r.player });
   });
   ipcMain.handle(IPC.matchPlayOnWithout, (_e, o: unknown) => mh().playOnWithout(readPlayer(o, 'Play on without')));
+  ipcMain.handle(IPC.matchDropPlayer, (_e, o: unknown) => mh().dropPlayer({ ...readPlayer(o, 'Drop'), ...readAbout(o, 'Drop') }));
   ipcMain.handle(IPC.matchPassTurn, () => mh().passTurn());
   // The review of PR 131: the grant the Match tab's question was about; anything else names no grant and ends nothing.
   ipcMain.handle(IPC.matchEndMyBall, (_e, grantSeq: unknown) => mh().endMyBall(typeof grantSeq === 'number' && Number.isSafeInteger(grantSeq) ? grantSeq : -1));
