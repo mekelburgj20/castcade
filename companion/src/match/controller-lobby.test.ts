@@ -417,3 +417,55 @@ describe("A17 step 7: the controller in a lobby, from one game and one match to 
     expect(await none).toEqual({ kind: 'none' });
   });
 });
+
+describe('A17.17: the order of play on the Match tab and in the menu, from both seats', () => {
+  const ids = (s: Seat): string[] => s.ctl.status().lobby?.order.players.map((p) => p.id) ?? [];
+
+  it('lists who plays the next start; anyone moves anyone up or down; each PC says the new order in its log; the ends of the list and an announced start say why not', async () => {
+    const r = await lobby(['c', 'd']);
+    const { h: H, c: C } = r.seats as { h: Seat; c: Seat };
+    expect(C.ctl.status().lobby?.order).toEqual({
+      players: [
+        { id: 'h', name: 'Owner', me: false },
+        { id: 'c', name: 'Krobs', me: true },
+        { id: 'd', name: 'Dana', me: false },
+      ],
+      off: null,
+      kept: true,
+      fixed: false,
+    });
+    // Krobs moves Dana up: she goes before him.
+    expect(C.ctl.moveInOrder('d', 'up')).toBeNull();
+    await flush();
+    for (const s of [H, C]) expect(ids(s)).toEqual(['h', 'd', 'c']);
+    expect(H.ctl.status().lobby?.order.fixed).toBe(true);
+    expect(H.logs).toContain('match: the order of play is Owner, Dana, Krobs (moved by Krobs)');
+    expect(C.logs).toContain("match: the lobby's order of play is Owner, Dana, Krobs");
+    // The Owner moves himself down.
+    expect(H.ctl.moveInOrder('h', 'down')).toBeNull();
+    await flush();
+    expect(ids(C)).toEqual(['d', 'h', 'c']);
+    expect(C.ctl.status().lobby?.starter).toBe('d');
+    expect(C.ctl.moveInOrder('d', 'up')).toBe('Dana goes first already.');
+    expect(C.ctl.moveInOrder('c', 'down')).toBe('Krobs goes last already.');
+    // A start is announced: the order is said, and cannot change until it is cancelled.
+    expect(C.ctl.requestStart()).toBeNull();
+    await flush();
+    expect(C.ctl.status().lobby?.start?.players).toEqual(['d', 'h', 'c']);
+    expect(C.ctl.status().lobby?.order.off).toBe('A match is starting: cancel the start to change the order.');
+    expect(C.ctl.moveInOrder('c', 'up')).toBe('A match is starting: cancel the start to change the order.');
+  });
+
+  it("a lobby's PC that keeps no order (0.2.51 to 0.2.59): the list is there without a way to change it, and says why", async () => {
+    const r = await lobby(['c']);
+    const { c: C } = r.seats as { c: Seat };
+    const ack = r.clients['c']!.lobby();
+    if (!ack) throw new Error('no lobby');
+    const { order: _gone, ...old } = ack;
+    (C.ctl as unknown as { onLobbyAck(a: unknown): void }).onLobbyAck(old);
+    const o = C.ctl.status().lobby?.order;
+    expect(o).toMatchObject({ kept: false, fixed: false, off: "The lobby's PC runs an older Castcade: whoever presses Start goes first." });
+    expect(o?.players.map((p) => p.id)).toEqual(['h', 'c']);
+    expect(C.ctl.moveInOrder('c', 'up')).toBe("The lobby's PC runs an older Castcade: whoever presses Start goes first.");
+  });
+});

@@ -247,6 +247,31 @@
           "type": "null"
         }
       ]
+    },
+    "orderMove": {
+      "description": "A17.17: a change of the lobby's order of play (`HELLO_ACK.order`), asked by the sender for anyone: `player` goes directly before `before` in `order.ids`, and the order is `fixed` from then on. Up is a member put before the one above; down is the one below put before the member. The host answers with the HELLO_ACK that carries the order, or with REJECT (`unexpected_state`) whose `message` is the sentence the sender is shown (no change while a start is announced). Not about the sender's own facts, unlike the other keys: it rides this message so that a lobby of 0.2.51 to 0.2.59 meets it without a new message type.",
+      "type": "object",
+      "properties": {
+        "player": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "description": "Stable participant id for this match: the ArcAid user id, or a fakeclient label."
+        },
+        "before": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "description": "Stable participant id for this match: the ArcAid user id, or a fakeclient label."
+        }
+      },
+      "required": [
+        "player",
+        "before"
+      ],
+      "additionalProperties": false
     }
   },
   "additionalProperties": false,

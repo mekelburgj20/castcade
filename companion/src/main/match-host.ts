@@ -387,6 +387,11 @@ export interface MatchHost {
   /** A17 step 7 (design 11.3): this person's own choice for the next start, Play or Watch (saved in match.json). */
   setStance(stance: Stance): MatchStatus;
   /**
+   * A17.17 (2026-12-06): move a player of the next start one place up or down in the lobby's order of play (anyone,
+   * for anyone; `lobby.order`). Throws with the sentence when it cannot be done now.
+   */
+  moveInOrder(o: { player: string; dir: 'up' | 'down' }): MatchStatus;
+  /**
    * A17 step 7 (design 11.2): Give up this game: this player's own game ends (FORFEIT); they stay in the lobby and
    * watch. `about` (`lobby.gameKey` at the press): refused when another game is being played by now.
    */
@@ -2934,6 +2939,19 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
         log.info(`match: ${effect.to === 'play' ? 'Play' : 'Watch'} chosen in the menu`);
         api.setStance(effect.to);
         return;
+      case 'moveUp': {
+        // A17.17: the menu stays open on that player's line; a refusal is said under it (the panel's line when it closed).
+        log.info('match: a move up in the order of play chosen in the menu');
+        const no = active?.controller.moveInOrder(effect.player, 'up') ?? null;
+        if (no !== null) {
+          if (menu.open) {
+            menu = { ...menu, confirming: null, note: no };
+            armMenuTimer();
+          } else active?.controller.notify(no);
+        }
+        emit();
+        return;
+      }
       case 'giveUp':
         log.info('match: Give up this game chosen in the menu');
         void api.giveUp().catch(said('Give up this game'));
@@ -4454,6 +4472,15 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
         log.info(`match: this person is set to ${next === 'play' ? 'Play' : 'Watch'} (it counts from the next start${active ? '' : ', and is said at the next join'})`);
       }
       active?.controller.setStance(next);
+      emit();
+      return status();
+    },
+    moveInOrder(o) {
+      const a = active;
+      if (!a) return fail(new Error('No lobby'));
+      const no = a.controller.moveInOrder(o.player, o.dir);
+      if (no !== null) return fail(new Error(no));
+      lastError = null;
       emit();
       return status();
     },

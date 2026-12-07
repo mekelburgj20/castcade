@@ -33,3 +33,11 @@ export function readEndMatch(o: unknown): { everyone: boolean; about: string | n
 
 export const readAbout = (o: unknown, what: string): { about: string | null } => ({ about: text(field(o, 'about'), what) });
 export const readPlayer = (o: unknown, what: string): { player: string | null } => ({ player: text(field(o, 'player'), what) });
+
+/** A17.17: the Match tab's up or down arrow beside a player of the next start's order of play. */
+export function readOrderMove(o: unknown): { player: string; dir: 'up' | 'down' } {
+  const player = text(field(o, 'player'), 'The order of play');
+  const dir = field(o, 'dir');
+  if (player === null || (dir !== 'up' && dir !== 'down')) throw new Error('The order of play: not understood, nothing was changed');
+  return { player, dir };
+}

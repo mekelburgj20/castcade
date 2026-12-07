@@ -64,5 +64,10 @@
  *   No logged message changes shape, so a protocol 6 log and a protocol 7 match's log fold the same way. The engines
  *   still have the lobby as an option (`HostOptions.lobby`, `ClientOptions.lobby`): the companion always sets it; with
  *   it off an engine runs one match as before (the fakeclient, the engine's own tests), on the same version 7.
+ *   A17.17 (2026-12-06, the order of play): HELLO_ACK `order` and PARTICIPANT_UPDATE `orderMove`, both optional and
+ *   never logged, so still 7 by the precedent of `ballEndReady`. A lobby's PC from 0.2.51 to 0.2.59 never says an
+ *   order, and a member on the new build then offers no way to change it (whoever asks goes first, as before); such a
+ *   PC strips `orderMove`, which the new build never sends it. A member from those builds strips `order` and sees who
+ *   goes first in the countdown, as it always did. NEXT_GAME's and MATCH_READY's `playerOrder` keep their shape.
  */
 export const PROTOCOL_VERSION = 7 as const;

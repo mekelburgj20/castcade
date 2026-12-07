@@ -473,6 +473,13 @@ is in the match being played; a **watcher** is a member who is not.
     copy of the table (`noCopy` counts as not set to Play), in the lobby's order: a new match, and an open one
     is ended first. With a match open and without `newMatch`: that match's players who are set to Play and
     here: its next game. The asker goes first when they play.
+  - **The order of play** (A17.17, `HELLO_ACK.order`): the lobby's order of every member, watchers included, a
+    newcomer last. `PARTICIPANT_UPDATE.orderMove {player, before}` (any member, any phase but while a start is
+    announced, else `REJECT` `unexpected_state` with the sentence) puts `player` directly before `before` and makes
+    the order `fixed`. While it is not fixed the rules above stand. Once it is, a new match's players and a next
+    game's are in that order, the asker is not put first (except the starter's `fromTable`, whose game has begun),
+    and the starter is the first in it who is set to Play, here and has the table. Absent `order`: a lobby's PC of
+    0.2.51 to 0.2.59, which keeps none; a member never sends it an `orderMove`.
   - **The starter** (`HELLO_ACK.starter`) is the one member whose own table may ask (`fromTable`: their game
     began on their table, so it is the match's first and they go first): with no match open the first member
     in the lobby's order who is set to Play, here and has the table; with one open the player who went first
@@ -698,6 +705,7 @@ host -> client. The HELLO was accepted; the match is not ready until MATCH_READY
 | `starter` | string (`^[A-Za-z0-9_.:-]+$`) \| null | no | A17: the one member whose Start on their own table asks for a game. Null or absent: nobody is named. |
 | `match` | object \| null | no | A17: the match that is open in the lobby; null or absent: none. A member who joins while one is open is sent its log in MATCH_LOG right after this message, and holds no log of it until the last page. |
 | `start` | object \| null | no | A17: the start that is announced, counting down or waiting; null or absent: none. Each PC in `players` locks its table when it counts down, unless a game runs on it. |
+| `order` | object | no | A17.17: the lobby's order of play. Absent: the lobby's PC keeps no order (a build before A17.17): whoever asks for a start goes first. |
 | `startOff` | string \| null | no | A17: on the one HELLO_ACK that takes an announced start away without starting anything: the sentence that says why ("Krobs cancelled the start."). Absent otherwise. |
 | `stream3dWait` | array of object | yes | I11.4.9: the participants (the host included) whose PC is still making its 3D connection (`PARTICIPANT_UPDATE.stream3dWaitMs`), each with the ms after which the host stops waiting for it. A start from the host's table waits until this is empty, as it waits for `loading`. A duration, not a time. A participant not listed is not waited for: its 3D connection is settled, it has none, or its companion is from before I11.4.9. Defaulted and never logged. |
 | `hostQuit` | object | no | A17 step 8: the last word of a lobby's PC whose Castcade is being closed while the lobby is kept: its owner quit and may be back. The members then say that, in place of the line of a PC that is away for no known reason. Absent in every other HELLO_ACK, the first one after its return included. |
@@ -995,6 +1003,7 @@ client -> host in the lobby: replaces the sender's HELLO `participant.rig` and `
 | `ownGame` | boolean | no | A17: true: a game the match does not own is running on the sender's table (played alone, in the lobby or as a watcher); false: it has ended. |
 | `tableChange` | `"waits_game"` \| `"waits_person"` \| `"offered"` \| `"closing"` \| `"opening"` \| null | no | A17: what the sender's PC is doing about a change of the lobby's table (`TableChange`); null: nothing any more (its table is the lobby's, or it has no copy: `noCopy`). |
 | `pickCopy` | object \| null | no | A17: the sender's open table (`tableName` and `tableHash` as its `game` says them) is its PC's own copy of the lobby's table named `pick`, by the rules that PC finds a copy with (the ROM its table list knows, which `game` does not carry). While the lobby's table has that name and the sender's `game` is that table, the host does not list the sender in `otherTable`. Null: no longer. |
+| `orderMove` | object | no | A17.17: a change of the lobby's order of play (`HELLO_ACK.order`), asked by the sender for anyone: `player` goes directly before `before` in `order.ids`, and the order is `fixed` from then on. Up is a member put before the one above; down is the one below put before the member. The host answers with the HELLO_ACK that carries the order, or with REJECT (`unexpected_state`) whose `message` is the sentence the sender is shown (no change while a start is announced). Not about the sender's own facts, unlike the other keys: it rides this message so that a lobby of 0.2.51 to 0.2.59 meets it without a new message type. |
 
 ### `NEXT_GAME`
 

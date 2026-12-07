@@ -615,6 +615,22 @@ export class ClientMatch {
     return true;
   }
 
+  /**
+   * A17.17: ask the lobby's PC to change the order of play: `player` goes directly before `before` (PARTICIPANT_UPDATE
+   * `orderMove`). Anybody in the lobby may, for anyone. The answer is the order in HELLO_ACK (`roster`), or a REJECT
+   * with the sentence (`reject`). False when nothing was sent (no lobby, not joined, or a lobby's PC that keeps no
+   * order: a build before A17.17, whose last HELLO_ACK had no `order`).
+   */
+  moveInOrder(player: PlayerId, before: PlayerId): boolean {
+    this.assertActive();
+    if (!this.lobbyOn || !this.joined || !this.hostKeepsOrder) return false;
+    this.sendToHost(this.s.build('PARTICIPANT_UPDATE', { orderMove: { player, before } }, this.lobbyIdForWire()));
+    return true;
+  }
+
+  /** A17.17: the lobby's PC said an order of play in its last HELLO_ACK (a build from A17.17 on). */
+  private hostKeepsOrder = false;
+
   /** A17 step 6: take back the start that counts down or waits (START_CANCEL). Anybody in the lobby may. */
   cancelStart(): boolean {
     this.assertActive();
@@ -1157,6 +1173,7 @@ export class ClientMatch {
   private noteLobby(ack: PayloadOf<'HELLO_ACK'>, first: boolean): void {
     const before = this.lobbyAck;
     this.lobbyAck = ack;
+    this.hostKeepsOrder = ack.order !== undefined;
     if (first) {
       this.holdsLog = !ack.match;
       this.catchingUp = ack.match?.matchId ?? null;

@@ -1044,6 +1044,9 @@ with a sentence.
 - a person who starts from the menu or the Match tab goes first in the game that follows, and is the starter after
   it.
 
+Until somebody sets the lobby's order of play (§11.14, A17.17); from then on the order rules all three: the starter
+is the first in it who plays, and every start goes in it, whoever asks.
+
 **Three ways to ask**, and who has which:
 
 - the Match tab's button (**Start match**, **Next game**, **Start a new match**, §11.9): every member;
@@ -1102,7 +1105,8 @@ countdown come off. While a start counts down or waits:
   match** (`START_REQUEST.newMatch`, a button and a menu line of its own, shown when somebody outside the open
   match is set to Play) ends the open match (`MATCH_END`) and starts one with everyone set to Play. With no match
   open every start is a new match. The order: the asker first, then the others as in the last game, or, in a new
-  match, in the order they joined the lobby.
+  match, in the order they joined the lobby. Once somebody has set the order of play (§11.14), every start goes in
+  that order and the asker is not moved to the front.
 - **Who confirmed.** A start with a table that cannot report ball ends is confirmed by the person who asked
   (`START_REQUEST.anyway`), a client included, because the player concerned can end their own balls (End my
   ball); the lobby's PC logs who confirmed. Pass the turn stays with the lobby's PC as well.
@@ -1840,3 +1844,36 @@ four for 14 to 20; both in headsets where it says so):
    starts from the menu. If the owner wants "you start this one from your table" said to a friend, it is one more
    request message and a menu line ("Let Krobs start"); S. *Recommended:* not until somebody asks: the menu's
    Start does the same in one press.
+
+### 11.14 The order of play (A17.17, 2026-12-06)
+
+The owner, after the three-player match night of 2026-12-06: "We need a way to determine the player order before
+starting a match. We should be able to assign who goes first, second, etc by reordering the players in a grid type
+view and pressing like up arrow or down arrow to reorder."
+
+- **The lobby keeps an order of play**: every member once, watchers included (a watcher keeps their place for when
+  they play again), a newcomer last, a member who leaves taken out. The lobby's PC holds it and sends it to everyone
+  in `HELLO_ACK.order` (`ids`, and `fixed`).
+- **Anyone in the lobby moves anyone**, in every phase except while a start is announced (the countdown already
+  names the players in their order; cancel it first). A move is `PARTICIPANT_UPDATE.orderMove {player, before}`:
+  `player` goes directly before `before`. The Match tab's up and down arrows are two such moves; the headset menu's
+  line per player moves that player up one place.
+- **Until the first move nothing changes**: the asker goes first, then the others as in the last game, or, in a new
+  match, in the order they joined (§11.4). **From the first move** (`fixed`) the order rules every start: a new
+  match's players, a next game's order (the open match's players, sorted by it), and the starter (the first in it
+  who plays). A move during a game counts at the next start, never in the game being played. A start from the
+  starter's own table still puts the starter first, because their game has already begun.
+- **It survives between matches** of the lobby by being the lobby's, not a match's; and a restart of the lobby's PC
+  by `match.json`'s lobby part, which keeps it only when it is set (an unset order is the join order, which the
+  members list already keeps).
+- **The screens.** The Match tab shows "Order of play" in the lobby and between games, before the start controls:
+  1st, 2nd, … with each player's name and a ▲ ▼ pair (`cc-seg`), the first's ▲ and the last's ▼ off, and one line
+  under it that says which rule is in force. The headset menu shows a line per player before a start (`1st Owner`,
+  `2nd Krobs`; choose = move up), only with two or more players and only when no game is being played.
+- **Protocol 7 still.** Both keys are optional and never logged; a 0.2.51 to 0.2.59 PC strips them. Opposite a
+  lobby's PC of 0.2.51 to 0.2.59 (no `order` in its `HELLO_ACK`) a new member shows the list without arrows and
+  says "The lobby's PC runs an older Castcade: whoever presses Start goes first." A new lobby's PC never receives a
+  move from an old member, whose players see the order only in the countdown. No fakeclient scenario: the protocol
+  did not change.
+- **Not done.** Moving a player straight to first (the list is at most four long), and the order as a fact of a
+  match rather than the lobby (a match's log keeps `playerOrder` as before).

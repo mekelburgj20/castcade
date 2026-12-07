@@ -537,6 +537,8 @@ export function Match({ state }: { state: CastcadeState }) {
               {/* A17 step 7: the start, asked for by anyone: what a press does, the start that is announced, and how to take it back. */}
               {st.lobby && !st.lobby.over && (st.phase === 'lobby' || st.phase === 'over') && (
                 <>
+                  {/* A17.17 (2026-12-06): who goes first, second, … in the next start, moved up or down by anyone. */}
+                  <LobbyOrder st={st} busy={busy} move={(player, dir) => void run(() => bridge.match.moveInOrder({ player, dir }))} />
                   {st.lobby.start ? (
                     <div className="cc-line">
                       <span className="cc-text">
@@ -1352,6 +1354,67 @@ export function hasControls(st: MatchStatus): boolean {
     !!st.lobby?.giveUp ||
     st.lobby?.end === 'match' ||
     st.lobby?.end === 'everyone'
+  );
+}
+
+/** "1st", "2nd", "3rd", "4th": a place in the order of play. */
+export function ordinal(n: number): string {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return `${n}th`;
+  return `${n}${n % 10 === 1 ? 'st' : n % 10 === 2 ? 'nd' : n % 10 === 3 ? 'rd' : 'th'}`;
+}
+
+/**
+ * A17.17 (2026-12-06, the owner after the three-player night: "We need a way to determine the player order before
+ * starting a match ... reordering the players in a grid type view and pressing like up arrow or down arrow"): the
+ * people who play the next start, in the lobby's order of play, each with an up and a down arrow. Anyone moves
+ * anyone; the lobby's PC says the new order to every PC. Until somebody does, whoever presses Start goes first (the
+ * rule before A17.17), and the line under the list says so. The places are the kit's board (first pink, second cyan);
+ * the arrows a segmented pair (`cc-seg`), quiet beside the lead's Start match. Nothing with fewer than two to order.
+ * A lobby's PC that keeps no order (a build before A17.17) gets the list without arrows and the sentence why.
+ */
+export function LobbyOrder({ st, busy, move }: { st: MatchStatus; busy: boolean; move: (player: string, dir: 'up' | 'down') => void }) {
+  const o = st.lobby?.order;
+  if (!o || o.players.length < 2) return null;
+  const last = o.players.length - 1;
+  return (
+    <div className="cc-order">
+      <table className="cc-table">
+        <thead>
+          <tr>
+            <th className="num">#</th>
+            <th>Order of play</th>
+            <th aria-hidden={!o.kept}>{o.kept ? 'Move' : ''}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {o.players.map((p, i) => (
+            <tr key={p.id}>
+              <td className={`num ${placeClass(i + 1)}`.trim()}>{ordinal(i + 1)}</td>
+              <td>
+                <span className="cc-who" title={p.name}>
+                  {p.name}
+                </span>
+                {p.me ? ' (you)' : ''}
+              </td>
+              <td>
+                {o.kept && (
+                  <span className="cc-seg" role="group" aria-label={`Move ${p.name}`}>
+                    <button type="button" className="cc-seg__opt" disabled={busy || o.off !== null || i === 0} aria-label={`Move ${p.name} up`} title={o.off ?? (i === 0 ? `${p.name} goes first` : `${p.name} goes before ${o.players[i - 1]?.name ?? ''}`)} onClick={() => move(p.id, 'up')}>
+                      ▲
+                    </button>
+                    <button type="button" className="cc-seg__opt" disabled={busy || o.off !== null || i === last} aria-label={`Move ${p.name} down`} title={o.off ?? (i === last ? `${p.name} goes last` : `${p.name} goes after ${o.players[i + 1]?.name ?? ''}`)} onClick={() => move(p.id, 'down')}>
+                      ▼
+                    </button>
+                  </span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <small className="cc-help">{o.off ?? (o.fixed ? 'Every game goes in this order, whoever presses Start. Anyone in the lobby can change it.' : 'Whoever presses Start goes first, then the others in this order. Move a player and every game goes in the order set here.')}</small>
+    </div>
   );
 }
 

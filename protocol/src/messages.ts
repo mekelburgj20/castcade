@@ -179,6 +179,21 @@ const HelloAckLobby = {
     .nullable()
     .optional()
     .describe('A17: the start that is announced, counting down or waiting; null or absent: none. Each PC in `players` locks its table when it counts down, unless a game runs on it.'),
+  // A17.17 (2026-12-06, owner after the three-player night: "We need a way to determine the player order before
+  // starting a match"): optional and never logged, so still protocol 7 by the precedent of `ballEndReady`. A lobby's PC
+  // from 0.2.51 to 0.2.59 never sends it (absent: the order is not kept, and whoever asks for a start goes first); a
+  // member from those builds strips it and sees the order in the countdown's `start.players`, as before.
+  order: z
+    .object({
+      ids: z.array(PlayerId).max(16).describe('Every member once (the watchers too), the first to go first. A newcomer comes last.'),
+      fixed: z
+        .boolean()
+        .describe(
+          "True: somebody set the order (`PARTICIPANT_UPDATE.orderMove`), and every start follows it, whoever asked: a new match takes its players in it, and so does the next game of the open match. False: nobody has yet, and the rule before A17.17 stands: whoever asks for a start goes first, then the others as `ids` has them (the order they joined in, or the last game's order while a match is open).",
+        ),
+    })
+    .optional()
+    .describe("A17.17: the lobby's order of play. Absent: the lobby's PC keeps no order (a build before A17.17): whoever asks for a start goes first."),
   // A17 step 6 (2026-11-25): not in the design's list. A start can go away for a reason only the lobby's PC knows
   // (who cancelled, who set themselves to Watch, which check failed when the countdown ran out), and every panel is
   // to say it; without this key the others could only see that `start` is null again.
@@ -338,6 +353,14 @@ export const ParticipantUpdate = z
       .optional()
       .describe(
         "A17: the sender's open table (`tableName` and `tableHash` as its `game` says them) is its PC's own copy of the lobby's table named `pick`, by the rules that PC finds a copy with (the ROM its table list knows, which `game` does not carry). While the lobby's table has that name and the sender's `game` is that table, the host does not list the sender in `otherTable`. Null: no longer.",
+      ),
+    // A17.17 (2026-12-06): optional, never logged, sent only to a lobby whose HELLO_ACK has `order`. A lobby's PC from
+    // before strips the key and the update changes nothing.
+    orderMove: z
+      .object({ player: PlayerId, before: PlayerId })
+      .optional()
+      .describe(
+        "A17.17: a change of the lobby's order of play (`HELLO_ACK.order`), asked by the sender for anyone: `player` goes directly before `before` in `order.ids`, and the order is `fixed` from then on. Up is a member put before the one above; down is the one below put before the member. The host answers with the HELLO_ACK that carries the order, or with REJECT (`unexpected_state`) whose `message` is the sentence the sender is shown (no change while a start is announced). Not about the sender's own facts, unlike the other keys: it rides this message so that a lobby of 0.2.51 to 0.2.59 meets it without a new message type.",
       ),
   })
   .describe(

@@ -7,6 +7,17 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+### Added
+
+- **The order of play is set before a match** (A17.17; the owner after the three-player night of 2026-12-06: "We
+  need a way to determine the player order before starting a match"). The Match tab lists the players as 1st, 2nd,
+  … with ▲ ▼ to move each one, in the lobby and between games; the headset menu has a line per player that moves
+  them up. Anyone in the lobby can change it, except while a start counts down. Until somebody does, whoever presses
+  Start goes first as before; from then on every start goes in the order set, whoever presses Start, and it stays
+  for every match of the lobby (also after a restart of the lobby's PC). Protocol 7 unchanged: two optional keys
+  (`HELLO_ACK.order`, `PARTICIPANT_UPDATE.orderMove`); opposite a lobby's PC of 0.2.51 to 0.2.59 the list shows
+  without arrows and says why. Design `docs/design/alpha-match.md` §11.14; the check on rigs is A17.17.1.
+
 ## [0.2.59] — 2026-12-06
 
 Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.58, and opposite one of those the table video
