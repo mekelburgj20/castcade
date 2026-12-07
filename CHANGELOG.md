@@ -7,6 +7,24 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+## [0.2.60] — 2026-12-07
+
+Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.59; the order of play rides on two optional keys,
+so it is set only where the lobby's PC is 0.2.60 (an older one shows the list without arrows). Four fixes and two
+features from the three-player VR night of 2026-12-06 (owner, Krobs, ChuckRibbits), one release as the owner asked
+("Let's roll all this in to a single new Castcade build"). Built by the tag: the OpenXR layer **0.10.0** (pipe
+protocol 7; the companion still speaks 6 to a 0.9.x layer), **castcade-video 0.3.1** and **castcade-audio 0.3.1**; the
+hook library (0.6.0) and the recipes are unchanged, so no table is patched again. **VPX must be restarted once** after
+the update, for the layer. The Castcade VPX build for this release is **castcade-vpx df9d3bd** (branch
+`castcade/panasony-f12-nudge`, castcade-vpx#1; zips in `castcade-vpx-deps\dist\castcade-vpx-df9d3bd\`, GL x64):
+Panasony's F12 VR page and VR nudge visual back, and VPX keeping the keyboard in VR; d8b9558 or later on every PC is
+what the backglass and DMD pictures need. Held by unit tests, the helpers' and the layer's own checks, a reproduction
+of the stuck mute on the owner's PC and the fork's build; the checks on rigs are D2.8.6.1, D2.8.7.1, A17.17.1,
+D8.10.6.1, I11.5.2.8 and I11.15.3.1.
+
+Wire / journal: no score parameter or journal change. Match protocol 7 gains the optional `HELLO_ACK.order` and
+`PARTICIPANT_UPDATE.orderMove` (`protocol/SPEC.md`); the layer's panel pipe is protocol 7 (`menu`, `CVP1` `nav`).
+
 ### Added
 
 - **The order of play is set before a match** (A17.17; the owner after the three-player night of 2026-12-06: "We
@@ -27,6 +45,20 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
   protocol 6 to a 0.9.x layer (pointing and the trigger as before, no stick). The match protocol is unchanged.
 
 ### Fixed
+
+- **A Castcade VPX that closed during another player's turn stays muted no more** (D2.8.6, castcade-audio **0.3.1**;
+  Krobs on 2026-12-06: no table sound on Theatre of Magic, then none at all from the Castcade VPX build, even with
+  Castcade closed, while his other VPX played). Castcade mutes a PC's VPX while another player is up; his VPX closed
+  three seconds after the mute, and Windows keeps an app's mute per program file, so every later start began muted and
+  the helper took that for the player's own choice. A held process that exits now leaves a note in the helper's state
+  file, and the next process of that exe is unmuted (and its volume put back) once. `audio-helper/src/leftover.h`,
+  `src/main.cpp`, `tools/leftover_test.cpp`. A PC already stuck from 0.2.59 is unmuted once by hand in Windows' Volume
+  mixer.
+- **The table sound sent is no longer distorted** (D2.8.7; the same night: Krobs' tables reached the others as noise).
+  0.2.58 undid "My table while I play" with a gain of 1 / v² and clipped the result: x100 at 10 %, x4 at 50 %, where
+  the taps already peaked at -0.1 dBFS. VPX's tap follows v (Krobs' 50 % and 10 % turns differ by about 14 dB), so the
+  gain is now 1 / v (at most x10) and a limiter at -1 dBFS replaces the clip; the turn's `audio: table sound tapped`
+  line says how much it took off. `companion/src/media/table-sound-stats.ts` (`createTableLimiter`), `audio-helper.ts`.
 
 - **A watcher sees the player's PuP screen as the player sees it** (I11.5.2.7, castcade-video **0.3.1**; match night
   of 2026-12-06: "when that mode ended, pup video went to some other screen"). A PuP pack draws one screen as several
