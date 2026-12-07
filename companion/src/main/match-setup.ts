@@ -151,6 +151,13 @@ export interface MatchSettings {
    * While a ray is on the panel its trigger does not reach VPX. Off: the menu keys only. Needs layer 0.9.0 in VPX.
    */
   vrPointer: boolean;
+  /**
+   * Score bar (2026-12-07, the owner: "overlay all player's scores on each game's score section of the DMD"): on (the
+   * default), during a match the Castcade VPX build on this PC draws every player's score as a small dot-matrix bar
+   * beside the table's DMD, in the DMD's colour (match/score-bar.ts; the fork's `board` control line). Off: no bar.
+   * Applies live. Needs a Castcade VPX build that says `caps board=1`; any other VPX shows nothing either way.
+   */
+  dmdScores: boolean;
 }
 
 export const DEFAULT_MATCH_SETTINGS: MatchSettings = {
@@ -197,6 +204,8 @@ export const DEFAULT_MATCH_SETTINGS: MatchSettings = {
   changeTablesForMe: true,
   // D8.10.3 (2026-12-04)
   vrPointer: true,
+  // Score bar (2026-12-07)
+  dmdScores: true,
 };
 
 /** D8.1: the current `settingsVersion`; a saved file below it is migrated once at load (`loadMatchSettings`). */
@@ -319,6 +328,8 @@ export function patchMatchSettings(current: MatchSettings, patch: unknown): Matc
   if (typeof p.changeTablesForMe === 'boolean') next.changeTablesForMe = p.changeTablesForMe;
   // D8.10.3: a boolean; anything else keeps the current value.
   if (typeof p.vrPointer === 'boolean') next.vrPointer = p.vrPointer;
+  // Score bar: a boolean; anything else keeps the current value.
+  if (typeof p.dmdScores === 'boolean') next.dmdScores = p.dmdScores;
   return next;
 }
 

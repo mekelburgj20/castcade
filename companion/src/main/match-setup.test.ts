@@ -116,7 +116,7 @@ describe('match setup (A6)', () => {
     expect(readMatchSettings(null)).toEqual(DEFAULT_MATCH_SETTINGS);
     expect(readMatchSettings('not json')).toEqual(DEFAULT_MATCH_SETTINGS);
     const s = patchMatchSettings(DEFAULT_MATCH_SETTINGS, { port: '28000', ballsPerGame: 5, displayName: '  Krobs  ', cueVolume: 140 });
-    expect(s).toEqual({ port: 28000, ballsPerGame: 5, displayName: 'Krobs', cueVolume: 100, theaterDuringMyTurn: 'hidden', spectate: 'theater', previewStereo: 'auto', tableMuteMine: true, tableSendMine: true, tableHearOthers: true, theaterScale: 1, cameraSource: 'layer', cameraEyes: 'one', settingsVersion: 2, cameraView: 'whole', windowDepthM: null, eyeOffsetDeg: [0, 0], softEdge: 0.03, preMatchPlay: 'free', startTableOnHost: false, voiceVolume: 150, othersTableVolume: 100, myTableWhileUp: 100, menuKey: 'Control+Alt+M', menuChooseKey: 'Control+Alt+K', scoreboard: true, scoreboardCorner: 'top-right', scoreboardPlace: null, scoreboardAnchor: 'room', watch3d: 'auto', stance: 'play', changeTablesForMe: true, vrPointer: true });
+    expect(s).toEqual({ port: 28000, ballsPerGame: 5, displayName: 'Krobs', cueVolume: 100, theaterDuringMyTurn: 'hidden', spectate: 'theater', previewStereo: 'auto', tableMuteMine: true, tableSendMine: true, tableHearOthers: true, theaterScale: 1, cameraSource: 'layer', cameraEyes: 'one', settingsVersion: 2, cameraView: 'whole', windowDepthM: null, eyeOffsetDeg: [0, 0], softEdge: 0.03, preMatchPlay: 'free', startTableOnHost: false, voiceVolume: 150, othersTableVolume: 100, myTableWhileUp: 100, menuKey: 'Control+Alt+M', menuChooseKey: 'Control+Alt+K', scoreboard: true, scoreboardCorner: 'top-right', scoreboardPlace: null, scoreboardAnchor: 'room', watch3d: 'auto', stance: 'play', changeTablesForMe: true, vrPointer: true, dmdScores: true });
     // A17 step 3: "Change tables for me": a boolean, on by default; anything else keeps the current value.
     expect(patchMatchSettings(s, { changeTablesForMe: false }).changeTablesForMe).toBe(false);
     expect(patchMatchSettings({ ...s, changeTablesForMe: false }, { changeTablesForMe: 'yes' as never }).changeTablesForMe).toBe(false);
@@ -125,6 +125,12 @@ describe('match setup (A6)', () => {
     expect(patchMatchSettings(s, { vrPointer: false }).vrPointer).toBe(false);
     expect(patchMatchSettings({ ...s, vrPointer: false }, { vrPointer: 1 as never }).vrPointer).toBe(false);
     expect(readMatchSettings(writeMatchSettings({ ...s, vrPointer: false })).vrPointer).toBe(false);
+    // The score bar: scores at the table's DMD, on by default; a boolean only; kept across a save.
+    expect(DEFAULT_MATCH_SETTINGS.dmdScores).toBe(true);
+    expect(patchMatchSettings(s, { dmdScores: false }).dmdScores).toBe(false);
+    expect(patchMatchSettings({ ...s, dmdScores: false }, { dmdScores: 'on' as never }).dmdScores).toBe(false);
+    expect(patchMatchSettings({ ...s, dmdScores: false }, { dmdScores: true }).dmdScores).toBe(true);
+    expect(readMatchSettings(writeMatchSettings({ ...s, dmdScores: false })).dmdScores).toBe(false);
     // A17 step 7: this person's choice for the next start in a lobby: two words, anything else keeps the current one.
     expect(patchMatchSettings(s, { stance: 'watch' }).stance).toBe('watch');
     expect(patchMatchSettings({ ...s, stance: 'watch' }, { stance: 'maybe' as never }).stance).toBe('watch');

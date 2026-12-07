@@ -39,6 +39,7 @@
 import { createServer, type Socket } from 'node:net';
 import { win32 } from 'node:path';
 import { forkExeFor, forkMatchEnv, type ForkLaunch } from '../launch/vpx-launch.js';
+import { BOARD_OFF, parseCaps } from '../match/score-bar.js';
 import { CONTROL_VERSION, QUIET_LOG_MS, Stream3d, parseControlLine, viewWords, type StartWait, type Stream3dStatus, type Watch3dSetting, type Why2d } from '../match/stream3d.js';
 import type { MediaSignal } from '../media/match-media-types.js';
 import type { IceServer } from '../media/media-settings.js';
@@ -200,6 +201,13 @@ export interface MatchStream3d {
   /** I11.4.9: whether the match's first start should wait for this PC's 3D connection, and until when at most. */
   startWait(): StartWait;
   status(): Stream3dView;
+  /**
+   * The score bar (match/score-bar.ts): the `board` line for this PC's VPX, or null to take the bar away. Sent on the
+   * control connection only to a Castcade VPX build that said `caps board=1`, only while this match is the current one,
+   * and only when it differs from what that build was last told; the match's end takes the bar away. Optional: a host
+   * without it (the tests' fakes) never shows one.
+   */
+  setBoard?(line: string | null): void;
   /** What `status()`, `showing3d()`, `away()` or `startWait()` answer changed. */
   onChange(cb: () => void): () => void;
   close(): Promise<void>;
@@ -319,6 +327,26 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
   /** A19: who waits on a started VPX's exit, by the stream port of its start. */
   const exitWaiters = new Set<(streamPort: number) => void>();
   const RING_WHAT = { pup: 'backglass', dmd: 'DMD' } as const;
+  /**
+   * The score bar: the fork on the connection said `caps board=1`; the board line the current match wants shown (null:
+   * none); the line that fork was last told (null: none, or `board off`).
+   */
+  let connBoard = false;
+  let boardWant: string | null = null;
+  let boardTold: string | null = null;
+  const tellBoard = (): void => {
+    if (stopped || !conn || !connSpeaks || !connBoard || boardWant === boardTold) return;
+    if (boardWant === null) {
+      if (conn.send(BOARD_OFF)) info('stream3d: board off told to VPX (the score bar goes away)');
+      boardTold = null;
+      return;
+    }
+    // Logged once a showing (the names are the players' own; the line itself stays out of the log).
+    if (conn.send(boardWant)) {
+      if (boardTold === null) info('stream3d: the match board told to VPX (the score bar at the table DMD; later boards are not logged)');
+      boardTold = boardWant;
+    }
+  };
   /** `pup <token>` then `dmd <token>` (or `… off` when the fork had been told one and the setting is now off). */
   const tellPup = (c: ControlConnection): void => {
     for (const word of ['pup', 'dmd'] as const) {
@@ -485,14 +513,25 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
     },
     line(c, text) {
       if (c === conn) {
-        // A19: `caps <word>…` is the build's own line after its hello (its tokens are never a seventh hello field).
-        const caps = /^caps((?: [a-z][a-z0-9_-]{0,31}){1,16})$/.exec(text.trim());
-        if (caps) {
-          for (const w of (caps[1] ?? '').trim().split(' ')) connCaps.add(w);
+        // `caps …` is the build's own line (never a further hello field; an older Castcade ignores it, rule 13). Two
+        // kinds of token, on one line or on lines of their own: a bare word (A19: `restart`), and `board=1|0` (the
+        // score bar, said after the first `state playing`). A line without `board=` says nothing of the bar.
+        const parts = text.trim().split(/\s+/);
+        if (parts[0] !== 'caps') return machine.forkLine(text);
+        const words = parts.slice(1).filter((w) => /^[a-z][a-z0-9_-]{0,31}$/.test(w));
+        if (words.length) {
+          for (const w of words) connCaps.add(w);
           info(`stream3d: the Castcade VPX build on the control port can: ${[...connCaps].join(', ')}`);
-          return;
         }
-        return machine.forkLine(text);
+        if (parts.slice(1).some((w) => w.startsWith('board='))) {
+          const board = parseCaps(text)?.board === true;
+          // Said once a connection (the fork sends it once, after its first `state playing`).
+          info(board ? 'stream3d: VPX can draw the score bar (caps board=1)' : 'stream3d: VPX draws no score bar (caps board=0: turned off in its ini)');
+          connBoard = board;
+          boardTold = null;
+          tellBoard();
+        }
+        return;
       }
       if (!dropPending(c)) return;
       const l = parseControlLine(text);
@@ -528,6 +567,9 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
       // I11.5.2: a new connection knows no ring yet (a VPX of another version is told nothing at all).
       ringsTold.pup = null;
       ringsTold.dmd = null;
+      // The score bar: a new connection has said nothing of it yet (its `caps` line comes after `state playing`).
+      connBoard = false;
+      boardTold = null;
       connSpeaks = l.version === CONTROL_VERSION;
       connCaps.clear();
       // The VPX of a start that was being watched is up, and a build that was taken for silent is not.
@@ -549,6 +591,8 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
       connPort = null;
       ringsTold.pup = null;
       ringsTold.dmd = null;
+      connBoard = false;
+      boardTold = null;
       connSpeaks = false;
       connCaps.clear();
       // I11.4.12: it reconnects by itself in a moment; what is said of a table without the fork waits that long.
@@ -585,6 +629,9 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
     if (current !== m) return;
     current = null;
     check = null;
+    // The score bar goes with the match (a table left open shows none).
+    boardWant = null;
+    tellBoard();
     const t = tunnel;
     // The fork is called back before the tunnel goes (the `play` travels on the control connection, not the tunnel).
     machine.reset();
@@ -785,6 +832,11 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
             players: Object.entries(st.peers).map(([id, v]) => ({ id, name: names.get(id) ?? id, mode: v.mode, why: v.mode === '2d' ? v.why : null, line: `${names.get(id) ?? id}: ${viewWords(v)}` })),
           };
         },
+        setBoard(line) {
+          if (!mine()) return;
+          boardWant = line;
+          tellBoard();
+        },
         onChange(cb) {
           listeners.add(cb);
           return () => void listeners.delete(cb);
@@ -794,6 +846,7 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
       current = self;
       told = '';
       forkFailed = false;
+      boardWant = null;
       // A fresh match: nothing known of anyone.
       machine.reset();
       machine.setSetting(setting);
