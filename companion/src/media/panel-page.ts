@@ -1488,148 +1488,246 @@ export function panelPageHtml(opts: { vr: boolean }): string {
 <html lang="en"><head><meta charset="utf-8"><title>Castcade match</title>
 <style>${kitCss()}</style>
 <style>
-  /* The Arcaid look (2026-11-25): the kit's tokens and faces (the style above, src/media/aw-kit.ts). Cyan = fine and
-     the player who is up, pink = attention and this player's own ball (the kit's "next up"), red = a problem. Every
-     size is what it was before or larger; the layout is the lobby's (the column, the wrapped line, the menu's window). */
+  /* The Arcaid look (2026-11-25; pushed further on 2026-12-07, the owner after the first menu pictures: "Push the
+     Arcaid theme further"): the kit's tokens and faces (the style above, src/media/aw-kit.ts) on Arcaid's arcade
+     carpet, drawn as a lit machine: the header is a marquee (the display face as neon lettering in a sign with the
+     kit's double neon edge and light bars), the stage and the menu are the kit's slab, the scores one lit board with
+     the chrome pinball beside the player who has the ball, the microphone a lamp. Cyan = fine and the player who is up,
+     pink = attention and this player's own ball (the kit's "next up"), red = a problem. Every size is what it was
+     before or larger; the layout is the lobby's (the column, the wrapped line, the menu's window). Nothing moves but
+     the neon strike of Arcaid's toast and menu, once, as the menu or a question opens (0.36 s, then still): the page is
+     drawn offscreen and sent to the headset as frames. A glow never sits on the letters: lettering that glows has a
+     keyline of the canvas round it first (the first text-shadow), so its contrast is the letters' own. */
   :root { --bg: var(--aw-canvas); --panel: var(--aw-panel); --text: var(--aw-ice); --dim: var(--aw-chrome); --mine: var(--aw-pink);
     --up: var(--aw-cyan); --bad: var(--aw-red); --attn: color-mix(in srgb, var(--aw-pink) 80%, var(--aw-ice));
     /* This player's own ball in the header: the kit's pink pulled toward ice to 7:1 or better on the canvas (the review
-       of PR 144, finding 8; aw-kit.test.ts measures it), with no glow behind the letters. */
-    --mine-ink: color-mix(in srgb, var(--aw-pink) 65%, var(--aw-ice)); --line: color-mix(in srgb, var(--aw-cyan) 28%, transparent); }
+       of PR 144, finding 8; aw-kit.test.ts measures it); its sign's light stays outside the keyline. */
+    --mine-ink: color-mix(in srgb, var(--aw-pink) 65%, var(--aw-ice)); --line: color-mix(in srgb, var(--aw-cyan) 28%, transparent);
+    --keyline: 0 0 0.25vmin var(--aw-canvas), 0 0 0.25vmin var(--aw-canvas);
+    /* The chrome pinball of Arcaid's toast clock, menu rail and tabs: a lit highlight, chrome, gunmetal, a dark edge. */
+    --ball: radial-gradient(circle at 34% 30%, var(--aw-ice), var(--aw-ice) 10%, var(--aw-chrome) 32%, var(--aw-gunmetal) 66%, var(--aw-canvas));
+    /* The logo's double-line triangle as a mask (its shape only: the element's own colour fills it). */
+    --cc-tri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cg fill='none' stroke='black' stroke-linejoin='round'%3E%3Cpolygon points='13.1,3.3 29.3,21.3 5.6,26.4' stroke-width='2'/%3E%3Cpolygon points='14.1,8 24.8,19.9 9.1,23.2' stroke-width='1.1' opacity='.7'/%3E%3C/g%3E%3C/svg%3E"); }
   * { box-sizing: border-box; margin: 0; }
   html, body { height: 100%; background: var(--bg); color: var(--text); overflow: hidden;
     font-family: var(--aw-font-ui); font-weight: 700; -webkit-font-smoothing: antialiased; }
-  html { background-image: radial-gradient(ellipse 70% 60% at 10% 0%, color-mix(in srgb, var(--aw-cyan) 10%, transparent), transparent),
-    radial-gradient(ellipse 70% 60% at 90% 100%, color-mix(in srgb, var(--aw-pink) 10%, transparent), transparent); }
+  html { background-image: radial-gradient(ellipse 70% 60% at 10% 0%, color-mix(in srgb, var(--aw-cyan) 12%, transparent), transparent),
+    radial-gradient(ellipse 70% 60% at 90% 100%, color-mix(in srgb, var(--aw-pink) 12%, transparent), transparent); }
   html, body { background-color: var(--bg); }
   body { background: transparent; }
+  /* Arcaid's arcade carpet (its style plan, decision 5): the kit's four tiles (aw-kit.ts, --cc-carpet) at the strength
+     Arcaid lays them, where every pixel keeps chrome text above 4.5:1; 80 % in the desktop window, as on a phone. */
+  html::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+    background-image: var(--cc-carpet); background-size: 293px, 1013px, 1279px, 1597px; opacity: 0.16; }
+  @media (max-width: 640px) { html::before { background-size: 234px, 810px, 1023px, 1278px; } }
   /* A17 step 9 (2026-11-27): the one column is as wide as the page and no wider. Without this a long line in the
      footer (the lobby's sentences are long) made the column as wide as the sentence: the header slid off centre and
      the scores off the right edge. Seen in the first pictures ever taken of this page (renderer/story). */
   body { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto auto; gap: 1vmin; padding: 1.5vmin; }
-  #head { font-family: var(--aw-font-display); font-weight: 900; font-size: 7.5vmin; line-height: 1.1; letter-spacing: 0.04em; text-align: center; padding: 1vmin 0; }
+  /* The marquee: a sign over the machine. Its ground lit from behind in the tone, the kit's double neon edge, the
+     panel's pink-to-cyan light bar along its top and its bottom, the words as neon tubes (ice, the tone's light round
+     them). Cyan; pink on this player's own ball. */
+  #head { --t: var(--aw-cyan); position: relative; font-family: var(--aw-font-display); font-weight: 900; font-size: 7.5vmin; line-height: 1.1; letter-spacing: 0.04em; text-align: center;
+    padding: 1.3vmin 2.4vmin; border-radius: 1.2vmin; color: var(--aw-ice);
+    background: radial-gradient(ellipse 55% 140% at 50% 50%, color-mix(in srgb, var(--t) 15%, transparent), transparent 72%),
+      linear-gradient(180deg, color-mix(in srgb, var(--t) 7%, var(--aw-canvas)), var(--aw-canvas));
+    box-shadow: inset 0 0 0 0.3vmin color-mix(in srgb, var(--t) 85%, transparent), inset 0 0 0 0.75vmin color-mix(in srgb, var(--aw-canvas) 90%, transparent),
+      inset 0 0 0 0.95vmin color-mix(in srgb, var(--t) 35%, transparent), 0 0 2.4vmin -0.3vmin color-mix(in srgb, var(--t) 70%, transparent);
+    text-shadow: var(--keyline), 0 0 1.4vmin color-mix(in srgb, var(--t) 80%, transparent), 0 0 4vmin color-mix(in srgb, var(--t) 50%, transparent); }
   #head { overflow: hidden; overflow-wrap: anywhere; }
+  #head::before { content: ""; position: absolute; left: 6vmin; right: 6vmin; top: 0; height: 0.5vmin; border-radius: 0.5vmin;
+    background: linear-gradient(90deg, var(--aw-pink), var(--aw-cyan)); box-shadow: 0 0 1.8vmin color-mix(in srgb, var(--aw-cyan) 70%, transparent), 0 0 0.8vmin color-mix(in srgb, var(--aw-pink) 60%, transparent); }
   /* The desktop window is 480 wide: there the header is the kit's UI face, which takes no more lines than before
      (Orbitron, wider, made a long name three lines and took the menu's room). The headset keeps Orbitron. */
   body.desktop #head { font-family: var(--aw-font-ui); font-weight: 700; letter-spacing: 0.02em; }
   #head.mine { color: var(--mine-ink); }
-  #head .sub { font-family: var(--aw-font-ui); font-weight: 700; font-size: 4vmin; letter-spacing: 0.02em; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  /* The stage is the kit's panel: its edge and its top light bar. */
-  #stage { position: relative; min-height: 0; background: var(--panel); border: 0.25vmin solid var(--aw-panel-border); border-radius: 1vmin; overflow: hidden; }
-  #stage::before { content: ""; position: absolute; left: 4vmin; right: 4vmin; top: 0; height: 0.4vmin; border-radius: 0.4vmin; z-index: 1;
-    background: linear-gradient(90deg, var(--aw-pink), var(--aw-cyan)); box-shadow: 0 0 1.6vmin color-mix(in srgb, var(--aw-cyan) 60%, transparent); }
+  #head.mine { --t: var(--aw-pink); }
+  #head .sub { font-family: var(--aw-font-ui); font-weight: 700; font-size: 4vmin; letter-spacing: 0.02em; color: var(--dim); text-shadow: var(--keyline); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The stage is the kit's panel: its edge lit, and its top light bar. */
+  #stage { position: relative; min-height: 0; background: var(--panel); border: 0.25vmin solid color-mix(in srgb, var(--aw-cyan) 45%, transparent); border-radius: 1vmin; overflow: hidden;
+    box-shadow: 0 0 2vmin -0.6vmin color-mix(in srgb, var(--aw-cyan) 55%, transparent); }
+  #stage::before { content: ""; position: absolute; left: 4vmin; right: 4vmin; top: 0; height: 0.5vmin; border-radius: 0.5vmin; z-index: 1;
+    background: linear-gradient(90deg, var(--aw-pink), var(--aw-cyan)); box-shadow: 0 0 1.8vmin color-mix(in srgb, var(--aw-cyan) 70%, transparent); }
   #video { width: 100%; height: 100%; object-fit: contain; display: block; background: var(--aw-canvas); }
-  #idle { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
-    padding: 4vmin; font-size: 4.5vmin; letter-spacing: 0.04em; color: var(--dim); }
-  #strip { display: grid; gap: 0.6vmin; }
-  .row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 2vmin; align-items: baseline; padding: 0.6vmin 1.5vmin;
-    background: var(--panel); border: 0.2vmin solid var(--line); border-radius: 0.8vmin; font-size: 4.8vmin; }
-  /* The player who is up: the kit's current row, its light across the row, and an outline that reads in a headset. */
-  .row.up { outline: 0.5vmin solid var(--up); color: var(--up); background: linear-gradient(90deg, color-mix(in srgb, var(--aw-cyan) 16%, var(--aw-canvas)), var(--aw-canvas)); }
+  #idle { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 2.4vmin; align-items: center; justify-content: center; text-align: center;
+    padding: 4vmin; font-size: 4.5vmin; letter-spacing: 0.06em; color: var(--dim); }
+  /* Arcaid's empty state: the sign switched off, the logo's triangle unlit (over the words, when there are any), on
+     a stage with no picture. */
+  #stage:not(.live) #idle::before { content: ""; flex: none; width: 10vmin; height: 10vmin; background: var(--aw-gunmetal);
+    -webkit-mask: var(--cc-tri) center / contain no-repeat; mask: var(--cc-tri) center / contain no-repeat; }
+  /* The start's countdown on the stage: the number as a lit sign, the words (if any) under it. */
+  #count { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; padding-bottom: 6vmin;
+    font-family: var(--aw-font-display); font-weight: 900; font-size: 30vmin; line-height: 1; font-variant-numeric: tabular-nums; color: var(--aw-ice);
+    text-shadow: 0 0 2vmin color-mix(in srgb, var(--aw-cyan) 85%, transparent), 0 0 7vmin color-mix(in srgb, var(--aw-cyan) 50%, transparent); }
+  #stage.counting #count { display: flex; }
+  #stage.counting #idle { justify-content: flex-end; }
+  #stage.counting #idle::before { display: none; }
+  /* The scores: one lit board, its rows parted by the kit's faint rule (Arcaid's lit tiles: one panel, never a box per
+     row). The player who is up: the lane lit cyan, its neon line, the chrome pinball beside the name, the score glowing. */
+  #strip { position: relative; display: grid; gap: 0; background: var(--panel); border: 0.25vmin solid var(--aw-panel-border); border-radius: 1vmin; overflow: hidden;
+    box-shadow: 0 0 1.6vmin -0.6vmin color-mix(in srgb, var(--aw-cyan) 45%, transparent); }
+  #strip:empty { display: none; }
+  .row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 2vmin; align-items: baseline; padding: 0.7vmin 1.8vmin 0.7vmin 5.6vmin; font-size: 4.8vmin; }
+  .row + .row, #strip > .tally:first-of-type { border-top: 0.2vmin solid var(--aw-divider); }
+  .row.up { color: var(--text); text-shadow: var(--keyline);
+    background: linear-gradient(90deg, color-mix(in srgb, var(--aw-cyan) 42%, transparent), color-mix(in srgb, var(--aw-cyan) 14%, transparent) 60%, color-mix(in srgb, var(--aw-cyan) 4%, transparent));
+    box-shadow: inset 0 0 0 0.35vmin color-mix(in srgb, var(--aw-cyan) 90%, transparent), inset 0 0 2.4vmin color-mix(in srgb, var(--aw-cyan) 22%, transparent); }
+  .row.up::before { content: ""; position: absolute; left: 1.4vmin; top: 50%; width: 3.2vmin; height: 3.2vmin; margin-top: -1.6vmin; border-radius: 50%; background: var(--ball);
+    box-shadow: 0 0.3vmin 0.6vmin color-mix(in srgb, var(--aw-canvas) 85%, transparent), 0 0 1.4vmin color-mix(in srgb, var(--aw-cyan) 80%, transparent); }
   .row .name { display: flex; align-items: baseline; min-width: 0; white-space: nowrap; }
   .row .name .nm { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .row .name .flag, .row .name .note { flex: none; }
-  .row .detail { color: var(--dim); font-size: 3.6vmin; }
+  .row .detail { color: var(--dim); font-size: 3.6vmin; letter-spacing: 0.06em; }
+  .row.up .detail { color: var(--up); }
   .row .score { font-family: var(--aw-font-display); font-weight: 700; font-variant-numeric: tabular-nums; }
+  .row.up .score { font-weight: 900; text-shadow: var(--keyline), 0 0 1.4vmin color-mix(in srgb, var(--aw-cyan) 85%, transparent), 0 0 3.4vmin color-mix(in srgb, var(--aw-cyan) 45%, transparent); }
   .row .flag { color: var(--attn); font-size: 3vmin; letter-spacing: 0.06em; margin-left: 1.5vmin; }
   .row .note { color: var(--dim); font-size: 3vmin; font-weight: 500; margin-left: 1.5vmin; }
-  .tally { padding: 0.2vmin 1.5vmin; color: var(--dim); font-size: 3.4vmin; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  footer { display: flex; gap: 2vmin; align-items: baseline; font-size: 3.8vmin; min-height: 4.5vmin; min-width: 0; }
-  #mic { color: var(--dim); white-space: nowrap; letter-spacing: 0.04em; }
-  #mic.muted, #mic.none { color: var(--bad); }
+  .tally { padding: 0.5vmin 1.8vmin 0.5vmin 5.6vmin; color: var(--dim); font-size: 3.4vmin; letter-spacing: 0.04em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  footer { display: flex; gap: 2vmin; align-items: flex-start; font-size: 3.8vmin; min-height: 4.5vmin; min-width: 0; }
+  /* The microphone is a lamp (the kit's LIVE pill): lit cyan while it is open, red while it is muted or missing. */
+  #mic { --t: var(--aw-cyan); flex: none; display: inline-flex; align-items: center; gap: 1.2vmin; padding: 0.2vmin 1.8vmin; border: 0.25vmin solid var(--t); border-radius: 999px;
+    color: var(--t); white-space: nowrap; letter-spacing: 0.12em; box-shadow: 0 0 1.6vmin -0.2vmin color-mix(in srgb, var(--t) 60%, transparent); }
+  #mic::before { content: ""; flex: none; width: 1.4vmin; height: 1.4vmin; border-radius: 50%; background: var(--t); box-shadow: 0 0 1.2vmin var(--t); }
+  #mic:empty { display: none; }
+  #mic.muted, #mic.none { --t: var(--bad); }
   /* Step 9: the line is read to its end: it wraps (the stage gives the room; the longest lobby sentence is three
      lines in the headset and six in the desktop window), and is cut only past that. It was one line cut with "…",
      which dropped the half of a lobby sentence that says what to do. */
-  #msg { flex: 1; min-width: 0; overflow: hidden; line-height: 1.15; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; }
-  #vid { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #msg { flex: 1; min-width: 0; overflow: hidden; line-height: 1.15; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; padding-top: 0.2vmin; }
+  #vid { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-top: 0.2vmin; }
   #vid:empty { display: none; }
   /* D8.10: the in-game menu covers the stage and the score strip; the header and the footer stay. The Arcaid menu
-     (Arcaid's "The Arcaid menu", G26, admin-ui index.css, and its dialog for a question): the toast family's dark glass
-     slab, the double-line neon edge and the panel's top light bar in the tone (--t: cyan), a heading (the logo's double-line triangle, a tracked-caps label, the line's place in the list), rows with
-     no boxes on a lit rail down the left with one chrome pinball at the chosen line, a fade where more lines wait, a
-     separator, the question as a pink dialog block, the keys as a quiet footer. Sizes are the headset's (vmin). */
+     (Arcaid's "The Arcaid menu", G26, admin-ui index.css, and its dialog for a question), at a cabinet's intensity: the
+     slab of the toast family, opaque, the double-line neon edge glowing in the tone (--t: cyan), the kit's pink-to-cyan
+     light bar along its top; a heading lit like a sign (the logo's pink triangle, the title in the display face as
+     neon, the line's place in the list), a lit rule under it; rows with no boxes on a lit rail down the left, the
+     chosen one a lit lane with the chrome pinball on the rail; the question as Arcaid's confirm pop-up (its own pink
+     slab, the triangle, the line's name as its label, the question as its title); the keys as key caps. Sizes are the
+     headset's (vmin). */
   #menu { display: none; grid-row: 2 / 4; grid-column: 1; position: relative; z-index: 2; --t: var(--aw-cyan);
-    background: linear-gradient(180deg, color-mix(in srgb, var(--aw-cyan) 8%, var(--aw-canvas)), var(--aw-canvas));
-    box-shadow: 0 0 3vmin -0.8vmin color-mix(in srgb, var(--t) 55%, transparent);
-    border-radius: 1.2vmin; padding: 1.4vmin 1.6vmin 1.2vmin; flex-direction: column; gap: 0.4vmin; min-height: 0; overflow: hidden; }
-  /* The neon edge: an outer line and a thinner inner line, as in the logo. */
+    background: radial-gradient(ellipse 80% 45% at 50% 0%, color-mix(in srgb, var(--aw-cyan) 12%, transparent), transparent),
+      linear-gradient(180deg, color-mix(in srgb, var(--aw-cyan) 6%, var(--aw-canvas)), var(--aw-canvas));
+    box-shadow: 0 0 3vmin -0.4vmin color-mix(in srgb, var(--t) 60%, transparent), 0 0 9vmin -2vmin color-mix(in srgb, var(--aw-pink) 35%, transparent);
+    border-radius: 1.2vmin; padding: 1.6vmin 1.6vmin 1.2vmin; flex-direction: column; gap: 0.4vmin; min-height: 0; overflow: hidden; }
+  /* The neon edge: an outer line and a thinner inner line, as in the logo, and the tube's light outside it. */
   #menu::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 3;
-    border: 0.25vmin solid color-mix(in srgb, var(--t) 70%, transparent);
-    box-shadow: inset 0 0 0 0.6vmin color-mix(in srgb, var(--aw-canvas) 90%, transparent), inset 0 0 0 0.85vmin color-mix(in srgb, var(--t) 30%, transparent); }
-  /* The G20 panel's top light bar. */
-  #menu::before { content: ""; position: absolute; left: 4vmin; right: 4vmin; top: 0; height: 0.45vmin; border-radius: 0.4vmin; z-index: 4;
-    background: linear-gradient(90deg, var(--t), color-mix(in srgb, var(--t) 10%, transparent)); box-shadow: 0 0 2vmin color-mix(in srgb, var(--t) 70%, transparent); }
-  /* The heading: triangle, label (a page of the menu names itself there), and which line of how many. */
-  #menuhead { flex: 0 0 auto; display: flex; align-items: center; gap: 1.6vmin; padding: 0.8vmin 1.4vmin 0.4vmin; }
-  #menumark { flex: none; width: 4.6vmin; height: 4.6vmin; overflow: visible; filter: drop-shadow(0 0 0.8vmin var(--t)); }
-  #menumark polygon { fill: none; stroke: var(--t); stroke-linejoin: round; }
-  #menumark .outer { stroke-width: 2; } #menumark .inner { stroke-width: 1.1; opacity: 0.7; }
-  #menutitle { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--aw-font-ui); font-weight: 600;
-    font-size: 3.4vmin; line-height: 1.3; letter-spacing: 0.26em; text-transform: uppercase; color: var(--t); }
+    border: 0.3vmin solid color-mix(in srgb, var(--t) 88%, transparent);
+    box-shadow: inset 0 0 0 0.6vmin color-mix(in srgb, var(--aw-canvas) 90%, transparent), inset 0 0 0 0.85vmin color-mix(in srgb, var(--t) 42%, transparent),
+      inset 0 0 2.4vmin color-mix(in srgb, var(--t) 22%, transparent); }
+  /* The G20 panel's top light bar: the kit's pink to cyan. */
+  #menu::before { content: ""; position: absolute; left: 4vmin; right: 4vmin; top: 0; height: 0.6vmin; border-radius: 0.6vmin; z-index: 4;
+    background: linear-gradient(90deg, var(--aw-pink), var(--aw-cyan)); box-shadow: 0 0 2.4vmin color-mix(in srgb, var(--aw-cyan) 75%, transparent), 0 0 1vmin color-mix(in srgb, var(--aw-pink) 70%, transparent); }
+  /* The heading: triangle, title (a page of the menu names itself there), and which line of how many; a lit rule under. */
+  #menuhead { flex: 0 0 auto; position: relative; display: flex; align-items: center; gap: 1.8vmin; padding: 0.6vmin 1.4vmin 1.4vmin; }
+  #menuhead::after { content: ""; position: absolute; left: 1.4vmin; right: 1.4vmin; bottom: 0; height: 0.3vmin; border-radius: 0.3vmin;
+    background: linear-gradient(90deg, var(--aw-pink), var(--aw-cyan) 50%, color-mix(in srgb, var(--aw-cyan) 10%, transparent)); box-shadow: 0 0 1.2vmin color-mix(in srgb, var(--aw-cyan) 55%, transparent); }
+  #menumark { flex: none; width: 6.4vmin; height: 6.4vmin; overflow: visible; filter: drop-shadow(0 0 0.9vmin var(--aw-pink)); }
+  #menumark polygon, #menuqmark polygon { fill: none; stroke-linejoin: round; }
+  #menumark polygon { stroke: var(--aw-pink); }
+  #menumark .outer, #menuqmark .outer { stroke-width: 2; } #menumark .inner, #menuqmark .inner { stroke-width: 1.1; opacity: 0.7; }
+  #menutitle { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0.8vmin 0; font-family: var(--aw-font-display); font-weight: 900;
+    font-size: 4.8vmin; line-height: 1.2; letter-spacing: 0.1em; text-transform: uppercase; color: var(--aw-ice);
+    text-shadow: var(--keyline), 0 0 1.2vmin color-mix(in srgb, var(--t) 85%, transparent), 0 0 3.2vmin color-mix(in srgb, var(--t) 50%, transparent); }
   #menutitle:empty::before { content: "Castcade menu"; }
-  #menucount { flex: none; font-size: 3vmin; font-weight: 600; letter-spacing: 0.12em; font-variant-numeric: tabular-nums; color: var(--dim); }
+  #menucount { flex: none; font-family: var(--aw-font-display); font-size: 3.4vmin; font-weight: 700; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; color: var(--t);
+    text-shadow: var(--keyline), 0 0 1.2vmin color-mix(in srgb, var(--t) 60%, transparent); }
   #menucount:empty { display: none; }
   #menu.open { display: flex; }
   /* A17 step 9 (2026-11-27): the list is a window onto the lines, and keeps the chosen one in it. A lobby's menu has
      up to thirteen lines where a match's had seven: the lines past the seventh were cut off, and with them the
      question under the list and the keys (seen in the first pictures of this page, renderer/story). */
-  #menuitems { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.4vmin; align-content: start; flex: 1 1 auto; min-height: 0; overflow: hidden; padding: 0.4vmin 0; scroll-padding-block: 7vmin; }
+  #menuitems { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.4vmin; align-content: start; flex: 1 1 auto; min-height: 0; overflow: hidden; padding: 0.8vmin 1.2vmin; scroll-padding-block: 7vmin; }
+  /* The rows' offsetTop is measured in the list (menuEdgeLine compares it with the list's scroll): the list is their
+     offsetParent. It was the menu, whose heading above the list put every row that much lower than it is (2026-12-07). */
+  #menuitems { position: relative; }
   /* More lines out of sight: the list fades out at that edge (and the mark says which way), as Arcaid's menu does. */
   #menu:has(#menudown.on) #menuitems { -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 7vmin), transparent); mask-image: linear-gradient(to bottom, black calc(100% - 7vmin), transparent); }
   #menu:has(#menuup.on) #menuitems { -webkit-mask-image: linear-gradient(to bottom, transparent, black 7vmin); mask-image: linear-gradient(to bottom, transparent, black 7vmin); }
   #menu:has(#menuup.on):has(#menudown.on) #menuitems { -webkit-mask-image: linear-gradient(to bottom, transparent, black 7vmin, black calc(100% - 7vmin), transparent); mask-image: linear-gradient(to bottom, transparent, black 7vmin, black calc(100% - 7vmin), transparent); }
-  .more { flex: 0 0 auto; font-size: 2.8vmin; line-height: 1; font-weight: 600; letter-spacing: 0.16em; text-align: center; color: var(--dim); visibility: hidden; }
+  .more { flex: 0 0 auto; font-size: 2.8vmin; line-height: 1; font-weight: 700; letter-spacing: 0.2em; text-align: center; color: var(--t);
+    text-shadow: var(--keyline), 0 0 1vmin color-mix(in srgb, var(--t) 70%, transparent); visibility: hidden; }
   .more.on { visibility: visible; }
   #head { grid-row: 1; } #stage { grid-row: 2; grid-column: 1; } #strip { grid-row: 3; grid-column: 1; } footer { grid-row: 4; }
   .mi > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .mi .val { flex: none; }
   /* A row: no box of its own; the lit rail runs down its left edge (a piece per row, so the rail is one line), the
      pinball sits on it at the chosen row. */
-  .mi { position: relative; display: flex; justify-content: space-between; align-items: center; gap: 2vmin; padding: 1vmin 2vmin 1vmin 5vmin; border-radius: 0.8vmin;
+  .mi { position: relative; display: flex; justify-content: space-between; align-items: center; gap: 2vmin; padding: 1vmin 2vmin 1vmin 6vmin; border-radius: 0.8vmin;
     font-size: 5vmin; font-weight: 600; line-height: 1.25; color: var(--text); }
-  .mi::after { content: ""; position: absolute; left: 2vmin; width: 0.35vmin; top: -0.25vmin; bottom: -0.25vmin; border-radius: 0.35vmin;
-    background: color-mix(in srgb, var(--t) 18%, transparent); }
+  .mi::after { content: ""; position: absolute; left: 2.4vmin; width: 0.35vmin; top: -0.25vmin; bottom: -0.25vmin; border-radius: 0.35vmin;
+    background: color-mix(in srgb, var(--t) 28%, transparent); }
   .mi:first-child::after { top: 50%; } .mi:last-child::after { bottom: 50%; }
-  .mi:hover { background: color-mix(in srgb, var(--t) 11%, transparent); }
-  /* The chosen line: the tone's light across the row, its thin inset line (Arcaid's focus ring), the chrome pinball on the rail;
-     heavier type than the others. Together they read in a headset where a colour alone would not. */
-  .mi.sel { font-weight: 700; color: var(--text);
-    background: linear-gradient(90deg, color-mix(in srgb, var(--t) 30%, transparent), color-mix(in srgb, var(--t) 8%, transparent) 70%, transparent);
-    box-shadow: inset 0 0 0 0.3vmin color-mix(in srgb, var(--t) 65%, transparent); }
-  .mi.sel::before { content: ""; position: absolute; left: 1.2vmin; top: 50%; width: 2.2vmin; height: 2.2vmin; margin-top: -1.1vmin; border-radius: 50%; z-index: 1;
-    background: radial-gradient(circle at 34% 30%, var(--aw-ice), var(--aw-chrome) 30%, var(--aw-gunmetal) 68%, var(--aw-canvas));
-    box-shadow: 0 0.2vmin 0.5vmin color-mix(in srgb, var(--aw-canvas) 80%, transparent), 0 0 1vmin color-mix(in srgb, var(--t) 60%, transparent); }
+  .mi:hover { background: color-mix(in srgb, var(--t) 12%, transparent); }
+  /* The chosen line, a lit lane: the tone's light across the row, its neon line (Arcaid's focus ring, lit), the rail
+     under it lit, the chrome pinball on the rail; heavier type with its keyline, the value glowing. Together they read
+     in a headset where a colour alone would not. While its question is asked, the lane is the question's pink: the
+     line pressed again is the answer. */
+  .mi.sel { font-weight: 700; color: var(--text); text-shadow: var(--keyline);
+    background: linear-gradient(90deg, color-mix(in srgb, var(--t) 48%, transparent), color-mix(in srgb, var(--t) 16%, transparent) 55%, color-mix(in srgb, var(--t) 6%, transparent));
+    box-shadow: inset 0 0 0 0.3vmin color-mix(in srgb, var(--t) 92%, transparent), inset 0 0 2.4vmin color-mix(in srgb, var(--t) 24%, transparent), 0 0 1.8vmin color-mix(in srgb, var(--t) 50%, transparent); }
+  .mi.sel::after { background: var(--t); box-shadow: 0 0 1vmin var(--t); }
+  .mi.sel::before { content: ""; position: absolute; left: 0.85vmin; top: 50%; width: 3.4vmin; height: 3.4vmin; margin-top: -1.7vmin; border-radius: 50%; z-index: 1;
+    background: var(--ball);
+    box-shadow: 0 0.3vmin 0.6vmin color-mix(in srgb, var(--aw-canvas) 85%, transparent), 0 0 1.6vmin color-mix(in srgb, var(--t) 85%, transparent); }
+  #menu.asking .mi.sel { --t: var(--aw-pink); }
   .mi.off { color: var(--dim); font-weight: 500; }
-  /* A line's state, as Arcaid's menu row caption: tracked caps in the tone. */
-  .mi .val { font-weight: 600; font-size: 4.4vmin; letter-spacing: 0.08em; text-transform: uppercase; font-variant-numeric: tabular-nums; color: var(--t); }
+  /* A line's state, as Arcaid's menu row caption: tracked caps in the tone, glowing on the chosen line. */
+  .mi .val { font-weight: 700; font-size: 4.4vmin; letter-spacing: 0.08em; text-transform: uppercase; font-variant-numeric: tabular-nums; color: var(--t); }
+  .mi.sel .val { text-shadow: var(--keyline), 0 0 1.4vmin color-mix(in srgb, var(--t) 90%, transparent); }
   .mi.off .val { color: var(--dim); }
-  /* The separator under the list, then the question and the keys. Step 9: both keep their own height (a question of two lines
-     ran into the keys under it); the list gives the room. The question is Arcaid's confirm pop-up in small: the tone (pink)
-     block with the logo's triangle, its words in ice. */
-  #menunote { --t: var(--aw-pink); flex: 0 0 auto; position: relative; margin-top: 0.6vmin; padding: 1vmin 1.6vmin 1vmin 8vmin; border-radius: 0.8vmin; font-size: 3.8vmin; font-weight: 600; line-height: 1.2; color: var(--text); min-height: 4.5vmin;
-    background: color-mix(in srgb, var(--t) 14%, transparent); border: 0.2vmin solid color-mix(in srgb, var(--t) 55%, transparent); }
-  #menunote:empty { background: none; border-color: transparent; padding-top: 0; padding-bottom: 0; }
-  #menunote:not(:empty)::before { content: ""; position: absolute; left: 1.8vmin; top: 1.2vmin; width: 4.6vmin; height: 4.6vmin; filter: drop-shadow(0 0 0.8vmin var(--aw-pink));
-    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cg fill='none' stroke='%23FF3D7F' stroke-linejoin='round'%3E%3Cpolygon points='13.1,3.3 29.3,21.3 5.6,26.4' stroke-width='2'/%3E%3Cpolygon points='14.1,8 24.8,19.9 9.1,23.2' stroke-width='1.1' opacity='.7'/%3E%3C/g%3E%3C/svg%3E") center / contain no-repeat; }
-  #menuhint { flex: 0 0 auto; padding: 0.9vmin 1.4vmin 0; font-size: 3vmin; font-weight: 500; color: var(--dim);
+  /* Under the list, the question or the note, then the keys. Step 9: both keep their own height (a question of two
+     lines ran into the keys under it); the list gives the room. A question is Arcaid's confirm pop-up: its own slab
+     in pink (attention), the double neon edge and the light bar in the tone, the logo's triangle beside a tracked-caps
+     label (the chosen line's name), the question as its plain title. Anything else the menu says there is the same
+     block in cyan, without a label. */
+  #menuq { --t: var(--aw-cyan); flex: 0 0 auto; position: relative; display: none; grid-template-columns: 5.6vmin minmax(0, 1fr); column-gap: 1.8vmin; row-gap: 0.4vmin; align-items: start;
+    margin: 0.8vmin 0.4vmin 0; padding: 1.4vmin 2vmin 1.4vmin 1.6vmin; border-radius: 0.9vmin;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--t) 16%, var(--aw-canvas)), color-mix(in srgb, var(--t) 6%, var(--aw-canvas)));
+    box-shadow: 0 0 2.2vmin -0.4vmin color-mix(in srgb, var(--t) 65%, transparent); }
+  #menuq.info, #menuq.ask { display: grid; }
+  #menuq.ask { --t: var(--aw-pink); }
+  #menuq::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    border: 0.25vmin solid color-mix(in srgb, var(--t) 85%, transparent);
+    box-shadow: inset 0 0 0 0.5vmin color-mix(in srgb, var(--aw-canvas) 85%, transparent), inset 0 0 0 0.7vmin color-mix(in srgb, var(--t) 35%, transparent); }
+  #menuq::before { content: ""; position: absolute; left: 3vmin; right: 3vmin; top: 0; height: 0.45vmin; border-radius: 0.45vmin;
+    background: linear-gradient(90deg, var(--t), color-mix(in srgb, var(--t) 10%, transparent)); box-shadow: 0 0 1.6vmin color-mix(in srgb, var(--t) 75%, transparent); }
+  #menuqmark { grid-row: 1 / span 2; grid-column: 1; width: 5.6vmin; height: 5.6vmin; overflow: visible; filter: drop-shadow(0 0 0.8vmin var(--t)); }
+  #menuqmark polygon { stroke: var(--t); }
+  #menuqlabel { grid-column: 2; font-weight: 600; font-size: 3vmin; line-height: 1.3; letter-spacing: 0.24em; text-transform: uppercase; color: var(--t);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  #menuqlabel:empty { display: none; }
+  #menunote { grid-column: 2; font-size: 4vmin; font-weight: 600; line-height: 1.22; color: var(--text); min-width: 0; overflow-wrap: anywhere; }
+  #menuq.info #menunote { align-self: center; min-height: 5.6vmin; display: flex; align-items: center; }
+  /* The keys: Arcaid's quiet footer under a separator, each key a cap. */
+  #menuhint { flex: 0 0 auto; padding: 1vmin 1.4vmin 0; font-size: 3vmin; font-weight: 500; line-height: 1.5; color: var(--dim);
     background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--aw-chrome) 30%, transparent) 12%, color-mix(in srgb, var(--aw-chrome) 30%, transparent) 88%, transparent) top / 100% 0.2vmin no-repeat; }
+  #menuhint kbd { display: inline-block; padding: 0 0.9vmin; margin: 0 0.1vmin; border-radius: 0.5vmin; font-family: var(--aw-font-ui); font-weight: 700; font-size: 2.9vmin; line-height: 1.35;
+    color: var(--aw-ice); background: color-mix(in srgb, var(--aw-cyan) 12%, var(--aw-canvas)); border: 0.2vmin solid color-mix(in srgb, var(--aw-cyan) 50%, transparent);
+    box-shadow: 0 0.3vmin 0 color-mix(in srgb, var(--aw-cyan) 30%, transparent); }
   /* D8.10.3 (2026-12-04): the lines answer a pointer (the headset controllers, a mouse): a volume line has − and +, the
      ▲ / ▼ MORE marks bring the next lines in. D8.10.4: a page of the menu (Change table) names itself in the heading. */
   .mi, .more.on, .mi .adj { cursor: pointer; }
   .more.on:hover { color: var(--text); }
-  /* − and + are Arcaid's chip: the tone on a tinted ground and a line of its own. */
+  /* − and + are Arcaid's chip: the tone on a tinted ground and a line of its own; lit on the chosen line. */
   .mi .adj { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 7vmin; padding: 0 1.4vmin; border-radius: 0.6vmin;
     font-weight: 700; color: var(--t); background: color-mix(in srgb, var(--t) 16%, transparent);
     border: 0.25vmin solid color-mix(in srgb, var(--t) 55%, transparent); }
+  .mi.sel .adj { color: var(--aw-ice); background: color-mix(in srgb, var(--t) 30%, var(--aw-canvas)); border-color: var(--t); box-shadow: 0 0 1.4vmin color-mix(in srgb, var(--t) 60%, transparent); }
   .mi .adj:hover { background: color-mix(in srgb, var(--t) 28%, transparent); border-color: var(--t); }
   .mi .right { display: flex; align-items: center; gap: 1.4vmin; flex: none; }
+  /* Arcaid's neon strike (its toast, menu and dialog), once, as the menu opens and as a question comes up: two
+     flickers, then steady. 0.36 s and still after it; nothing else on the page moves. */
+  @keyframes cc-strike { 0% { opacity: 0; } 8% { opacity: 1; } 14% { opacity: 0.2; } 22% { opacity: 1; } 30% { opacity: 0.45; } 40%, 100% { opacity: 1; } }
+  #menu.open::before, #menu.open::after, #menu.open #menumark, #menuq.ask::before, #menuq.ask::after, #menuq.ask #menuqmark { animation: cc-strike 0.36s linear both; }
+  @media (prefers-reduced-motion: reduce) { #menu.open::before, #menu.open::after, #menu.open #menumark, #menuq.ask::before, #menuq.ask::after, #menuq.ask #menuqmark { animation: none; } }
 </style></head>
 <body class="${opts.vr ? 'vr' : 'desktop'}">
 <div id="head">CASTCADE MATCH</div>
-<div id="stage"><video id="video" autoplay playsinline muted></video><div id="idle"></div></div>
+<div id="stage"><video id="video" autoplay playsinline muted></video><div id="idle"></div><div id="count"></div></div>
 <video id="src" autoplay playsinline muted style="position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none"></video>
 <div id="strip"></div>
-<div id="menu"><div id="menuhead"><svg id="menumark" viewBox="0 0 32 32" aria-hidden="true"><polygon class="outer" points="13.1,3.3 29.3,21.3 5.6,26.4"/><polygon class="inner" points="14.1,8 24.8,19.9 9.1,23.2"/></svg><div id="menutitle"></div><div id="menucount"></div></div><div id="menuup" class="more">▲ MORE</div><div id="menuitems"></div><div id="menudown" class="more">▼ MORE</div><div id="menunote"></div><div id="menuhint"></div></div>
+<div id="menu"><div id="menuhead"><svg id="menumark" viewBox="0 0 32 32" aria-hidden="true"><polygon class="outer" points="13.1,3.3 29.3,21.3 5.6,26.4"/><polygon class="inner" points="14.1,8 24.8,19.9 9.1,23.2"/></svg><div id="menutitle"></div><div id="menucount"></div></div><div id="menuup" class="more">▲ MORE</div><div id="menuitems"></div><div id="menudown" class="more">▼ MORE</div><div id="menuq"><svg id="menuqmark" viewBox="0 0 32 32" aria-hidden="true"><polygon class="outer" points="13.1,3.3 29.3,21.3 5.6,26.4"/><polygon class="inner" points="14.1,8 24.8,19.9 9.1,23.2"/></svg><div id="menuqlabel"></div><div id="menunote"></div></div><div id="menuhint"></div></div>
 <footer><span id="mic"></span><span id="vid"></span><span id="msg"></span></footer>
 <script>
 'use strict';
@@ -1824,6 +1922,10 @@ function render() {
   }
   const hasVideo = !!stream && stream.getVideoTracks().some((t) => t.readyState === 'live' && (who === 'self' || !t.muted));
   $('idle').textContent = bench ? (bench.drawn > 0 && stream ? '' : 'WAITING FOR FRAMES') : stageText(panel, hasVideo, voiceUp());
+  // 2026-12-07: the start's countdown is also the stage's sign (the header says it in words).
+  const counting = !bench && !hasVideo && !!panel && panel.phase === 'idle' && typeof panel.countdown === 'number' && panel.countdown > 0;
+  $('count').textContent = counting ? String(panel.countdown) : '';
+  $('stage').className = counting ? 'counting' : hasVideo ? 'live' : '';
   const strip = $('strip');
   strip.replaceChildren();
   for (const row of panel ? stripRows(panel) : []) {
@@ -1886,8 +1988,31 @@ function render() {
 let menuDrawnKey = '';
 // D8.10.3: the line the mouse was last said to be over (-1: none since the menu was drawn).
 let menuHover = -1;
+// 2026-12-07: a question is on screen. Every question of the menu (match-menu.ts, each line's confirm) is answered by
+// choosing its line again and says so; PanelMenu carries no flag of its own for it, so the words are what tell it
+// from a note (a line that is off, the tables, "The menu changed: nothing was chosen").
+function menuAsking(m) {
+  if (!m || typeof m.note !== 'string' || !/\bChoose again\b/.test(m.note)) return false;
+  const it = m.items[m.index];
+  return !!it && !it.off;
+}
+// 2026-12-07: the keys line with each key as a cap (Ctrl+Alt+M), the words between as they are.
+function hintPieces(hint) {
+  const pieces = [];
+  const re = /(?:Ctrl|Alt|Shift|Win)\+(?:(?:Ctrl|Alt|Shift|Win)\+)*[A-Za-z0-9]+/g;
+  let at = 0;
+  let m;
+  while ((m = re.exec(hint)) !== null) {
+    if (m.index > at) pieces.push({ key: false, text: hint.slice(at, m.index) });
+    pieces.push({ key: true, text: m[0] });
+    at = m.index + m[0].length;
+  }
+  if (at < hint.length) pieces.push({ key: false, text: hint.slice(at) });
+  return pieces;
+}
 function renderMenu() {
-  $('menu').className = menu ? 'open' : '';
+  const asking = menuAsking(menu);
+  $('menu').className = menu ? (asking ? 'open asking' : 'open') : '';
   // A17 step 9: the score strip is under the menu, and the outline of the row of the player who is up showed past the menu's edges.
   const under = $('strip');
   if (under && under.style) under.style.visibility = menu ? 'hidden' : '';
@@ -1929,7 +2054,16 @@ function renderMenu() {
     list.appendChild(el);
   });
   $('menunote').textContent = menu.note || '';
-  $('menuhint').textContent = menu.hint || '';
+  // The question's block: pink, and labelled with the line it is about; a note is the same block in cyan, unlabelled.
+  $('menuq').className = asking ? 'ask' : menu.note ? 'info' : '';
+  $('menuqlabel').textContent = asking ? menu.items[menu.index].label : '';
+  const hint = $('menuhint');
+  hint.replaceChildren();
+  for (const p of hintPieces(menu.hint || '')) {
+    const piece = document.createElement(p.key ? 'kbd' : 'span');
+    piece.textContent = p.text;
+    hint.appendChild(piece);
+  }
   // A17 step 9: the chosen line is in sight, and the list says when there are lines above or below what it shows.
   const sel = list.children[menu.index];
   if (sel && sel.scrollIntoView) sel.scrollIntoView({ block: 'nearest' });

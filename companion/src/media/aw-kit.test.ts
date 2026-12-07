@@ -25,6 +25,14 @@ describe('the kit inside the headset pages', () => {
     expect(css).not.toContain('url("fonts/');
   });
 
+  it('carries the arcade carpet (2026-12-07): its four tiles, verbatim, as one --cc-carpet of svg data URLs', () => {
+    const m = /:root \{ --cc-carpet: (url\([^)]*\)(?:, url\([^)]*\))*); \}/.exec(kitCss());
+    expect(m).not.toBeNull();
+    const tiles = m?.[1]?.match(/url\("data:image\/svg\+xml;base64,([A-Za-z0-9+/=]+)"\)/g) ?? [];
+    expect(tiles).toHaveLength(4);
+    for (const t of tiles) expect(Buffer.from(/base64,([^"]+)/.exec(t)?.[1] ?? '', 'base64').toString('utf8')).toMatch(/^<svg /);
+  });
+
   it('is in the panel (both of its sizes) and in the scoreboard card, before the page`s own style, which draws with its tokens', () => {
     for (const html of [panelPageHtml({ vr: true }), panelPageHtml({ vr: false }), scoreboardPageHtml()]) {
       const kit = html.indexOf(kitCss());
