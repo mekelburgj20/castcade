@@ -16,7 +16,8 @@ changed; step 5 adds one script file beside each table and one in VPX's `scripts
   Popper, Pinball X/Y, Baller Installer, or just the editor).
 - A **ROM table** with a *last game* map. Known good: **Monster Bash** (`mb_106b`), **Medieval Madness**
   (`mm_109c`), **Tales from the Crypt** (`tftc_400`). Classic Williams/Bally WPC, Data East and
-  Sega/Whitestar tables are safe bets. Modern Stern (SAM/SPIKE) tables post nothing in this build. Original
+  Sega/Whitestar tables are safe bets. Stern SAM tables post their scores, and from 0.2.55 a match
+  on one passes its turns on its own; Stern SPIKE tables post nothing. Original
   (non-ROM) tables post nothing before hook 0.5.0 (WORK C1.1); from it, **Patch my tables** also patches the
   JPSalas-style, Scorbit-anchored and ScoreServer originals (recipes B, C, D) and they post live; other
   originals are listed as skipped.
