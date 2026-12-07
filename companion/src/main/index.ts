@@ -70,6 +70,7 @@ import { matchSignalling } from './match-setup.js';
 import { linkFromArgv, linkIsTrusted, looksLikePastedLink, registerLinkProtocol } from './deep-link.js';
 import { askLeave, askQuit, oneAtATime, type QuitAnswer } from './quit-question.js';
 import { createOneStep, type OneStep } from './one-step.js';
+import { createTableReset } from './table-reset.js';
 import { createRecentTables, listKnownTables, listTableFiles } from '../launch/known-tables.js';
 import { createTableHasher } from '../launch/table-hash.js';
 import { createTableObjects, objectsDisagreeLine } from '../launch/table-objects.js';
@@ -774,6 +775,7 @@ function registerIpc(
     return mh().answerAway(r.answer, { player: r.player });
   });
   ipcMain.handle(IPC.matchPlayOnWithout, (_e, o: unknown) => mh().playOnWithout(readPlayer(o, 'Play on without')));
+  ipcMain.handle(IPC.matchDropPlayer, (_e, o: unknown) => mh().dropPlayer({ ...readPlayer(o, 'Drop'), ...readAbout(o, 'Drop') }));
   ipcMain.handle(IPC.matchPassTurn, () => mh().passTurn());
   // The review of PR 131: the grant the Match tab's question was about; anything else names no grant and ends nothing.
   ipcMain.handle(IPC.matchEndMyBall, (_e, grantSeq: unknown) => mh().endMyBall(typeof grantSeq === 'number' && Number.isSafeInteger(grantSeq) ? grantSeq : -1));
@@ -1122,8 +1124,11 @@ async function main(): Promise<void> {
 
   // A6 + C3: the match (host or join by invite). A failure here turns matches off for this run; it never stops the witness.
   let matchHost: MatchHost | null = null;
+  /** A19: the reset of this PC's table at a match start; made with one step below (its fallback rung is one step's). */
+  let tableReset: ReturnType<typeof createTableReset> | null = null;
   if (features.match) try {
     matchHost = createMatchHost({
+      resetTable: () => tableReset ?? undefined,
       // I11.4.15: a host says its table's objects with its fingerprint, so a joining PC can pick a copy 3D works with.
       tableObjects: (vpxPath) => tableObjects.objectsOf(vpxPath),
       // D8.10.4: the headset menu's Change table page: one step's recent tables and its pick (one step is made below).
@@ -1258,6 +1263,16 @@ async function main(): Promise<void> {
         tableInfoName: async (vpxPath) => (await readVpxFacts(nodeFs, vpxPath)).tableInfo.tableName?.trim() || null,
         arcaidBaseUrl: () => store.get().arcaidBaseUrl ?? null,
         log: logger,
+      });
+      // A19: a warm-up game on this PC's table at a match start: the Castcade VPX build's `restart` first, then the
+      // table closed and started again; the game it ends posts no score.
+      const os = oneStep;
+      tableReset = createTableReset({
+        log: logger,
+        dropGame: (why) => host.dropGameForReset?.(why),
+        vpxPid: () => host.status().currentPid ?? null,
+        ...(forkQuit ? { restartFork: (pid: number) => forkQuit.restartFork(pid) } : {}),
+        restartTable: () => os.restartTable(),
       });
       oneStep.onStatus((st) => {
         if (win && !win.isDestroyed()) win.webContents.send(IPC.launchStatusEvent, st);

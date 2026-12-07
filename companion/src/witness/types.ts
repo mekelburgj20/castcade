@@ -400,6 +400,14 @@ export interface Witness {
    */
   highScoreKnown(score: number): boolean | null;
   /**
+   * A19: Castcade is about to end the game on the open table to put it back to its start for a match (owner ruling
+   * 2026-12-07: a game ended by that reset never posts a score). The next game of that VPX that ends by a shutdown
+   * within two minutes is dropped (no capture, no post, not counted as abandoned), and so is a close-time post of that
+   * process in the window. Said in the log. `why`: the reason, for the log; null takes it back (the reset was never
+   * carried out: nothing was asked of VPX, so the game on the table is the player's as before).
+   */
+  dropGameForReset(why: string | null): void;
+  /**
    * A17 step 3: whether the VPX process `pid` is one the witness holds. False from the moment the process watch sees
    * it gone, which is seconds before `status()` lets go of its table (the close-time capture comes between).
    */

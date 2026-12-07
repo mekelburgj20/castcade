@@ -122,7 +122,10 @@ try {
       await size(w, Math.min(h, 900));
       await page('Runtime.evaluate', { expression: 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))', awaitPromise: true });
       await sleep(60);
-      const { data } = await page('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width: w, height: h, scale: 1 } });
+      // Beyond the window only when the page is taller than it: a capture beyond the viewport lays the page out again
+      // and drew a list scrolled by its script (the in-game menu's, which keeps its chosen line in sight) at its top,
+      // so a picture of the menu's last lines showed its first ones (2026-12-07).
+      const { data } = await page('Page.captureScreenshot', { format: 'png', captureBeyondViewport: h > Math.min(h, 900), clip: { x: 0, y: 0, width: w, height: h, scale: 1 } });
       writeFileSync(join(out, `${name}.png`), Buffer.from(data, 'base64'));
       index.push(`${name}.png\t${shot.says}${name.includes('@') ? ` (the window at ${w} x ${h}: what is seen without scrolling)` : ''}`);
       process.stdout.write(`${name}.png ${w}x${h}\n`);

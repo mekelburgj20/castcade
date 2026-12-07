@@ -202,6 +202,14 @@ export interface OneStep {
    * named; when another one is open at the answer, nothing is picked. Throws when none is open.
    */
   pickOpen(about?: string | null, name?: string | null): Promise<MatchStatus>;
+  /**
+   * A19, the fallback rung of a table's reset for a match start: the open table (a warm-up game on it) is closed by
+   * the closer, game or not, and the same file is started again, as for a lobby's table. Ok once the table is closed
+   * and its start has gone out (the match's start then waits for the table to be open, as at any start); not ok, with
+   * the reason in words, when this PC is in no lobby, the witness is not watching, no single VPX is known to hold the
+   * open table, its file is not known, a change of table is under way here, or the table did not close.
+   */
+  restartTable(): Promise<{ ok: boolean; why: string; acted: boolean }>;
   /** A link from outside the app. Never throws: what went wrong is the status's `notice`. */
   openLink(text: string, ctx: { trusted: boolean }): Promise<OneStepStatus>;
   /** A link pasted into the Match tab's Join box: joined at once; throws the sentence the tab shows. */
@@ -1967,6 +1975,26 @@ export function createOneStep(o: OneStepOptions): OneStep {
       if (!match.pickTable || !own) throw new Error("Castcade cannot make this table the lobby's table yet: it is still reading it. Try again in a moment.");
       log.info(`launch: ${open} (open on this PC, in none of Castcade's lists) is picked as the lobby's table`);
       return askPick(own, null, about, null);
+    },
+
+    async restartTable() {
+      const code = match.status().code;
+      if (match.status().role === 'none' || code === null) return { ok: false, why: 'this PC is in no lobby', acted: false };
+      if (unsure()) return { ok: false, why: 'Castcade is not watching VPX on this PC', acted: false };
+      const open = tableOpen();
+      if (open === null) return { ok: false, why: 'no table is open on this PC', acted: false };
+      if (!o.closer) return { ok: false, why: 'Castcade cannot close a table on this PC', acted: false };
+      const pid = processOf(open);
+      if (pid === null) return { ok: false, why: (witness.status().vpxOpen ?? 0) > 1 ? 'more than one VPX is open on this PC' : `Castcade does not know which VPX holds ${open}`, acted: false };
+      const file = witness.status().currentIdentity?.filePath ?? null;
+      if (file === null) return { ok: false, why: `Castcade does not know the file of ${open}`, acted: false };
+      if (swap !== null || out !== null || launch.state === 'starting') return { ok: false, why: 'a change of table is under way on this PC', acted: false };
+      log.info(`launch: ${open} (pid ${pid}) is closed and started again from its file, to put it back to its start for the match`);
+      const r = await o.closer.close(open, pid, () => !stopped && processOf(open) === pid).catch((e: unknown) => ({ state: 'ask' as const, why: describe(e), asked: true }));
+      if (r.state !== 'closed') return { ok: false, why: r.state === 'ask' ? `it did not close (${r.why})` : 'another table was open by then', acted: r.asked };
+      if (stopped || match.status().code !== code) return { ok: false, why: 'this PC left the lobby meanwhile', acted: true };
+      void start({ vpxPath: file, tableId: open }, 'a match start put it back to its start');
+      return { ok: true, why: `${open} was closed and is started again`, acted: true };
     },
 
     async openPick() {

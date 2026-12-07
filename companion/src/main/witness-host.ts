@@ -69,6 +69,8 @@ export interface WitnessHost {
   vpxAlive?(pid: number): boolean;
   /** A17 step 3: a finished game's score against the machine's list, null when there is no list to compare with (`Witness.highScoreKnown`). */
   highScoreKnown?(score: number): boolean | null;
+  /** A19: the game Castcade's reset for a match start ends posts no score (`Witness.dropGameForReset`). */
+  dropGameForReset?(why: string | null): void;
 }
 
 /** A15: what `onEvent` says about an event beside the event itself. */
@@ -288,6 +290,7 @@ export function createWitnessHost(store: SettingsStore, log: Logger, overrides: 
     // A witness that is not watching (paused, or made anew a moment ago) does not know that a process has ended.
     vpxAlive: (pid) => !witness.watching() || witness.holdsVpx(pid),
     highScoreKnown: (score) => witness.highScoreKnown(score),
+    dropGameForReset: (why) => witness.dropGameForReset(why),
     onEvent(listener) {
       eventListeners.add(listener);
       return () => {

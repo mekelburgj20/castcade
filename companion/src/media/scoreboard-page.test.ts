@@ -187,8 +187,10 @@ describe('the corner scoreboard (D8.12)', () => {
     expect(p.el('title').textContent).toBe('GAME 19 · BALL 2 OF 3');
     expect(p.el('rows').children.map((r) => [r.className, ...r.children.map((c) => c.textContent)])).toEqual([
       ['row', '', 'MekelburgJ', '1,234,560'],
-      ['row up', '▶', 'Krobs', '990,000'],
+      // 2026-12-07: the one up is marked by its class: the style draws the chrome pinball in the mark's place (no ▶).
+      ['row up', '', 'Krobs', '990,000'],
     ]);
+    expect(p.html).toMatch(/\.row\.up \.mark::before \{[^}]*border-radius: 50%; background: var\(--ball\);/);
     expect(p.el('tally').textContent).toBe('18 GAMES PLAYED · MekelburgJ 8 · Krobs 10');
     // The next state replaces the rows (never appends to them).
     p.state(state({ game: 19, series, myTurn: true, playerUp: 'owner', players: state().players.map((x) => ({ ...x, isUp: x.id === 'owner' })) }));

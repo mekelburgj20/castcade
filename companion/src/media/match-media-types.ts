@@ -32,8 +32,10 @@ export interface PanelState {
      * mode went up on their table); a flag only. `disconnected` (A18, 2026-11-24): the player is away from the match's
      * control link (their link to the host dropped for longer than the engine's grace, or the match paused for them
      * at their own turn); shown as AWAY. It says nothing about voice or video, which are connections of their own.
+     * `out` (A18.2, 2026-12-07): the player is out of the game being played (dropped by hand or by the drop clock, gave
+     * it up, left the lobby): shown as OUT, in place of AWAY; the game no longer waits for them.
      */
-    flags: Array<'table_mismatch' | 'build_mismatch' | 'disconnected' | 'loading' | 'midnight'>;
+    flags: Array<'table_mismatch' | 'build_mismatch' | 'disconnected' | 'loading' | 'midnight' | 'out'>;
     /**
      * D7.4 (2026-10-31): that player's declared rig (HELLO / lobby update). The headset panel reads it to tell a VR
      * sender's side-by-side preview ("both eyes") from a wide monitor picture. Absent in states made before D7.4.

@@ -128,6 +128,11 @@ ending in `\n`.
 | companion → fork | `watch <host>:<port>` | watch the stream at that address; a second `watch` re-aims (the next player is up) |
 | companion → fork | `play` | come back to the own table |
 | companion → fork | `quit` | close this table and VPX with it (rule 17; fork branch `castcade/quit-line`) |
+| fork → companion | `caps <word>…` | what this build can do beyond this table, as its own line right after `hello` (rule 18); today `caps restart` |
+| companion → fork | `restart` | play this table again from its start in the same VPX (rule 18; A19, fork branch `castcade/restart-line`) |
+| fork → companion | `caps board=1` or `caps board=0` | after the first `state playing` of a connection: whether it draws the score bar (rule 19; fork branch `castcade/score-bar`) |
+| companion → fork | `board 1 ball=<n\|-\|over> p=<name>,<score\|->,<flags\|-> …` | the match scoreboard for the score bar at the table's DMD (rule 19) |
+| companion → fork | `board off` | take the score bar away (rule 19) |
 
 An older fork build ignores `CASTCADE_STREAM=match` (no session: plain VPX), so no control connection ever
 arrives; the companion then treats that PC as having no 3D (§4.2).
@@ -203,6 +208,62 @@ Added with the lobby's table change (A17 step 3, 2026-11-25; `companion/src/laun
     The fork's side is on `castcade/quit-line` only, in no tester zip: until a build with it ships, every fork
     gets the 6 s and then the window. **Not run on a rig yet**: the fork half was compiled, and the companion
     half is tested against a scripted fork.
+
+Added with the reset of warm-up games at a match start (A19, 2026-12-07; `companion/src/main/table-reset.ts`):
+
+18. `restart` stops the fork's table and plays the same table again in the same VPX process, from its start:
+    the fork sets `Player::CS_STOP_PLAY` (the player closes in its own frame loop, so the table's Exit event fires
+    and a ROM table's VPinMAME stops and writes its NVRAM, as at any stop), `Player::OnClose` does not show the
+    editor while a restart is pending, and `VPinball::MainMsgLoop` calls `DoPlay` again once the player is gone.
+    The game that was on the table is gone (the hook's journal says `table_exit`, then `table_loaded`); no coin is
+    inserted and no Start is pressed. The new session connects again and says `hello` (the same stream port: the
+    process's own), `caps restart` and `state playing`, so the companion's answer is "the restarted table said
+    hello on the same port". Of several commands in one read a `restart` is the one acted on (the others are
+    logged, not answered); a `restart` while the table is not playing, or a second one before the first is done,
+    is logged and not acted on; an exit of VPX during a restart cancels it.
+
+    `caps` is a line of its own, never a sixth `hello` field: the companion's `hello` parser takes exactly the
+    fields of rule 9, and a companion from before the line drops a connection whose first line it cannot parse.
+    After a `hello` a companion from before the line hears `caps restart` as an unknown fork line and ignores it.
+    The companion sends `restart` only to the build it would send `quit` to (rule 17's checks: the process
+    Castcade started, whose `hello` names that start's stream port) and only when that connection said
+    `caps restart`; it waits 20 s for the new `hello`, and a restart that does not come back is not closed on top
+    of. A fork from before the line never says `caps restart` and is never sent it: the companion closes the table
+    and starts it again instead (alpha-match.md §11.4, "Warm-up games go back to the start").
+
+    Measured on the owner's rig (2026-12-07, `tools/castcade/restart-test.ps1` in the fork, Attack from Mars
+    `afm_113b`, desktop 960x540): restart line to the new `hello` 1.4 to 1.5 s from playing, 2.8 s from a watch;
+    the same process throughout; five restarts added 79 MB of private memory. Closing the table with the
+    front-end request and starting it again took 6.0 to 6.1 s. **Not run in the headset yet.**
+
+Added with the score bar (the owner, 2026-12-07: every player's score at the table's DMD; companion
+`match/score-bar.ts`, fork `src/castcade/CastcadeBoard.*` and `CastcadeScoreBar.*` on `castcade/score-bar`):
+
+19. **The score bar.** The fork says `caps board=1` (or `caps board=0` when `[Player] CastcadeScoreBar = 0`
+    turns it off) once a connection, after its first `state playing`. A new line, not a seventh `hello` field:
+    an older companion rejects a `hello` of another length, and ignores an unknown line (it logs it once). The
+    companion sends `board` lines only to a fork that said `caps board=1`, only while a match is the current one
+    on this PC, only while the Match tab's "Scores at the table's DMD" is on (the default), and only when the
+    line differs from the last one that connection was told; a game not started yet (`idle`), the end of a
+    series and the end of the match send `board off`, and so does the setting turned off (applied at once). A
+    connection that drops takes the bar away on the fork's side; the next connection is told the board again
+    after its own `caps` line.
+
+    `board 1 ball=<n|-|over> p=<name>,<score|->,<flags|-> p=…`, players in turn order, eight at most. The name
+    is percent-encoded as `encodeURIComponent` does (a space, a comma, an umlaut survive the space-separated
+    line), at most 16 code points before encoding; the fork spells it in its own 5x7 font (Latin-1 and Latin
+    Extended-A letters as their base letter, anything else `?`) and cuts it to the room it has. The score is a
+    decimal integer of at most 19 digits, `-` before the first ball. Flags: `u` the player who is up, `o` out of
+    the game (A18.2), `a` away from the match link (A18); `-` for none; none once a game's result is in
+    (`ball=over`, which the bar shows as GAME OVER). The fork ignores keys and flags it does not know, hides the
+    bar for a version other than 1 (said once in its log), and never answers a `board` line. Like `pup` and
+    `dmd`, `board` lines are taken out of a read before the last command is picked (rule 15).
+
+    What the fork draws, and how it keeps clear of PuP's pictures, is the header of `CastcadeScoreBar.h` on the
+    fork branch: a dot-matrix bar in the table's world, under the DMD flasher or textbox the table draws (over
+    the apron on a table with none in view), in the DMD's colour; never over a captured PuP or B2S backglass,
+    the watched player's backglass or another DMD flasher; `CaptureExternalDMD`, `CapturePUP` and the stream a
+    watcher receives are untouched. Its cost: one quad a frame and a texture upload per board change.
 
 That review found three defects in getting the own game back that the swap test could not see (a lamp's
 second stored state left at the file's value, so the first light sequence after a watched turn switched the

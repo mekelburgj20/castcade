@@ -148,8 +148,8 @@ export type MatchRole = HostRole | ClientRole;
 
 /** A17 step 7: what a lobby's role offers beyond a match's (the engines made with the `lobby` option). */
 export type LobbyHostRole = HostRole &
-  Pick<HostMatch, 'isLobby' | 'requestStart' | 'cancelStart' | 'requestEnd' | 'updateLocal' | 'announcedStart' | 'waitedFor' | 'members' | 'stanceOf' | 'starter' | 'openMatch' | 'table' | 'publicKey' | 'pickTable' | 'tableChanges' | 'tableObjects' | 'order' | 'orderIsFixed' | 'moveInOrder'>;
-export type LobbyClientRole = ClientRole & Pick<ClientMatch, 'isLobby' | 'isJoined' | 'requestStart' | 'cancelStart' | 'requestEnd' | 'updateParticipant' | 'holdsOpenLog' | 'hostAway' | 'pickTable' | 'lastPickSeq' | 'moveInOrder'>;
+  Pick<HostMatch, 'isLobby' | 'requestStart' | 'cancelStart' | 'requestEnd' | 'updateLocal' | 'announcedStart' | 'waitedFor' | 'members' | 'stanceOf' | 'starter' | 'openMatch' | 'table' | 'publicKey' | 'pickTable' | 'tableChanges' | 'tableObjects' | 'order' | 'orderIsFixed' | 'moveInOrder' | 'dropPlayer' | 'dropClock'>;
+export type LobbyClientRole = ClientRole & Pick<ClientMatch, 'isLobby' | 'isJoined' | 'requestStart' | 'cancelStart' | 'requestEnd' | 'updateParticipant' | 'holdsOpenLog' | 'hostAway' | 'pickTable' | 'lastPickSeq' | 'moveInOrder' | 'dropPlayer'>;
 /** A17 step 7: the role is a lobby's (its engine was made with the `lobby` option). */
 export function isLobbyRole(role: MatchRole): boolean {
   return (role as { isLobby?: boolean }).isLobby === true;
@@ -177,7 +177,12 @@ export interface LobbyStatus {
   /** The one member whose Start on their own table asks for a game; null: nobody can. */
   starter: PlayerId | null;
   /** Every member, the lobby's PC first, then in the order they joined. */
-  members: Array<{ id: PlayerId; name: string; rig: ParticipantInfo['rig']; stance: Stance; opener: boolean; me: boolean; starter: boolean; inMatch: boolean; flags: LobbyFlag[]; awaySince: number | null }>;
+  /**
+   * A18.2: `dropAt`: a player of the game being played whose link is down, and when (this PC's clock) the lobby's PC
+   * takes them out of it unless they are back; null: no such clock runs for them. `out`: they are out of the game
+   * being played (dropped, gave up, left, or counted out); false outside a game.
+   */
+  members: Array<{ id: PlayerId; name: string; rig: ParticipantInfo['rig']; stance: Stance; opener: boolean; me: boolean; starter: boolean; inMatch: boolean; flags: LobbyFlag[]; awaySince: number | null; dropAt: number | null; out: boolean }>;
   /** The match that is open: its id, the game, whether one is being played, and its players. Null: none. */
   match: { id: string; game: number; state: 'game' | 'between'; players: PlayerId[] } | null;
   /**
@@ -220,6 +225,13 @@ export interface LobbyStatus {
   end: 'match' | 'everyone' | null;
   /** A player of the game being played may give it up. */
   giveUp: boolean;
+  /**
+   * A18.2 (2026-12-07): the players this person may drop from the game being played (the lobby's PC: any; a player of
+   * it who is not out of it: the others), each with when their drop clock runs out (`dropAt`, this PC's clock; null:
+   * their link is up), and why a drop cannot be asked for now (`off`; null: it can). Null: no game is being played,
+   * or this person may drop nobody (a watcher, a player who is out of it).
+   */
+  drop: { players: Array<{ id: PlayerId; name: string; dropAt: number | null }>; off: string | null } | null;
   /** A client: the lobby's PC is away, since when, and until when this PC goes on trying (null: no limit by time). */
   hostAway: { since: number; until: number | null } | null;
   /** The lobby is over for this PC (it was closed, or its PC did not come back): nothing follows. */
@@ -389,6 +401,14 @@ export interface MatchControllerOptions {
   onNotice?: (sentence: string) => void;
   /** A17 step 7: this player's choice when the controller is made (match.json `stance`); the lobby's word replaces it. */
   stance?: Stance;
+  /**
+   * A19 (2026-12-07, the owner: "What happens in the lobby stays in the lobby until a match begins"): put this PC's
+   * table back to its start, ending the game on it, because a start asks for it (`HELLO_ACK.start.resetting`). The
+   * shell ends the game (never posted anywhere), puts the table back, and calls `done` once: `ok` true when the game
+   * is gone (the table is at its start, or closed and on its way back); false with the sentence for this player when
+   * it could not. Absent: this PC never resets its table (it says `canReset: false`), and a start waits for its game.
+   */
+  resetTable?: (done: (r: { ok: true; how: string } | { ok: false; why: string }) => void) => void;
 }
 
 /**
@@ -626,6 +646,8 @@ export class MatchController {
   private readonly left = new Set<PlayerId>();
   /** A17 step 7 (design 11.9, "AWAY 0:42"): since when this PC has known each member who is away to be away (its own clock). */
   private readonly awayAt = new Map<PlayerId, number>();
+  /** A18.2: when the lobby's PC takes each player whose drop clock runs out of the game (this PC's clock; HELLO_ACK `dropClock`). */
+  private readonly dropAt = new Map<PlayerId, number>();
   /** A18: players in `left` whose media connection was closed too, because it was not up any more: made again at their return. */
   private readonly mediaClosed = new Set<PlayerId>();
   /**
@@ -758,6 +780,13 @@ export class MatchController {
   private tableAskTimer: unknown = null;
   /** The lobby was told that a game the match does not own runs on this table (`ownGame`). */
   private ownGameSaid = false;
+  /**
+   * A19: what the lobby was last told about putting this table back to its start (`canReset`; null: nothing yet), the
+   * reset under way or done for the start that is announced (`running`: the shell is at work; `done`: the game is gone;
+   * `failed`: it could not, and this start waits for the game as before), and the start it belongs to.
+   */
+  private canResetSaid: boolean | null = null;
+  private reset: { state: 'running' | 'done' | 'failed'; start: string } | null = null;
   /** A17 step 10: where this PC stands on its way to the lobby's table, as the lobby was last told, and the sentence for its own panel. */
   private tableChangeSaid: TableChange | null = null;
   private tableChangeLine: string | null = null;
@@ -1916,7 +1945,7 @@ export class MatchController {
     offs.push(h.on('ballEnd', (m) => this.onBallEndMsg(m.from, m.payload.finalScore)));
     offs.push(h.on('turnPassed', (m) => this.onTurnPassed(m.payload)));
     offs.push(h.on('gameOver', (m) => this.onScoreMsg(m.from, m.payload.finalScore)));
-    offs.push(h.on('forfeit', (m) => this.onForfeitMsg(m.payload.player)));
+    offs.push(h.on('forfeit', (m) => this.onForfeitMsg(m.payload.player, m.payload.reason)));
     offs.push(h.on('state', (m) => this.onScoreMsg(m.from, m.payload.score)));
     offs.push(h.on('pause', () => this.onPause()));
     offs.push(h.on('resume', () => this.onResume()));
@@ -1996,7 +2025,7 @@ export class MatchController {
     offs.push(c.on('ballEnd', (m) => this.onBallEndMsg(m.from, m.payload.finalScore)));
     offs.push(c.on('turnPassed', (m) => this.onTurnPassed(m.payload)));
     offs.push(c.on('gameOver', (m) => this.onScoreMsg(m.from, m.payload.finalScore)));
-    offs.push(c.on('forfeit', (m) => this.onForfeitMsg(m.payload.player)));
+    offs.push(c.on('forfeit', (m) => this.onForfeitMsg(m.payload.player, m.payload.reason)));
     offs.push(c.on('state', (m) => this.onScoreMsg(m.from, m.payload.score)));
     offs.push(
       c.on('pause', () => {
@@ -2553,12 +2582,34 @@ export class MatchController {
   }
 
   /** A FORFEIT in the log. This player's own, when it was not their press (Play on without them, a clock): their table game is spent. */
-  private onForfeitMsg(player: PlayerId): void {
+  private onForfeitMsg(player: PlayerId, reason = ''): void {
     if (player === this.localId && !this.replaying()) {
       this.spendForfeitedGame();
       // The lobby hears of the game that is still on this table now, not at its next word.
       this.syncOwnGame();
     }
+    // A18.2 (2026-12-07): every PC writes who is out of the game and why in its log; a drop ("dropped by MekelburgJ",
+    // "no link for 30 seconds") is also said on the panel's line for a while. A Give up, a Leave and Play on without
+    // them have their own lines already.
+    if (this.lobbyOn && !this.replaying()) {
+      const why = reason.trim();
+      const mine = player === this.localId;
+      this.opts.log(`match: ${mine ? 'this player is' : `${this.nameOf(player)} is`} out of this game${why ? ` (${why})` : ''}`);
+      if (/^(dropped by |no link for )/.test(why)) {
+        if (!mine) {
+          this.flash(`${this.nameOf(player)} is out of this game: ${why}.`);
+          return;
+        }
+        // This player's own: the panel's line keeps saying what to do about the game still on the table (GIVEN_UP_*);
+        // the Match tab hears why.
+        try {
+          this.opts.onNotice?.(`You are out of this game: ${why}.`);
+        } catch {
+          /* the shell's own business */
+        }
+      }
+    }
+    if (player === this.localId && !this.replaying()) this.myGameOver = true;
     this.push();
   }
 
@@ -2976,6 +3027,16 @@ export class MatchController {
       this.closeDeadMedia(id);
     }
     for (const id of [...this.awayAt.keys()]) if (!away.has(id)) this.awayAt.delete(id);
+    // A18.2: whose drop clock runs, as a time on this PC's clock (a duration on the wire: the clocks need not agree).
+    const clock = new Map((ack.dropClock ?? []).map((x) => [x.playerId, x.leftMs]));
+    for (const id of [...this.dropAt.keys()]) if (!clock.has(id)) this.dropAt.delete(id);
+    for (const [id, leftMs] of clock) {
+      const at = this.opts.now() + leftMs;
+      const was = this.dropAt.get(id);
+      // The same clock said again: kept as first heard (a second's rounding is not a change of the row).
+      if (was === undefined || Math.abs(was - at) > 2_000) this.dropAt.set(id, at);
+      if (was === undefined) this.opts.log(`match: ${this.nameOf(id)} is away: out of this game in ${Math.ceil(leftMs / 1000)} s unless back`);
+    }
     for (const id of [...this.left]) {
       if (away.has(id)) continue;
       this.left.delete(id);
@@ -2991,9 +3052,92 @@ export class MatchController {
     // start that was taken away again leaves it a game of this player's own (A12's rule).
     if (this.tableAsk === 'asked' && s !== null && s.players[0] === me) this.settleTableAsk('match', null);
     else if (this.tableAsk === 'match' && s === null && (this.phase === 'lobby' || this.phase === 'over')) this.settleTableAsk('own', null);
+    this.syncReset();
     this.syncOwnGame();
     this.syncLobbyLock();
     this.push();
+  }
+
+  /**
+   * A19 (2026-12-07, the owner: "What happens in the lobby stays in the lobby until a match begins"): a start that
+   * waits for the game on this table asks for the table back at its start (`start.resetting` names this player). The
+   * shell ends the game (posted nowhere) and puts the table back (`MatchControllerOptions.resetTable`); this player is
+   * told on the panel's line and the Match tab, and the table stays locked from then until the start begins or is gone,
+   * so that no new game of their own begins on it in between. Once per start. Also says `canReset` to the lobby.
+   */
+  private syncReset(): void {
+    if (!this.lobbyOn || this.closed) return;
+    const s = this.ack?.start ?? null;
+    const me = this.localId;
+    const key = s === null ? null : `${s.by}|${s.newMatch ? 'new' : 'next'}`;
+    // What is left of a reset of a start that is gone (a reset still at work is let finish: its answer clears it).
+    if (this.reset !== null && this.reset.state !== 'running' && (key === null || this.reset.start !== key || !s?.players.includes(me))) this.reset = null;
+    this.syncCanReset();
+    if (s === null || key === null || this.reset !== null || !this.opts.resetTable) return;
+    if (s.waitsFor !== 'own_games' || !(s.resetting ?? []).includes(me) || !s.players.includes(me)) return;
+    this.reset = { state: 'running', start: key };
+    this.opts.log("match: the start asks for this table back at its start: the game on it is ended by Castcade and is posted nowhere (what happens in the lobby stays in the lobby)");
+    this.flash('Starting the match: your table is going back to its start. The game on it does not count.');
+    this.syncLobbyLock();
+    const resetTable = this.opts.resetTable;
+    let answered = false;
+    const answer = (r: { ok: true; how: string } | { ok: false; why: string }): void => {
+      if (answered) return;
+      answered = true;
+      // (Never inside the call that asked: the answer says things to the lobby, which says the lobby again.)
+      this.opts.setTimeout(() => this.afterReset(key, r), 0);
+    };
+    try {
+      resetTable(answer);
+    } catch (e) {
+      answer({ ok: false, why: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  /** A19: the shell's answer to a reset of this table (`syncReset`). */
+  private afterReset(key: string, r: { ok: true; how: string } | { ok: false; why: string }): void {
+    if (this.closed) return;
+    const mine = this.reset !== null && this.reset.start === key;
+    if (r.ok) {
+      // The game is gone whatever became of the start meanwhile: Castcade ended it.
+      this.tableGameRunning = false;
+      if (mine) this.reset = { state: 'done', start: key };
+      this.opts.log(`match: this table is back at its start (${r.how}); no game of this player's own runs on it`);
+    } else {
+      if (mine) this.reset = { state: 'failed', start: key };
+      this.opts.log(`match: this table could not go back to its start: ${r.why}`);
+      if (mine) this.flash(`Your table could not go back to its start (${r.why}). The match starts once the game on it has ended.`);
+    }
+    // A start that went away meanwhile leaves nothing to hold.
+    const s = this.ack?.start ?? null;
+    if (this.reset !== null && this.reset.state !== 'running' && (s === null || `${s.by}|${s.newMatch ? 'new' : 'next'}` !== this.reset.start)) this.reset = null;
+    this.syncCanReset();
+    this.syncOwnGame();
+    this.syncLobbyLock();
+    this.push();
+  }
+
+  /**
+   * A19: the lobby is told whether this PC can put its table back to its start (`canReset`): it can when the shell
+   * gave it the means, except for the rest of a start for which it just could not. Never said before there is a
+   * reason (a lobby's PC that never hears it takes it as no).
+   */
+  private syncCanReset(): void {
+    if (!this.lobbyOn || this.closed) return;
+    const want = this.opts.resetTable !== undefined && this.reset?.state !== 'failed';
+    if (want === this.canResetSaid || (this.canResetSaid === null && !want)) return;
+    const r = this.role;
+    try {
+      if (isHostRole(r)) (r as LobbyHostRole).updateLocal({ canReset: want });
+      else {
+        if (!(r as LobbyClientRole).isJoined) return;
+        (r as LobbyClientRole).updateParticipant({ canReset: want });
+      }
+    } catch (e) {
+      this.opts.log(`match: the lobby was not told whether this table can go back to its start: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    this.canResetSaid = want;
   }
 
   /** The lobby as its PC would say it now, read from the engine (before its first `lobby` event). */
@@ -3022,6 +3166,7 @@ export class MatchController {
       ballsPerGame: this.opts.ballsPerGame ?? null,
       starter: h.starter(),
       order: { ids: h.order(), fixed: h.orderIsFixed },
+      dropClock: h.dropClock(),
       match: h.openMatch(),
       start: h.announcedStart(),
     };
@@ -3334,6 +3479,9 @@ export class MatchController {
     // Before the countdown's rule: this table stays locked through a countdown too, whatever runs on it.
     if (this.tableKept()) return true;
     const s = a?.start ?? null;
+    // A19: the table is going back to its start for this start, or is back: it stays as it is until the start begins
+    // or is gone (no game of this player's own may begin on it meanwhile; it would be ended again).
+    if (this.reset !== null && this.reset.state !== 'failed' && s !== null && s.players.includes(me)) return true;
     if (s !== null && s.waitsFor === null && s.players.includes(me)) return !ownRunning;
     return false;
   }
@@ -3572,8 +3720,22 @@ export class MatchController {
         if (wanted !== null && open !== null && open !== wanted) return `${by} ${what} once ${this.namesOf(on)} ${on[0] === me ? 'have' : 'has'} ${wanted} open (${open} is open there)`;
         return `${by} ${what} once ${this.namesOf(on)} ${many || on[0] === me ? 'have' : 'has'} the lobby's table open (another table is open there)`;
       }
-      case 'own_games':
-        return `${by} ${what} once the game on ${whose} table${many ? 's' : ''} has ended`;
+      case 'own_games': {
+        // A19: the tables the start asked back to their start (`resetting`), and the games it waits for as before:
+        // a PC that cannot, one whose table did not go back in time or could not (`notReset`).
+        const back = on.filter((id) => (s.resetting ?? []).includes(id));
+        if (back.length === 0 && (s.notReset ?? []).length === 0) return `${by} ${what} once the game on ${whose} table${many ? 's' : ''} has ended`;
+        const rest = on.filter((id) => !back.includes(id));
+        const late = rest.filter((id) => (s.notReset ?? []).includes(id));
+        const whoseOf = (ids: readonly PlayerId[]): string => ids.map((id) => (id === me ? 'your' : possessive(this.nameOf(id)))).join(', ');
+        const parts: string[] = [];
+        if (back.length > 0) parts.push(`${whoseOf(back)} table${back.length > 1 ? 's are' : ' is'} back at the start (Castcade ends the game on ${back.length > 1 ? 'them' : 'it'}: it does not count)`);
+        if (rest.length > 0) {
+          const note = late.length === 0 ? '' : ` (${whoseOf(late)} table${late.length > 1 ? 's' : ''} could not go back to the start in time)`;
+          parts.push(`the game on ${whoseOf(rest)} table${rest.length > 1 ? 's' : ''} has ended${note}`);
+        }
+        return `${by} ${what} once ${parts.join(', and once ')}`;
+      }
       default:
         // I11.4.9's words: for whose connection, for how long at most, and what a second press costs.
         return `${by} ${what} once ${this.wait3dWords(on)} is up (${Math.round(this.holdMs() / 1000)} s at most; started without it, the first turn may be the 2D video)`;
@@ -3674,9 +3836,24 @@ export class MatchController {
       if (way === 'waits_person') flags.push('close_table');
       else if (way === 'offered') flags.push('asked');
       else if (way === 'closing' || way === 'opening') flags.push('changing');
-      return { id, name: p.displayName, rig: p.rig, stance: id === me ? this.myStance : (stanceOf.get(id) ?? 'play'), opener: id === this.hostId, me: id === me, starter: starter === id, inMatch: match?.players.includes(id) ?? false, flags, awaySince: flags.includes('away') ? (this.awayAt.get(id) ?? null) : null };
+      const out = (this.phase === 'playing' || this.phase === 'paused') && this.role.state.players[id]?.status === 'forfeit';
+      return { id, name: p.displayName, rig: p.rig, stance: id === me ? this.myStance : (stanceOf.get(id) ?? 'play'), opener: id === this.hostId, me: id === me, starter: starter === id, inMatch: match?.players.includes(id) ?? false, flags, awaySince: flags.includes('away') ? (this.awayAt.get(id) ?? null) : null, dropAt: out ? null : (this.dropAt.get(id) ?? null), out };
     });
     const game = this.phase === 'playing' || this.phase === 'paused';
+    // A18.2: whom this person may drop from the game being played, and why not now.
+    const stg = this.role.state;
+    const mineNow = stg.players[me];
+    const mayDrop = game && (isHostRole(r) || (mineNow !== undefined && mineNow.status !== 'forfeit'));
+    let dropOff: string | null = null;
+    if (this.seriesOver) dropOff = 'The lobby is closed.';
+    else if (this.hostIsAway) dropOff = "The lobby's PC is away.";
+    else if (!isHostRole(r) && a?.dropClock === undefined) dropOff = "The lobby's PC runs an older Castcade: it cannot drop a player.";
+    const drop = mayDrop
+      ? {
+          players: stg.playerOrder.filter((id) => id !== me && stg.players[id]?.status === 'playing').map((id) => ({ id, name: this.nameOf(id), dropAt: this.dropAt.get(id) ?? null })),
+          off: dropOff,
+        }
+      : null;
     const between = this.phase === 'over' && match !== null;
     const s = a?.start ?? null;
     const players = this.wouldPlay(between);
@@ -3752,6 +3929,7 @@ export class MatchController {
           : null,
       end: this.seriesOver || this.hostIsAway ? null : between ? 'match' : game && isHostRole(r) ? 'everyone' : null,
       giveUp: game && this.inPlay() && !this.myGameDone(),
+      drop,
       hostAway: this.hostIsAway && !isHostRole(r) ? (r as LobbyClientRole).hostAway() : null,
       over: this.seriesOver,
       lastMatch: this.lastMatch && match === null ? { ...this.lastMatch, standing: this.lastMatch.standing.map((x) => ({ ...x })) } : null,
@@ -3983,6 +4161,30 @@ export class MatchController {
     return no;
   }
 
+  /**
+   * A18.2 (2026-12-07, the owner: "The other players or the lobby host should be able to manually drop player -
+   * mid-match"): take `player` out of the game being played (the Match tab's Drop, the menu's line, each after a
+   * second press). The lobby's PC does it at once; a player asks the lobby's PC, which carries it out as its own
+   * FORFEIT. Null: done or asked (the FORFEIT in the log says it on every PC, or a refusal comes as a notice); a
+   * sentence: not, and why.
+   */
+  dropPlayer(player: PlayerId): string | null {
+    if (!this.lobbyOn || this.closed || this.seriesOver) return 'There is no lobby';
+    const d = this.lobbyStatus()?.drop ?? null;
+    if (!d) return 'No game is being played that you can drop a player from.';
+    if (d.off !== null) return d.off;
+    if (!d.players.some((p) => p.id === player)) return `${this.nameOf(player)} is not playing this game any more.`;
+    const r = this.role;
+    let no: string | null = 'The player could not be dropped';
+    this.call(() => {
+      if (isHostRole(r)) no = (r as LobbyHostRole).dropPlayer(player, r.localId);
+      else no = (r as LobbyClientRole).dropPlayer(player) ? null : 'This PC is not in the lobby yet';
+    }, 'the drop of a player');
+    if (no !== null) this.opts.log(`match: ${this.nameOf(player)} was not dropped: ${no}`);
+    else this.opts.log(`match: this player ${isHostRole(r) ? 'dropped' : 'asked the lobby to drop'} ${this.nameOf(player)} from this game`);
+    return no;
+  }
+
   /** A17 step 7 (design 11.3): this player's own choice, Play or Watch; it counts from the next start. */
   setStance(stance: Stance): void {
     if (!this.lobbyOn || this.closed || this.seriesOver || stance === this.myStance) return;
@@ -4075,7 +4277,9 @@ export class MatchController {
       const words = mismatchWords(this.mismatch.get(p.playerId) ?? []);
       if (words.table) flags.push('table_mismatch');
       if (words.build) flags.push('build_mismatch');
-      if (this.left.has(p.playerId) || prog?.connected === false) flags.push('disconnected');
+      // A18.2: out of the game (dropped, gave up, left, counted out) says OUT, not AWAY: the game no longer waits for them.
+      if (this.lobbyOn && this.phase !== 'lobby' && prog?.status === 'forfeit') flags.push('out');
+      else if (this.left.has(p.playerId) || prog?.connected === false) flags.push('disconnected');
       if (this.phase === 'lobby' && this.loadingIds.includes(p.playerId)) flags.push('loading');
       // B26: Midnight Madness ran on one of this player's balls of this game.
       if (this.phase !== 'lobby' && this.midnightBalls(p.playerId).length > 0) flags.push('midnight');

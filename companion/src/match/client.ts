@@ -377,6 +377,8 @@ export class ClientMatch {
   /** A17: what the host was last told about a copy of the lobby's table on this PC, and a game of its own; undefined = never said. */
   private saidNoCopy: boolean | undefined;
   private saidOwnGame: boolean | undefined;
+  /** A19: what the host was last told about this PC putting its table back to its start (`canReset`); undefined = never said. */
+  private saidCanReset: boolean | undefined;
   /** A17 step 10: what this client last said of its way to the lobby's table (`PARTICIPANT_UPDATE.tableChange`). */
   private saidTableChange: TableChangeState | null | undefined;
   /** A17 step 10: what this client last said of its open table being its copy of the lobby's table (`PARTICIPANT_UPDATE.pickCopy`). */
@@ -631,6 +633,22 @@ export class ClientMatch {
   /** A17.17: the lobby's PC said an order of play in its last HELLO_ACK (a build from A17.17 on). */
   private hostKeepsOrder = false;
 
+  /**
+   * A18.2 (2026-12-07): ask the lobby's PC to take `player` out of the game being played (PARTICIPANT_UPDATE
+   * `dropPlayer`). A player of that game may, for another player of it. The answer is the FORFEIT in the log
+   * (`forfeit`), or a REJECT with the sentence (`reject`). False when nothing was sent (no lobby, not joined, or a
+   * lobby's PC from before A18.2, whose last HELLO_ACK had no `dropClock`).
+   */
+  dropPlayer(player: PlayerId): boolean {
+    this.assertActive();
+    if (!this.lobbyOn || !this.joined || !this.hostTakesDrops) return false;
+    this.sendToHost(this.s.build('PARTICIPANT_UPDATE', { dropPlayer: player }, this.lobbyIdForWire()));
+    return true;
+  }
+
+  /** A18.2: the lobby's PC said `dropClock` in its last HELLO_ACK (a build from A18.2 on). */
+  private hostTakesDrops = false;
+
   /** A17 step 6: take back the start that counts down or waits (START_CANCEL). Anybody in the lobby may. */
   cancelStart(): boolean {
     this.assertActive();
@@ -762,7 +780,7 @@ export class ClientMatch {
    * A13: `ballEndReady` (whether this table can report ball ends) goes the same way, in the lobby only.
    * I11.4.9: so does `stream3dWaitMs` (this PC's 3D connection is still being made; 0: settled), in the lobby only.
    */
-  updateParticipant(u: { rig?: ParticipantInfo['rig']; game?: GameFingerprint; ballEndReady?: boolean; stream3dWaitMs?: number; stance?: Stance; noCopy?: boolean; ownGame?: boolean; tableChange?: TableChangeState | null; pickCopy?: PickCopyWord | null }): boolean {
+  updateParticipant(u: { rig?: ParticipantInfo['rig']; game?: GameFingerprint; ballEndReady?: boolean; stream3dWaitMs?: number; stance?: Stance; noCopy?: boolean; ownGame?: boolean; canReset?: boolean; tableChange?: TableChangeState | null; pickCopy?: PickCopyWord | null }): boolean {
     this.assertActive();
     if (!this.joined) return false;
     // A17: in a lobby every key counts in every phase, and three more are read: `stance`, `noCopy`, `ownGame`.
@@ -789,7 +807,7 @@ export class ClientMatch {
   }
 
   /** A17: `updateParticipant` in a lobby: what changed, in any phase, under the lobby's code. */
-  private updateInLobby(u: { rig?: ParticipantInfo['rig']; game?: GameFingerprint; ballEndReady?: boolean; stream3dWaitMs?: number; stance?: Stance; noCopy?: boolean; ownGame?: boolean; tableChange?: TableChangeState | null; pickCopy?: PickCopyWord | null }): boolean {
+  private updateInLobby(u: { rig?: ParticipantInfo['rig']; game?: GameFingerprint; ballEndReady?: boolean; stream3dWaitMs?: number; stance?: Stance; noCopy?: boolean; ownGame?: boolean; canReset?: boolean; tableChange?: TableChangeState | null; pickCopy?: PickCopyWord | null }): boolean {
     const payload: PayloadOf<'PARTICIPANT_UPDATE'> = {};
     if (u.rig !== undefined && u.rig !== this.participant.rig) payload.rig = u.rig;
     if (u.game !== undefined && compareFingerprints(this.game, u.game, this.localId).length > 0) payload.game = { ...u.game };
@@ -799,6 +817,7 @@ export class ClientMatch {
     if (u.stance !== undefined && u.stance !== this.myStance) payload.stance = u.stance;
     if (u.noCopy !== undefined && u.noCopy !== this.saidNoCopy) payload.noCopy = u.noCopy;
     if (u.ownGame !== undefined && u.ownGame !== this.saidOwnGame) payload.ownGame = u.ownGame;
+    if (u.canReset !== undefined && u.canReset !== this.saidCanReset) payload.canReset = u.canReset;
     // A17 step 10: where this PC stands on its way to the lobby's table (null: nothing to say any more).
     if (u.tableChange !== undefined && u.tableChange !== this.saidTableChange) payload.tableChange = u.tableChange;
     // A17 step 10: this PC's open table is its own copy of the lobby's table (null: no longer).
@@ -810,6 +829,7 @@ export class ClientMatch {
     if (payload.stance !== undefined) this.myStance = payload.stance;
     if (payload.noCopy !== undefined) this.saidNoCopy = payload.noCopy;
     if (payload.ownGame !== undefined) this.saidOwnGame = payload.ownGame;
+    if (payload.canReset !== undefined) this.saidCanReset = payload.canReset;
     if (payload.tableChange !== undefined) this.saidTableChange = payload.tableChange;
     if (payload.pickCopy !== undefined) this.saidPickCopy = payload.pickCopy;
     this.sendToHost(this.s.build('PARTICIPANT_UPDATE', payload, this.lobbyIdForWire()));
@@ -1137,6 +1157,7 @@ export class ClientMatch {
     if (this.ballEndReady !== undefined) row.ballEndReady = this.ballEndReady;
     if (this.saidNoCopy !== undefined) row.noCopy = this.saidNoCopy;
     if (this.saidOwnGame !== undefined) row.ownGame = this.saidOwnGame;
+    if (this.saidCanReset !== undefined) row.canReset = this.saidCanReset;
     if (this.saidTableChange !== undefined) row.tableChange = this.saidTableChange;
     if (this.saidPickCopy !== undefined) row.pickCopy = this.saidPickCopy;
     this.sendToHost(this.s.build('PARTICIPANT_UPDATE', row, this.lobbyIdForWire()));
@@ -1174,6 +1195,7 @@ export class ClientMatch {
     const before = this.lobbyAck;
     this.lobbyAck = ack;
     this.hostKeepsOrder = ack.order !== undefined;
+    this.hostTakesDrops = ack.dropClock !== undefined;
     if (first) {
       this.holdsLog = !ack.match;
       this.catchingUp = ack.match?.matchId ?? null;
@@ -1788,11 +1810,13 @@ export class ClientMatch {
         this.rowAfterRejoin = {
           ...(this.saidNoCopy !== undefined ? { noCopy: this.saidNoCopy } : {}),
           ...(this.saidOwnGame !== undefined ? { ownGame: this.saidOwnGame } : {}),
+          ...(this.saidCanReset !== undefined ? { canReset: this.saidCanReset } : {}),
           ...(this.saidTableChange != null ? { tableChange: this.saidTableChange } : {}),
           ...(this.saidPickCopy != null ? { pickCopy: this.saidPickCopy } : {}),
         };
         this.saidNoCopy = undefined;
         this.saidOwnGame = undefined;
+        this.saidCanReset = undefined;
         this.saidTableChange = undefined;
         this.saidPickCopy = undefined;
         this.events.emit('rejoining', want.host);

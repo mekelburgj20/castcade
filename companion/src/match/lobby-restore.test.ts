@@ -248,7 +248,8 @@ describe("A17 step 8: the lobby's PC restarts and is the same lobby", () => {
     expect(r.host.members().map((m) => m.playerId)).toEqual(['h', 'a', 'b']);
     r.host.startMatch(['a', 'h']);
     await flush();
-    const host = await restart(r, disk, watch, { returnAllowMs: 200_000 });
+    // (The turn clock is the subject here: A18.2's drop clock, 30 s after the time to return, is off; lobby-drop.test.ts.)
+    const host = await restart(r, disk, watch, { returnAllowMs: 200_000, dropMs: null });
     expect(host.members().map((m) => m.playerId)).toEqual(['h', 'a', 'b']);
     const left: string[] = [];
     const removed: string[] = [];

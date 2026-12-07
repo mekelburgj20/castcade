@@ -3,7 +3,8 @@
  * match panel, `panel-page.ts`; the scoreboard card, `scoreboard-page.ts`). Those pages are files written to the user
  * data folder and opened there, so they cannot reach the renderer's bundled fonts: the kit's two style sheets
  * (renderer/src/aw-theme/, verbatim, never edited) are put in the page whole, with each font's URL replaced by the
- * font itself (a woff2 `data:` URL). Nothing is fetched, so the pages draw the kit offline and in a headset.
+ * font itself (a woff2 `data:` URL). Nothing is fetched, so the pages draw the kit offline and in a headset. The arcade
+ * carpet's tiles (renderer/src/carpet/, verbatim) come with it as `--cc-carpet` (2026-12-07).
  *
  * The files ship with the app (electron-builder `files`: `renderer/src/aw-theme/**`) and are read once. A build
  * that lacks them still draws its pages, with the kit's colour tokens below and the system's face; it says so once in
@@ -14,6 +15,13 @@ import { readFileSync } from 'node:fs';
 
 const KIT = new URL('../../renderer/src/aw-theme/', import.meta.url);
 const SHEETS = ['aw-theme.css', 'aw-theme-ext.css'] as const;
+/**
+ * The arcade carpet (renderer/src/carpet/, verbatim, the ground of every Arcaid-look page) for the headset pages
+ * (2026-12-07, "push the Arcaid theme further"): its four tiles, finest first, as `--cc-carpet` (four `url()`s for one
+ * `background-image`), each tile an svg `data:` URL. Read with the kit, from the folder beside it, so a build without
+ * the tiles is a build without the kit (the smoke fails on it).
+ */
+const CARPET = ['arcaid-carpet-specks-v1.svg', 'arcaid-carpet-motifs-a-v1.svg', 'arcaid-carpet-motifs-b-v1.svg', 'arcaid-carpet-marks-v1.svg'] as const;
 
 /** The kit's colour and face tokens (aw-theme.css, aw-theme-ext.css): only for a build whose kit files cannot be read. */
 export const TOKENS_ONLY = `:root { --aw-ice: #EAF6FF; --aw-cyan: #4FD6FF; --aw-pink: #FF3D7F; --aw-chrome: #B9C3D3; --aw-gunmetal: #6B7488; --aw-canvas: #07090F;
@@ -40,7 +48,11 @@ export function readKit(dir: URL = KIT): { css: string; load: KitLoad } {
       read.file = `fonts/${font}`;
       return `url("data:font/woff2;base64,${readFileSync(new URL(read.file, dir)).toString('base64')}")`;
     });
-    return { css: inlined, load: { ok: true, file: null, error: null } };
+    const tiles = CARPET.map((tile) => {
+      read.file = `../carpet/${tile}`;
+      return `url("data:image/svg+xml;base64,${readFileSync(new URL(read.file, dir)).toString('base64')}")`;
+    });
+    return { css: `${inlined}\n:root { --cc-carpet: ${tiles.join(', ')}; }`, load: { ok: true, file: null, error: null } };
   } catch (err) {
     return { css: TOKENS_ONLY, load: { ok: false, file: new URL(read.file, dir).href, error: err instanceof Error ? err.message : String(err) } };
   }

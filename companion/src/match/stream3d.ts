@@ -19,6 +19,8 @@
  *   fork → companion   `pup showing <w>x<h>` | `pup none`           I11.5.2: a watched PuP picture is drawn / no longer drawn (logged only)
  *   companion → fork   `dmd <token>` | `dmd off`                    I11.5.2.5: this PC's DMD frame ring (as `pup`)
  *   fork → companion   `dmd showing <w>x<h>` | `dmd none`           I11.5.2.5: a watched DMD picture is drawn / no longer drawn (logged only)
+ *   fork → companion   `caps board=1` | `caps board=0`              the score bar (rule 19): read by the host (`match/score-bar.ts`), never by this machine
+ *   companion → fork   `board 1 …` | `board off`                    the score bar: the match board, sent by the host only after `caps board=1`
  *
  * How the lines are read here (`parseControlLine`): exactly these words, fields separated by one space, nothing
  * before `hello` counts. `build`, `editables` and `table-hash` are opaque tokens; the table identity is

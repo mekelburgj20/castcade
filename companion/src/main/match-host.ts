@@ -129,6 +129,7 @@ import { tableAudioPid, tableAudioPlan } from '../media/table-audio-policy.js';
 import { RECIPE_VERSION } from '../patcher/render.js';
 import { openPort, portMappingLine, type PortMapping, type PortMapResult } from './port-mapping.js';
 import type { MatchStream3d, Stream3dHost, Stream3dView } from './stream3d-host.js';
+import { boardLine } from '../match/score-bar.js';
 import type { Logger } from './log.js';
 import { describeError } from './log.js';
 import { typingReason, type VpxForeground } from './vpx-foreground.js';
@@ -408,6 +409,12 @@ export interface MatchHost {
    */
   playOnWithout(o?: { player?: string | null }): Promise<MatchStatus>;
   /**
+   * A18.2 (2026-12-07): take `player` out of the game being played (the lobby's PC: anyone in it; a player of it: another
+   * player of it; `lobby.drop`). The Match tab and the menu confirm first. `about` (`lobby.gameKey` at the press):
+   * refused when another game is being played by now. Throws with the sentence when it cannot be done.
+   */
+  dropPlayer(o: { player: string | null; about?: string | null }): Promise<MatchStatus>;
+  /**
    * A13 (2026-11-12): host only, during a game: end the turn holder's ball at its last known score and grant the next
    * turn, as if its BALL_END had arrived (TURN_PASS in the match log). The Match tab confirms first.
    */
@@ -612,6 +619,12 @@ export interface MatchHostOptions {
    * the tunnel and the 3D-or-2D decision. Absent → every match is 2D, as before.
    */
   stream3d?: Stream3dHost;
+  /**
+   * A19: puts this PC's table back to its start for a match start, the game on it posting no score
+   * (`main/table-reset.ts`). A getter: the shell's one-step flow, whose fallback rung it uses, is made after this
+   * host. Absent, or answering undefined → this PC never says it can reset, and a warm-up game is waited for as before.
+   */
+  resetTable?(): ((done: (r: { ok: true; how: string } | { ok: false; why: string }) => void) => void) | undefined;
   /**
    * I11.4.15: the table objects of a table file on this PC (`launch/table-objects.ts`: what the Castcade VPX build
    * reported for it, else computed from the file; kept by path, size and time). A host announces its own table's with
@@ -1678,6 +1691,14 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     });
   };
   /**
+   * The score bar (2026-12-07): the Castcade VPX build on this PC draws every player's score beside the table's DMD,
+   * from the match board line (match/score-bar.ts) while the Match tab's setting is on; off, or no game being played,
+   * takes it away. The stream host sends only a change, and only to a build that said it can draw one.
+   */
+  const syncDmdScores = (a: Active): void => {
+    a.stream?.setBoard?.(settings.dmdScores ? boardLine(a.controller.panel()) : null);
+  };
+  /**
    * D8.10.3 (2026-12-04): the headset controllers point at the panel (the layer's own action set, its laser) while the
    * Match tab's setting is on and the panel is the OpenXR layer's. Idempotent (`setPointer` sends only a change).
    */
@@ -1852,6 +1873,7 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       // D10.3: the native sender follows the turn beside the headset mode.
       syncNativeVideo(active);
       syncScoreboard(active); // D8.12
+      syncDmdScores(active); // the score bar
       syncPointer(active); // D8.10.3
       scheduleSeriesEnd(active);
     }
@@ -2452,6 +2474,16 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       },
       // A16.2: the witness knows the machine's high-score list (a test witness may not).
       highScoreQualifies: (score) => witness.highScoreQualifies?.(score) ?? false,
+      // A19: the reset of this PC's table at a match start (a warm-up game on it), when the shell has one.
+      ...(opts.resetTable?.()
+        ? {
+            resetTable: (done: (r: { ok: true; how: string } | { ok: false; why: string }) => void): void => {
+              const reset = opts.resetTable?.();
+              if (reset) reset(done);
+              else done({ ok: false, why: 'Castcade cannot reset a table on this PC any more' });
+            },
+          }
+        : {}),
       // A16.3: every other player is shown in 3D here, so a finished game's ending can wait under the watch.
       spentWatched: (): boolean => {
         const a: Active | null = active;
@@ -2970,6 +3002,10 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       case 'away':
         log.info(`match: the answer about the player who is away, chosen in the menu: ${effect.answer}`);
         void api.answerAway(effect.answer).catch(said('the answer about the player who is away'));
+        return;
+      case 'drop':
+        log.info('match: Drop a player chosen in the menu');
+        void api.dropPlayer({ player: effect.player, about: effect.about }).catch(said('Drop'));
         return;
       case 'playOn':
         log.info('match: Play on without the player who is away, chosen in the menu');
@@ -4551,6 +4587,19 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       emit();
       return status();
     },
+    async dropPlayer(o) {
+      const a = active;
+      if (!a) return fail(new Error('No lobby'));
+      if (o.player === null) return fail(new Error('Drop: not understood, nobody was dropped'));
+      if (o.about != null && o.about !== '' && o.about !== a.controller.status().lobby?.gameKey) return fail(new Error('Nobody was dropped: the game that press was about is over.'));
+      const who = nameIn(a.controller.status(), o.player);
+      const no = a.controller.dropPlayer(o.player);
+      if (no !== null) return fail(new Error(no));
+      lastError = null;
+      log.info(`match: ${a.code}: Drop ${who} was chosen on this PC`);
+      emit();
+      return status();
+    },
     setNoCopy(noCopy) {
       const a = active;
       if (!a || (a.noCopySaid ?? false) === noCopy) return;
@@ -4655,7 +4704,10 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       const volumeBefore = `${settings.voiceVolume}/${settings.othersTableVolume}/${settings.myTableWhileUp}`;
       const menuKeysBefore = `${settings.menuKey}/${settings.menuChooseKey}`;
       const watch3dBefore = settings.watch3d;
+      const dmdScoresBefore = settings.dmdScores;
       saveSettings(patchMatchSettings(settings, patch));
+      // The score bar: applied in `emit` (syncDmdScores), to a table already open too.
+      if (settings.dmdScores !== dmdScoresBefore) log.info(`match: scores at the table's DMD set to ${settings.dmdScores ? 'on' : 'off'} on the Match tab`);
       // I11.4.2: the setting reaches a running match in `emit` (syncStream); a table already started stays in the VPX it is in.
       if (settings.watch3d !== watch3dBefore) {
         log.info(`stream3d: 3D watch set to ${settings.watch3d === 'auto' ? 'auto (3D whenever both PCs can)' : 'off (the 2D video)'} on the Match tab${active ? '' : '; from the next match table Castcade starts'}`);

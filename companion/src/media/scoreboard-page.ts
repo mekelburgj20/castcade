@@ -43,6 +43,8 @@ export interface ScoreboardRow {
    * sees of the match, is where it shows: the row is dimmed and says AWAY.
    */
   away: boolean;
+  /** A18.2 (2026-12-07): this player is out of the game being played (the panel's `out` flag): dimmed as AWAY is, and says OUT. */
+  out?: boolean;
 }
 
 export interface ScoreboardView {
@@ -103,13 +105,19 @@ export function scoreboardView(s: PanelState | null): ScoreboardView | null {
   // game goes on under the player who is up, and this card is all that player sees of it.
   const lobbyPc = s.members && s.members.length > 0 ? s.members[0] : null;
   if (lobbyPc && lobbyPc.flags.indexOf('away') >= 0 && title.indexOf(' AWAY · ') < 0) title = 'LOBBY PC AWAY · ' + title.replace(/^PAUSED · /, '');
-  const rows = s.players.map((p) => ({
-    // The final review (finding 10): cut so that AWAY beside it and the score keep their room.
-    name: shortName(p.name, 11),
-    score: p.score === null ? '–' : p.score.toLocaleString('en-US'),
-    up: s.phase !== 'over' && p.isUp,
-    away: s.phase !== 'over' && (p.flags || []).indexOf('disconnected') >= 0,
-  }));
+  const rows = s.players.map((p) => {
+    const out = s.phase !== 'over' && (p.flags || []).indexOf('out') >= 0;
+    const row: ScoreboardRow = {
+      // The final review (finding 10): cut so that AWAY beside it and the score keep their room.
+      name: shortName(p.name, 11),
+      score: p.score === null ? '–' : p.score.toLocaleString('en-US'),
+      up: s.phase !== 'over' && p.isUp,
+      away: out || (s.phase !== 'over' && (p.flags || []).indexOf('disconnected') >= 0),
+    };
+    // A18.2: out of the game: dimmed as AWAY is, and says OUT (the key only then).
+    if (out) row.out = true;
+    return row;
+  });
   return { title, rows, tally: tallyText(s) };
 }
 
@@ -133,28 +141,52 @@ export function scoreboardPageHtml(): string {
   /* The Arcaid look (2026-11-25): the kit's panel (its edge and top light bar) over the game; the kit's board (the
      name in the UI face at 700, as before, the score in Orbitron; the player who is up in cyan). Every size is what it was before. The
      card is a little darker than before (the kit's panel, 0.86 of the canvas) so its text keeps 4.5:1 over a bright table. */
-  :root { --card: color-mix(in srgb, var(--aw-canvas) 86%, transparent); --text: var(--aw-ice); --dim: var(--aw-chrome); --up: var(--aw-cyan); }
+  /* 2026-12-07 (the owner: "Push the Arcaid theme further"), as the match panel around it: the kit's slab with its
+     double neon edge and the pink-to-cyan light bar lit, the logo's pink triangle beside the game line in tracked caps
+     (the kit's label), and the player who is up as the panel's lit lane: the chrome pinball beside the name, the score
+     glowing. Glowing words keep a keyline of the canvas round the letters (the first text-shadow). Nothing moves. */
+  :root { --card: color-mix(in srgb, var(--aw-canvas) 86%, transparent); --text: var(--aw-ice); --dim: var(--aw-chrome); --up: var(--aw-cyan);
+    --keyline: 0 0 1.5px var(--aw-canvas), 0 0 1.5px var(--aw-canvas);
+    --ball: radial-gradient(circle at 34% 30%, var(--aw-ice), var(--aw-ice) 10%, var(--aw-chrome) 32%, var(--aw-gunmetal) 66%, var(--aw-canvas)); }
   * { box-sizing: border-box; margin: 0; }
   html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; color: var(--text);
     font-family: var(--aw-font-ui); font-weight: 700; -webkit-font-smoothing: antialiased; }
-  body { display: flex; flex-direction: column; justify-content: flex-end; }
-  #card { position: relative; background: var(--card); border: 2px solid var(--aw-panel-border); border-radius: 14px; padding: 12px 16px 12px; display: grid; gap: 6px; }
-  #card::before { content: ""; position: absolute; left: 24px; right: 24px; top: -2px; height: 3px; border-radius: 3px;
-    background: linear-gradient(90deg, var(--aw-pink), var(--aw-cyan)); box-shadow: 0 0 12px color-mix(in srgb, var(--aw-cyan) 60%, transparent); }
+  body { display: flex; flex-direction: column; justify-content: flex-end; padding: 8px 6px 4px; }
+  #card { position: relative; background: linear-gradient(180deg, color-mix(in srgb, var(--aw-cyan) 9%, var(--card)), var(--card) 60%); border-radius: 14px; padding: 14px 16px 12px; display: grid; gap: 6px;
+    box-shadow: 0 0 18px -4px color-mix(in srgb, var(--aw-cyan) 60%, transparent); }
+  /* The neon edge: an outer line and a thinner inner line, as in the logo. */
+  #card::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    border: 2px solid color-mix(in srgb, var(--aw-cyan) 85%, transparent);
+    box-shadow: inset 0 0 0 4px color-mix(in srgb, var(--aw-canvas) 88%, transparent), inset 0 0 0 5.5px color-mix(in srgb, var(--aw-cyan) 38%, transparent); }
+  #card::before { content: ""; position: absolute; left: 24px; right: 24px; top: -1px; height: 4px; border-radius: 4px; z-index: 1;
+    background: linear-gradient(90deg, var(--aw-pink), var(--aw-cyan)); box-shadow: 0 0 14px color-mix(in srgb, var(--aw-cyan) 75%, transparent), 0 0 6px color-mix(in srgb, var(--aw-pink) 70%, transparent); }
   #card.off { display: none; }
-  #title { font-size: 21px; letter-spacing: 0.1em; color: var(--dim); }
+  #top { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+  #mark { flex: none; width: 26px; height: 26px; overflow: visible; filter: drop-shadow(0 0 5px var(--aw-pink)); }
+  #mark polygon { fill: none; stroke: var(--aw-pink); stroke-linejoin: round; }
+  #mark .outer { stroke-width: 2; } #mark .inner { stroke-width: 1.1; opacity: 0.7; }
+  #title { min-width: 0; overflow-wrap: anywhere; font-size: 21px; line-height: 1.25; letter-spacing: 0.14em; color: var(--up);
+    text-shadow: var(--keyline), 0 0 8px color-mix(in srgb, var(--aw-cyan) 55%, transparent); }
   #rows { display: grid; gap: 4px; }
-  .row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 6px; align-items: baseline; font-size: 30px; line-height: 1.25; }
-  .row .mark { color: var(--up); font-size: 22px; }
+  .row { position: relative; display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 6px; align-items: baseline; font-size: 30px; line-height: 1.25;
+    margin: 0 -8px; padding: 1px 8px; border-radius: 8px; }
+  .row .mark { position: relative; align-self: center; height: 20px; }
   .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row .score { font-family: var(--aw-font-display); font-weight: 700; font-variant-numeric: tabular-nums; }
-  .row.up .name, .row.up .score { color: var(--up); }
+  /* The player who is up: the lit lane, its neon line, the chrome pinball in the mark's place, the score glowing. */
+  .row.up { text-shadow: var(--keyline);
+    background: linear-gradient(90deg, color-mix(in srgb, var(--aw-cyan) 38%, transparent), color-mix(in srgb, var(--aw-cyan) 12%, transparent) 60%, color-mix(in srgb, var(--aw-cyan) 5%, transparent));
+    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--aw-cyan) 90%, transparent), 0 0 12px color-mix(in srgb, var(--aw-cyan) 45%, transparent); }
+  .row.up .mark::before { content: ""; position: absolute; left: 0; top: 0; width: 20px; height: 20px; border-radius: 50%; background: var(--ball);
+    box-shadow: 0 2px 4px color-mix(in srgb, var(--aw-canvas) 85%, transparent), 0 0 9px color-mix(in srgb, var(--aw-cyan) 85%, transparent); }
+  .row.up .score { font-weight: 900; text-shadow: var(--keyline), 0 0 9px color-mix(in srgb, var(--aw-cyan) 90%, transparent), 0 0 20px color-mix(in srgb, var(--aw-cyan) 45%, transparent); }
   .row.away .name, .row.away .score { color: var(--dim); }
+  .row.away .score { text-shadow: var(--keyline); }
   .row .name small { font-size: 16px; letter-spacing: 0.14em; margin-left: 8px; color: var(--dim); }
   #tally { font-size: 20px; line-height: 1.3; color: var(--dim); border-top: 2px solid var(--aw-divider); padding-top: 6px; }
 </style></head>
 <body>
-<div id="card" class="off"><div id="title"></div><div id="rows"></div><div id="tally"></div></div>
+<div id="card" class="off"><div id="top"><svg id="mark" viewBox="0 0 32 32" aria-hidden="true"><polygon class="outer" points="13.1,3.3 29.3,21.3 5.6,26.4"/><polygon class="inner" points="14.1,8 24.8,19.9 9.1,23.2"/></svg><div id="title"></div></div><div id="rows"></div><div id="tally"></div></div>
 <script>
 'use strict';
 const { ipcRenderer } = require('electron');
@@ -181,14 +213,14 @@ function render(state) {
     const el = document.createElement('div');
     el.className = 'row' + (r.up ? ' up' : '') + (r.away ? ' away' : '');
     const mark = document.createElement('span');
+    // The player who is up: the chrome pinball is drawn in this place (the style's .row.up .mark).
     mark.className = 'mark';
-    mark.textContent = r.up ? '▶' : '';
     const name = document.createElement('span');
     name.className = 'name';
     name.textContent = r.name;
     if (r.away) {
       const tag = document.createElement('small');
-      tag.textContent = 'AWAY';
+      tag.textContent = r.out ? 'OUT' : 'AWAY';
       name.appendChild(tag);
     }
     const score = document.createElement('span');

@@ -276,6 +276,61 @@ describe('the in-game menu on the panel (A17 step 9, 2026-11-27)', () => {
     }
   });
 
+  it('wears the Arcaid menu (G26, ADR 0014): a heading with the logo triangle and the place in the list, lines with no boxes on a lit rail with one pinball at the chosen line, the question as a pink block, the keys under a separator, and the headset sizes kept', () => {
+    for (const vr of [false, true]) {
+      const html = panelPageHtml({ vr });
+      expect(html).toContain('<div id="menuhead"><svg id="menumark"');
+      expect(html).toContain('<div id="menucount"></div>');
+      expect(html).toMatch(/\.mi::after \{[^}]*width: 0\.35vmin;/);
+      expect(html).toMatch(/\.mi\.sel::before \{[^}]*border-radius: 50%;/);
+      expect(html).toMatch(/#menu::after \{[^}]*inset 0 0 0 0\.6vmin/);
+      // A line is not smaller than it was (5vmin), and the chosen one is told apart by more than colour: weight, a line round it, the ball.
+      expect(html).toMatch(/\.mi \{[^}]*font-size: 5vmin; font-weight: 600;/);
+      expect(html).toMatch(/\.mi\.sel \{ font-weight: 700;[^}]*box-shadow: inset 0 0 0 0\.3vmin/);
+      // 2026-12-07 ("push the Arcaid theme further"): the question is Arcaid's confirm pop-up, its own pink slab with the
+      // triangle and a label over the words (no smaller than they were, 3.8vmin), and its line's lane turns pink.
+      expect(html).toContain('<div id="menuq"><svg id="menuqmark"');
+      expect(html).toContain('<div id="menuqlabel"></div><div id="menunote"></div></div>');
+      expect(html).toMatch(/#menuq\.ask \{ --t: var\(--aw-pink\); \}/);
+      expect(html).toMatch(/#menunote \{[^}]*font-size: 4vmin;/);
+      expect(html).toContain('#menu.asking .mi.sel { --t: var(--aw-pink); }');
+      // The neon strike is one short shot (Arcaid's toast keyframes), never a loop: the page is sent as frames.
+      expect(html).toMatch(/@keyframes cc-strike \{/);
+      expect(html).toMatch(/animation: cc-strike 0\.36s linear both;/);
+      expect(html).not.toMatch(/animation:[^;]*infinite/);
+      // The ground is Arcaid's carpet (the kit's tiles, inside the page).
+      expect(html).toMatch(/html::before \{[^}]*background-image: var\(--cc-carpet\);[^}]*opacity: 0\.16;/);
+      expect(html).toContain('--cc-carpet: url("data:image/svg+xml;base64,');
+    }
+  });
+
+  it('tells a question from a note by its words: only a line that asks to be chosen again, and is not off, opens the pink pop-up', () => {
+    const p = loadPage({ mic: true, capture: true });
+    const items = [{ label: 'Voice volume', value: '150 %', off: false }, { label: 'Close lobby', value: null, off: false }, { label: 'Start match', value: null, off: true }];
+    p.emit(PANEL_CHANNELS.menu, { items, index: 1, note: 'Choose again to close the lobby for everyone', hint: '' });
+    expect(p.el('menu').className).toBe('open asking');
+    expect(p.el('menuq').className).toBe('ask');
+    expect(p.el('menuqlabel').textContent).toBe('Close lobby');
+    expect(p.el('menunote').textContent).toBe('Choose again to close the lobby for everyone');
+    // A line that is off says why: a note, not a question.
+    p.emit(PANEL_CHANNELS.menu, { items, index: 2, note: "The lobby's PC is away: this waits until it is back", hint: '' });
+    expect(p.el('menu').className).toBe('open');
+    expect(p.el('menuq').className).toBe('info');
+    expect(p.el('menuqlabel').textContent).toBe('');
+    p.emit(PANEL_CHANNELS.menu, { items, index: 0, note: null, hint: '' });
+    expect(p.el('menuq').className).toBe('');
+  });
+
+  it('draws the start`s countdown on an empty stage as its sign, and says when the stage has no picture', () => {
+    const p = loadPage({ mic: true, capture: true });
+    p.emit(PANEL_CHANNELS.state, state({ phase: 'idle', playerUp: null, ball: null, countdown: 4 }));
+    expect(p.el('count').textContent).toBe('4');
+    expect(p.el('stage').className).toBe('counting');
+    p.emit(PANEL_CHANNELS.state, state({ phase: 'idle', playerUp: null, ball: null, countdown: 0 }));
+    expect(p.el('count').textContent).toBe('');
+    expect(p.el('stage').className).toBe('');
+  });
+
   it('the page is as wide as its window and no wider, and its line wraps: a long sentence does not push the header and the scores off the panel', () => {
     for (const vr of [false, true]) {
       const html = panelPageHtml({ vr });
@@ -602,7 +657,9 @@ describe('panel page script (D2)', () => {
     expect(p.el('menuitems').children.map((c) => c.className)).toEqual(['mi off', 'mi sel']);
     expect(p.el('menuitems').text()).toContain('Voice volume 150 %');
     expect(p.el('menunote').textContent).toBe('Nobody has joined yet');
-    expect(p.el('menuhint').textContent).toBe('Ctrl+Alt+M: next line');
+    expect(p.el('menucount').textContent).toBe('2 / 2');
+    // 2026-12-07: the keys line, each key a cap: the words in order, nothing added or lost.
+    expect(p.el('menuhint').children.map((c) => c.textContent)).toEqual(['Ctrl+Alt+M', ': next line']);
     p.emit(PANEL_CHANNELS.menu, null);
     expect(p.el('menu').className).toBe('');
     expect(p.el('menuitems').children).toEqual([]);

@@ -396,6 +396,33 @@ describe('the story fixtures say what the controller says (A17 step 9)', () => {
       expect(S['krobs']!.panel().players.some((x) => x.isUp)).toBe(false);
       expect(headerText(S['dana']!.panel())).toBe('PAUSED · WAITING FOR CHUCK');
     }
+    // ---- A18.2 (2026-12-07): a waiting player's link drops; the drop clock runs; a player drops them sooner
+    {
+      const r = await lobby(['krobs', 'chuck', 'dana'], TABLE);
+      const S = r.seats as Record<string, MatchController>;
+      S['dana']!.setStance('watch');
+      await flush();
+      expect(S['owner']!.requestStart()).toBeNull();
+      await r.tick(5000);
+      await playBall(r, 'owner', 1, 1_234_560);
+      S['krobs']!.feed(start);
+      S['krobs']!.feed(scores(987_650, 1));
+      await flush();
+      r.bus.disconnect('chuck');
+      await flush();
+      await r.tick(12_000);
+      check('drop-clock', S['krobs']);
+      // What the fixture's 18 s stands for: the moment the lobby's PC told every member (`HELLO_ACK.dropClock`).
+      const left = r.host.dropClock().find((x) => x.playerId === 'chuck')?.leftMs;
+      expect(left).toBeGreaterThan(0);
+      expect(S['krobs']!.status().lobby?.members.find((m) => m.id === 'chuck')?.dropAt).toBe(r.clock.now() + (left as number));
+      expect(S['krobs']!.status().lobby?.drop?.players.map((p) => p.id)).toEqual(['owner', 'chuck']);
+      await r.tick(3000);
+      expect(S['krobs']!.dropPlayer('chuck')).toBeNull();
+      await flush();
+      check('dropped', S['owner']);
+      expect(S['owner']!.status().lobby?.members.find((m) => m.id === 'chuck')).toMatchObject({ out: true, dropAt: null });
+    }
     {
       // The lobby's PC still sees Krobs playing (his picture arrives) after his link to it dropped.
       const r = await lobby(['krobs', 'chuck', 'dana'], TABLE, 0, 3, true);

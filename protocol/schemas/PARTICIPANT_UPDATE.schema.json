@@ -195,6 +195,10 @@
       "description": "A17: true: a game the match does not own is running on the sender's table (played alone, in the lobby or as a watcher); false: it has ended.",
       "type": "boolean"
     },
+    "canReset": {
+      "description": "A19: true: the sender's PC can put its open table back to its start when a start asks it to (`HELLO_ACK.start.resetting`): its Castcade VPX build said it can, or its Castcade can close the table and open it again. False: it cannot (no table open, or a reset of it failed). Absent: no change; never said: cannot.",
+      "type": "boolean"
+    },
     "tableChange": {
       "description": "A17: what the sender's PC is doing about a change of the lobby's table (`TableChange`); null: nothing any more (its table is the lobby's, or it has no copy: `noCopy`).",
       "anyOf": [
@@ -272,6 +276,13 @@
         "before"
       ],
       "additionalProperties": false
+    },
+    "dropPlayer": {
+      "description": "A18.2: the sender, a player of the game being played, asks the lobby's PC to take `dropPlayer` out of that game. The lobby's PC carries it out as its own FORFEIT (logged; `reason` `dropped by <the sender's name>`), and the game goes on among the others; or answers REJECT (`unexpected_state`) whose `message` is the sentence the sender is shown (no game is being played, that player is out of it already, the sender is not a player of it). Not about the sender's own facts: it rides this message, as `orderMove` does, so that a lobby of 0.2.51 to 0.2.60 meets it without a new message type.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_.:-]+$"
     }
   },
   "additionalProperties": false,

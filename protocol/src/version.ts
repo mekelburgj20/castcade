@@ -69,5 +69,10 @@
  *   order, and a member on the new build then offers no way to change it (whoever asks goes first, as before); such a
  *   PC strips `orderMove`, which the new build never sends it. A member from those builds strips `order` and sees who
  *   goes first in the countdown, as it always did. NEXT_GAME's and MATCH_READY's `playerOrder` keep their shape.
+ *   A18.2 (2026-12-07, a player who drops is taken out of the game): HELLO_ACK `dropClock` and PARTICIPANT_UPDATE
+ *   `dropPlayer`, both optional and never logged, so still 7 by the same precedent. The removal is a FORFEIT, which
+ *   every protocol 7 peer logs and folds: a member of 0.2.51 to 0.2.60 sees the player out of the game, only not the
+ *   clock before it. A lobby's PC of those builds never sends `dropClock`, and a member on the new build then sends it
+ *   no `dropPlayer` (it would strip the key).
  */
 export const PROTOCOL_VERSION = 7 as const;

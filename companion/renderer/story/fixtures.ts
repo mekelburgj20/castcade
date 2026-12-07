@@ -80,6 +80,10 @@ export interface Fixture {
   lastMatch?: { games: number; standing: Array<[Who, number, number]> } | null;
   /** The twenty seconds after a match ended: the panel's header reads MATCH OVER. */
   matchOver?: boolean;
+  /** A18.2: the players out of the game being played (dropped, gave up, left). */
+  out?: Who[];
+  /** A18.2: the players whose drop clock runs, with the seconds left. */
+  dropIn?: Partial<Record<Who, number>>;
 }
 
 const NOW = Date.now();
@@ -113,6 +117,9 @@ export function status(f: Fixture, base: any): { match: any; oneStep: any } {
     inMatch: m ? m.players.includes(w) : false,
     flags: f.flags?.[w] ?? [],
     awaySince: f.awaySince?.[w] !== undefined ? NOW - (f.awaySince[w] as number) * 1000 : (f.flags?.[w] ?? []).includes('away') ? NOW - 42_000 : null,
+    // A18.2: as controller.ts: when the drop clock runs out, and whether they are out of the game.
+    dropAt: f.dropIn?.[w] !== undefined ? NOW + (f.dropIn[w] as number) * 1000 : null,
+    out: (f.out ?? []).includes(w),
   }));
   // As controller.ts `panel()`: the players of the open match, and the members while none is open.
   const players = (m ? m.players : here).map((w) => ({
@@ -121,7 +128,7 @@ export function status(f: Fixture, base: any): { match: any; oneStep: any } {
     score: f.scores?.[w]?.[0] ?? null,
     ballsDone: f.scores?.[w]?.[1] ?? 0,
     isUp: playing && f.up === w,
-    flags: (f.flags?.[w] ?? []).includes('away') ? ['disconnected'] : [],
+    flags: (f.out ?? []).includes(w) ? ['out'] : (f.flags?.[w] ?? []).includes('away') ? ['disconnected'] : [],
   }));
   const gameKey = m ? `${CODE}-1/${m.game}/${m.state}` : '';
   const between = phase === 'over' && m !== null;
@@ -179,6 +186,14 @@ export function status(f: Fixture, base: any): { match: any; oneStep: any } {
         startWithout: f.startWithout ?? null,
         end: f.over || f.hostAway ? null : between ? 'match' : playing && f.me === 'owner' ? 'everyone' : null,
         giveUp: f.giveUp ?? false,
+        // As controller.ts `LobbyStatus.drop`: the lobby's PC, or a player of the game who is not out of it, may drop the others still in it.
+        drop:
+          playing && m && (f.me === 'owner' || (m.players.includes(f.me) && !(f.out ?? []).includes(f.me)))
+            ? {
+                players: m.players.filter((w) => w !== f.me && !(f.out ?? []).includes(w)).map((w) => ({ id: w, name: NAMES[w], dropAt: f.dropIn?.[w] !== undefined ? NOW + (f.dropIn[w] as number) * 1000 : null })),
+                off: f.over ? 'The lobby is closed.' : f.hostAway ? "The lobby's PC is away." : null,
+              }
+            : null,
         hostAway: f.hostAway ? { since: NOW - (20 - f.hostAway.minutesLeft) * 60_000, until: NOW + f.hostAway.minutesLeft * 60_000 } : null,
         over: f.over ?? false,
         lastMatch: f.lastMatch && !m ? { games: f.lastMatch.games, abandoned: null, standing: f.lastMatch.standing.map(([w, wins, total]) => ({ id: w, name: NAMES[w], wins, total })) } : null,
@@ -324,6 +339,8 @@ export const FIXTURES: Record<string, Fixture> = {
   // ---- away
   'waited-for': { says: "Chuck's link dropped during Krobs' ball; that ball has ended and the game waits for Chuck: the lobby's PC can play on without him", me: 'owner', here: four, watch: ['dana'], match: { players: ['owner', 'krobs', 'chuck'], game: 1, state: 'game' }, phase: 'paused', up: null, flags: { chuck: ['away'] }, awaySince: { chuck: 75 }, scores: { owner: [1_234_560, 1], krobs: [987_650, 1] }, waitedFor: 'chuck', giveUp: true, message: "The game waits at Chuck's turn until they are back. Play on without Chuck takes them out of this game", locked: true },
   'away-question': { says: "The player who is up is out of reach and still seen playing: the question on the lobby's PC", me: 'owner', here: four, watch: ['dana'], match: { players: ['owner', 'krobs', 'chuck'], game: 1, state: 'game' }, phase: 'paused', up: 'krobs', ball: 1, flags: { krobs: ['away'] }, awaySince: { krobs: 185 }, scores: { owner: [1_234_560, 1], krobs: [2_345_670, 0] }, waitedFor: 'krobs', giveUp: true, awayQuestion: { who: 'krobs', score: 2_345_670 }, message: 'Krobs is out of reach and still playing. Keep waiting, end their ball, or play on without them: open the menu (Ctrl+Alt+M) or the Match tab', locked: true },
+  'drop-clock': { says: "Chuck's link dropped during Krobs' ball: the game goes on, and Chuck is out of it in 18 s unless back (Drop on Krobs' tab)", me: 'krobs', here: four, watch: ['dana'], match: { players: ['owner', 'krobs', 'chuck'], game: 1, state: 'game' }, up: 'krobs', ball: 1, flags: { chuck: ['away'] }, awaySince: { chuck: 12 }, dropIn: { chuck: 18 }, scores: { owner: [1_234_560, 1], krobs: [987_650, 0] }, giveUp: true, endBall: { score: 987_650 } },
+  'dropped': { says: 'Krobs dropped Chuck, who was away, without waiting for the clock: OUT on every row, the game goes on between the other two', me: 'owner', here: four, watch: ['dana'], match: { players: ['owner', 'krobs', 'chuck'], game: 1, state: 'game' }, up: 'krobs', ball: 1, flags: { chuck: ['away'] }, awaySince: { chuck: 15 }, out: ['chuck'], scores: { owner: [1_234_560, 1], krobs: [987_650, 0] }, giveUp: true, locked: true, message: 'Chuck is out of this game: dropped by Krobs.' },
   'host-away': { says: "The lobby's PC is away, seen by a member who is on a ball", me: 'krobs', here: four, watch: ['dana'], match: { players: ['owner', 'krobs', 'chuck'], game: 1, state: 'game' }, up: 'krobs', ball: 1, flags: { owner: ['away'] }, awaySince: { owner: 108 }, scores: { owner: [1_234_560, 1], krobs: [987_650, 0] }, hostAway: { minutesLeft: 18 }, giveUp: true, endBall: { score: 987_650 }, message: AWAY_LINE(18) },
   'host-kept-quit': { says: "The lobby's PC was quit and kept the lobby, seen by a member between games", me: 'chuck', here: four, watch: ['dana'], match: { players: ['owner', 'krobs', 'chuck'], game: 1, state: 'between' }, flags: { owner: ['away'] }, awaySince: { owner: 240 }, scores: { owner: [3_456_780, 3], krobs: [2_100_000, 3], chuck: [990_000, 3] }, result: [['owner', 3_456_780], ['krobs', 2_100_000], ['chuck', 990_000]], series: [['owner', 1, 1], ['krobs', 0, 1], ['chuck', 0, 1]], hostAway: { minutesLeft: 16 }, message: KEPT_LINE(16), locked: true },
   'host-kept-quit-my-ball': { says: "The lobby's PC was quit and kept the lobby, seen by the member whose ball it is", me: 'krobs', here: four, watch: ['dana'], match: { players: ['owner', 'krobs', 'chuck'], game: 1, state: 'game' }, up: 'krobs', ball: 1, flags: { owner: ['away'] }, awaySince: { owner: 108 }, scores: { owner: [1_234_560, 1], krobs: [987_650, 0] }, hostAway: { minutesLeft: 18 }, giveUp: true, endBall: { score: 987_650 }, message: KEPT_MINE_LINE(18) },

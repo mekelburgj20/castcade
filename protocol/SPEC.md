@@ -545,6 +545,21 @@ is in the match being played; a **watcher** is a member who is not.
     resumes. A player who holds the grant and whose picture still reaches the lobby's PC is never forfeited by
     the clock: the owner of the lobby's PC decides (wait on, end their ball with `TURN_PASS`, or play on
     without them);
+  - **A18.2 (2026-12-07): a player the game still needs is taken out of it 30 s after their link dropped** (the
+    grace included), wherever the turn is: a `FORFEIT` from the host (`reason` `no link for 30 seconds`), and a
+    game paused for them is resumed, so the turn goes to the next player at once. Their score stays as the log
+    has it (the end of their last ball the host saw), their `RESULT` entry is `disconnected` (paused for) or
+    `forfeit` (not), and the game goes on among the others in the same order. `HELLO_ACK.dropClock` lists the
+    players whose clock runs, with the ms left. A player back on a link inside the 30 s is not listed any more
+    and nothing happened. A player who holds the grant and whose picture or state stream still reaches the
+    lobby's PC is not taken out while it does (looked at again every 5 s), and the 3-minute wait above stays
+    the rule for them. The clock stands still while the lobby's PC is cut off, as the others do, and starts again
+    from that PC's return;
+  - **A18.2: a player can be dropped by hand.** The lobby's PC, or any player of the game being played who is
+    not out of it, may take another player of it out: `PARTICIPANT_UPDATE.dropPlayer` from a member (sent only
+    to a lobby whose `HELLO_ACK` has `dropClock`), the same `FORFEIT` from the host with `reason`
+    `dropped by <name>`, or `REJECT` `unexpected_state` with the sentence. A player taken out stays a member:
+    they watch the rest of the game and play the next one when set to Play;
   - while the lobby's PC is itself cut off from the relay, the members' links drop through no fault of theirs:
     no leave is counted, nobody is listed as away or paused for, both waits and the host's two timeouts (the
     ball end, the wait for `LOG_SIGN`) stand still, and a game that ends then waits for its signatures. When it
@@ -706,6 +721,7 @@ host -> client. The HELLO was accepted; the match is not ready until MATCH_READY
 | `match` | object \| null | no | A17: the match that is open in the lobby; null or absent: none. A member who joins while one is open is sent its log in MATCH_LOG right after this message, and holds no log of it until the last page. |
 | `start` | object \| null | no | A17: the start that is announced, counting down or waiting; null or absent: none. Each PC in `players` locks its table when it counts down, unless a game runs on it. |
 | `order` | object | no | A17.17: the lobby's order of play. Absent: the lobby's PC keeps no order (a build before A17.17): whoever asks for a start goes first. |
+| `dropClock` | array of object | no | A18.2: the players of the game being played whose link to the lobby's PC is down, each with the time left before the lobby's PC takes them out of the game (a FORFEIT whose `reason` says why, and the game goes on among the others). A player back on a link before it runs out is not listed any more and nothing happened. A player who is up and whose picture or state stream still reaches the lobby's PC is not listed while it does (they are playing: ADR 0012). Empty: nobody. Absent: the lobby's PC is from before A18.2: it takes nobody out by itself, and takes no `PARTICIPANT_UPDATE.dropPlayer`. |
 | `startOff` | string \| null | no | A17: on the one HELLO_ACK that takes an announced start away without starting anything: the sentence that says why ("Krobs cancelled the start."). Absent otherwise. |
 | `stream3dWait` | array of object | yes | I11.4.9: the participants (the host included) whose PC is still making its 3D connection (`PARTICIPANT_UPDATE.stream3dWaitMs`), each with the ms after which the host stops waiting for it. A start from the host's table waits until this is empty, as it waits for `loading`. A duration, not a time. A participant not listed is not waited for: its 3D connection is settled, it has none, or its companion is from before I11.4.9. Defaulted and never logged. |
 | `hostQuit` | object | no | A17 step 8: the last word of a lobby's PC whose Castcade is being closed while the lobby is kept: its owner quit and may be back. The members then say that, in place of the line of a PC that is away for no known reason. Absent in every other HELLO_ACK, the first one after its return included. |
@@ -1001,9 +1017,11 @@ client -> host in the lobby: replaces the sender's HELLO `participant.rig` and `
 | `stance` | `"play"` \| `"watch"` | no | A17: the sender's choice now, Play or Watch at the next start. It changes nothing in a game that is being played. |
 | `noCopy` | boolean | no | A17: true: the sender's PC has no copy of the lobby's table (`HELLO_ACK.hostGame`); false: it has. |
 | `ownGame` | boolean | no | A17: true: a game the match does not own is running on the sender's table (played alone, in the lobby or as a watcher); false: it has ended. |
+| `canReset` | boolean | no | A19: true: the sender's PC can put its open table back to its start when a start asks it to (`HELLO_ACK.start.resetting`): its Castcade VPX build said it can, or its Castcade can close the table and open it again. False: it cannot (no table open, or a reset of it failed). Absent: no change; never said: cannot. |
 | `tableChange` | `"waits_game"` \| `"waits_person"` \| `"offered"` \| `"closing"` \| `"opening"` \| null | no | A17: what the sender's PC is doing about a change of the lobby's table (`TableChange`); null: nothing any more (its table is the lobby's, or it has no copy: `noCopy`). |
 | `pickCopy` | object \| null | no | A17: the sender's open table (`tableName` and `tableHash` as its `game` says them) is its PC's own copy of the lobby's table named `pick`, by the rules that PC finds a copy with (the ROM its table list knows, which `game` does not carry). While the lobby's table has that name and the sender's `game` is that table, the host does not list the sender in `otherTable`. Null: no longer. |
 | `orderMove` | object | no | A17.17: a change of the lobby's order of play (`HELLO_ACK.order`), asked by the sender for anyone: `player` goes directly before `before` in `order.ids`, and the order is `fixed` from then on. Up is a member put before the one above; down is the one below put before the member. The host answers with the HELLO_ACK that carries the order, or with REJECT (`unexpected_state`) whose `message` is the sentence the sender is shown (no change while a start is announced). Not about the sender's own facts, unlike the other keys: it rides this message so that a lobby of 0.2.51 to 0.2.59 meets it without a new message type. |
+| `dropPlayer` | string (`^[A-Za-z0-9_.:-]+$`) | no | A18.2: the sender, a player of the game being played, asks the lobby's PC to take `dropPlayer` out of that game. The lobby's PC carries it out as its own FORFEIT (logged; `reason` `dropped by <the sender's name>`), and the game goes on among the others; or answers REJECT (`unexpected_state`) whose `message` is the sentence the sender is shown (no game is being played, that player is out of it already, the sender is not a player of it). Not about the sender's own facts: it rides this message, as `orderMove` does, so that a lobby of 0.2.51 to 0.2.60 meets it without a new message type. |
 
 ### `NEXT_GAME`
 
