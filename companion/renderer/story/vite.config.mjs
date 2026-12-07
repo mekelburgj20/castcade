@@ -77,7 +77,7 @@ function lobbyPages() {
       // The menu's facts as the shell makes them (match-host.ts `menuFacts`): the lobby's part through the same
       // function (match-menu.ts `menuLobbyOf`); the volumes are the defaults, and the scoreboard line is there for a
       // headset during a game.
-      const menuOf = (m, st) => {
+      const menuOf = (m, st, tables) => {
         if (!st.lobby) return { facts: null, items: [] };
         const playing = st.phase === 'playing' || st.phase === 'paused';
         const facts = {
@@ -94,6 +94,8 @@ function lobbyPages() {
           scoreboardPlace: st.rig === 'vr_headset' && playing ? 'ready' : null,
           endBall: st.endBall,
           lobby: m.menu.menuLobbyOf(st.lobby, st.role === 'host'),
+          // &page=tables: the Change table page (D8.10.4), with this PC's recent tables.
+          ...(tables ? { tablePick: true, tables: { state: 'ready', list: ['Monster Bash', 'Medieval Madness', 'Attack from Mars', 'The Addams Family'].map((name) => ({ path: 'C:/vpx/' + name + '.vpx', name })) } } : {}),
         };
         return { facts, items: m.menu.menuItems(facts) };
       };
@@ -103,11 +105,11 @@ function lobbyPages() {
         const st = statusOf(m, q.get('state') ?? '');
         const deliveries = [[m.panelPage.PANEL_CHANNELS.state, st.panel]];
         if (q.get('menu')) {
-          const { items } = menuOf(m, st);
+          const { items } = menuOf(m, st, q.get('page') === 'tables');
           // `&at=<line id>`: that line is the chosen one (the first otherwise); `&asked=1`: its question is on screen.
           const at = items.find((it) => it.id === q.get('at')) ?? items[0];
           const asked = q.get('asked') && at && at.confirm !== null;
-          deliveries.push([m.panelPage.PANEL_CHANNELS.menu, m.menu.menuView({ open: true, at: at?.id ?? null, confirming: asked ? at.id : null, note: asked ? at.confirm : null }, items, HINT)]);
+          deliveries.push([m.panelPage.PANEL_CHANNELS.menu, m.menu.menuView({ open: true, at: at?.id ?? null, confirming: asked ? at.id : null, note: asked ? at.confirm : null }, items, HINT, q.get('page') === 'tables' ? { state: 'ready', list: [] } : null)]);
         }
         return m.panelPage.panelPageHtml({ vr: q.get('vr') !== '0' }).replace('<head>', `<head>${stub(deliveries)}`);
       });
