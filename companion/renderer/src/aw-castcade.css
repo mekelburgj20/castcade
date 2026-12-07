@@ -1426,6 +1426,20 @@ select.cc-listbox:focus-visible {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+/* A17.17: the order of play (Match tab): the place, the name taking what is left, and the up / down pair, a little
+   smaller than Play / Watch so that four rows stay short. */
+.cc-order td:nth-child(2) {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.cc-order .cc-seg__opt {
+  min-height: 26px;
+  padding: 3px 10px;
+}
+.cc-order .cc-help {
+  display: block;
+  margin-top: 6px;
+}
 /* A choice of two that holds (Play / Watch): one segmented control. The one that holds carries a check and is lit
    in the fine colour (cyan), never the lead's: it is a state, not a second primary button (the review of PR 144). */
 .cc-seg {

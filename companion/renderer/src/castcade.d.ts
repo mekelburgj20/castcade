@@ -636,6 +636,8 @@ interface LobbyView {
   match: { id: string; game: number; state: 'game' | 'between'; players: string[] } | null;
   /** A17 step 10: the lobby's table, who picked it, why it cannot be changed now (null: it can), whether a change ends the open match, and whether PCs are on their way to it. */
   table: { name: string | null; pickedBy: string | null; pickedByName: string | null; off: string | null; endsMatch: boolean; changing: boolean };
+  /** A17.17: the order of play of the next start, why it cannot be changed now (null: it can), whether the lobby's PC keeps one, and whether somebody set it (controller.ts `LobbyStatus.order`). */
+  order: { players: Array<{ id: string; name: string; me: boolean }>; off: string | null; kept: boolean; fixed: boolean };
   start: { by: string; players: string[]; newMatch: boolean; waitsFor: 'result' | 'tables' | 'other_tables' | 'own_games' | '3d' | null; waitsOn: string[]; seconds: number | null; line: string } | null;
   startButton: { label: 'Start match' | 'Next game'; line: string; off: string | null };
   /** The Arcaid-look pass: the panel's line as the Match tab says it (without the in-game menu's way to its Start); null: none (controller.ts `LobbyStatus.tabLine`). */
@@ -834,6 +836,8 @@ interface CastcadeBridge {
      */
     endMatch(o: { everyone: boolean; about: string | null }): Promise<MatchStatus>;
     setStance(stance: 'play' | 'watch'): Promise<MatchStatus>;
+    /** A17.17: move a player of the next start one place up or down in the lobby's order of play (`lobby.order`). */
+    moveInOrder(o: { player: string; dir: 'up' | 'down' }): Promise<MatchStatus>;
     giveUp(o: { about: string | null }): Promise<MatchStatus>;
     answerAway(answer: 'wait' | 'end_ball' | 'play_on', o: { player: string | null }): Promise<MatchStatus>;
     playOnWithout(o: { player: string | null }): Promise<MatchStatus>;

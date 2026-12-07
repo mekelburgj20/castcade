@@ -89,6 +89,15 @@ describe('the saved lobby record (A15; version 2 since A17 step 8)', () => {
     expect(store.read()).toBeNull();
   });
 
+  it('A17.17: the order of play the lobby saved is read back when somebody set it, and a record without one (or with one that does not read) has none', () => {
+    const withOrder = hostRecord({ lobby: lobbyPart({ order: ['p2', 'h', 'p1'] }) });
+    expect(parseResume(text(withOrder))?.lobby?.order).toEqual(['p2', 'h', 'p1']);
+    expect(parseResume(text(hostRecord()))?.lobby).not.toHaveProperty('order');
+    const bad = hostRecord({ lobby: { ...lobbyPart(), order: ['p1', 7] as unknown as string[] } });
+    expect(parseResume(text(bad))?.lobby).not.toHaveProperty('order');
+    expect(parseResume(text(bad))?.lobby?.members).toHaveLength(2);
+  });
+
   it('refuses what is not a record: torn text, another version, a bad code, a log whose chain is broken, a log with no match named or a match with no log, a member without an invite, no key', () => {
     expect(parseResume(text(record()))).toEqual(record());
     expect(parseResume(null)).toBeNull();

@@ -588,3 +588,20 @@ describe("A17 step 8: the counters of the lobby's PC across a restart", () => {
     expect(again.tableObjects()).toEqual(CC);
   });
 });
+
+describe("A17.17: the order of play across a restart of the lobby's PC", () => {
+  it('the order somebody set is back, still fixed, and the next start follows it', async () => {
+    const { r, disk, watch } = await saved(['a', 'b']);
+    client(r, 'a').moveInOrder('b', 'h');
+    await flush();
+    expect(r.host.order()).toEqual(['b', 'h', 'a']);
+    const host = await restart(r, disk, watch, {}, MIN);
+    expect(host.order()).toEqual(['b', 'h', 'a']);
+    expect(host.orderIsFixed).toBe(true);
+    host.runAfterRestore();
+    await r.mend('a');
+    await r.mend('b');
+    expect(host.requestStart()).toBeNull();
+    expect(host.announcedStart()).toMatchObject({ by: 'h', players: ['b', 'h', 'a'] });
+  });
+});

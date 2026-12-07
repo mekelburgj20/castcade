@@ -65,7 +65,7 @@ import { createOverlayServer, overlayStateFrom, type OverlayServer } from '../me
 import { resolveFfmpeg } from '../media/ffmpeg-path.js';
 import { createStreamHost, type StreamHost } from './stream-host.js';
 import { createMatchHost, type MatchHost } from './match-host.js';
-import { readAbout, readAwayAnswer, readEndMatch, readPlayer, readStance } from './match-ipc.js';
+import { readAbout, readAwayAnswer, readEndMatch, readOrderMove, readPlayer, readStance } from './match-ipc.js';
 import { matchSignalling } from './match-setup.js';
 import { linkFromArgv, linkIsTrusted, looksLikePastedLink, registerLinkProtocol } from './deep-link.js';
 import { askLeave, askQuit, oneAtATime, type QuitAnswer } from './quit-question.js';
@@ -767,6 +767,7 @@ function registerIpc(
   // them; and each press says what it was made against, which the match host checks before it does anything.
   ipcMain.handle(IPC.matchEnd, (_e, o: unknown) => mh().endMatch(readEndMatch(o)));
   ipcMain.handle(IPC.matchStance, (_e, stance: unknown) => mh().setStance(readStance(stance)));
+  ipcMain.handle(IPC.matchMoveInOrder, (_e, o: unknown) => mh().moveInOrder(readOrderMove(o)));
   ipcMain.handle(IPC.matchGiveUp, (_e, o: unknown) => mh().giveUp(readAbout(o, 'Give up this game')));
   ipcMain.handle(IPC.matchAnswerAway, (_e, answer: unknown, o: unknown) => {
     const r = readAwayAnswer(answer, o);

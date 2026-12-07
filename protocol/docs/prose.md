@@ -469,6 +469,13 @@ is in the match being played; a **watcher** is a member who is not.
     copy of the table (`noCopy` counts as not set to Play), in the lobby's order: a new match, and an open one
     is ended first. With a match open and without `newMatch`: that match's players who are set to Play and
     here: its next game. The asker goes first when they play.
+  - **The order of play** (A17.17, `HELLO_ACK.order`): the lobby's order of every member, watchers included, a
+    newcomer last. `PARTICIPANT_UPDATE.orderMove {player, before}` (any member, any phase but while a start is
+    announced, else `REJECT` `unexpected_state` with the sentence) puts `player` directly before `before` and makes
+    the order `fixed`. While it is not fixed the rules above stand. Once it is, a new match's players and a next
+    game's are in that order, the asker is not put first (except the starter's `fromTable`, whose game has begun),
+    and the starter is the first in it who is set to Play, here and has the table. Absent `order`: a lobby's PC of
+    0.2.51 to 0.2.59, which keeps none; a member never sends it an `orderMove`.
   - **The starter** (`HELLO_ACK.starter`) is the one member whose own table may ask (`fromTable`: their game
     began on their table, so it is the match's first and they go first): with no match open the first member
     in the lobby's order who is set to Play, here and has the table; with one open the player who went first

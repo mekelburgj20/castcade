@@ -148,8 +148,8 @@ export type MatchRole = HostRole | ClientRole;
 
 /** A17 step 7: what a lobby's role offers beyond a match's (the engines made with the `lobby` option). */
 export type LobbyHostRole = HostRole &
-  Pick<HostMatch, 'isLobby' | 'requestStart' | 'cancelStart' | 'requestEnd' | 'updateLocal' | 'announcedStart' | 'waitedFor' | 'members' | 'stanceOf' | 'starter' | 'openMatch' | 'table' | 'publicKey' | 'pickTable' | 'tableChanges' | 'tableObjects'>;
-export type LobbyClientRole = ClientRole & Pick<ClientMatch, 'isLobby' | 'isJoined' | 'requestStart' | 'cancelStart' | 'requestEnd' | 'updateParticipant' | 'holdsOpenLog' | 'hostAway' | 'pickTable' | 'lastPickSeq'>;
+  Pick<HostMatch, 'isLobby' | 'requestStart' | 'cancelStart' | 'requestEnd' | 'updateLocal' | 'announcedStart' | 'waitedFor' | 'members' | 'stanceOf' | 'starter' | 'openMatch' | 'table' | 'publicKey' | 'pickTable' | 'tableChanges' | 'tableObjects' | 'order' | 'orderIsFixed' | 'moveInOrder'>;
+export type LobbyClientRole = ClientRole & Pick<ClientMatch, 'isLobby' | 'isJoined' | 'requestStart' | 'cancelStart' | 'requestEnd' | 'updateParticipant' | 'holdsOpenLog' | 'hostAway' | 'pickTable' | 'lastPickSeq' | 'moveInOrder'>;
 /** A17 step 7: the role is a lobby's (its engine was made with the `lobby` option). */
 export function isLobbyRole(role: MatchRole): boolean {
   return (role as { isLobby?: boolean }).isLobby === true;
@@ -193,6 +193,14 @@ export interface LobbyStatus {
    * press whose subject is not this any more (End match as a game begins must not end that game for everyone).
    */
   gameKey: string;
+  /**
+   * A17.17 (2026-12-06): the order of play of the next start: who would play it, the first to go first (the open
+   * match's players while one is open, else everyone set to Play who is here and has the table), and why it cannot
+   * be changed now (`off`; null: it can, by anyone, for anyone). `fixed`: somebody set it, and every start follows it;
+   * false: nobody has yet, and whoever presses Start goes first, then the others as listed. `kept` false: the lobby's
+   * PC keeps no order (a build before A17.17): whoever asks for a start goes first, and nothing here changes it.
+   */
+  order: { players: Array<{ id: PlayerId; name: string; me: boolean }>; off: string | null; kept: boolean; fixed: boolean };
   /** The start that is announced: counting down (`seconds`) or waiting (`waitsFor`), in one line. Null: none. */
   start: { by: PlayerId; players: PlayerId[]; newMatch: boolean; waitsFor: 'result' | 'tables' | 'other_tables' | 'own_games' | '3d' | null; waitsOn: PlayerId[]; seconds: number | null; line: string } | null;
   /** The start button: its words, the line that says what a press does, and why it cannot be pressed now (null: it can). */
@@ -1876,6 +1884,8 @@ export class MatchController {
     offs.push(h.on('midnightMode', (m) => this.onMidnightMode(m.playerId, m.mode)));
     // A host in `advise` mode accepted a different table file (§3): flagged, never refused.
     offs.push(h.on('tableMismatch', (m) => this.noteTableMismatch(m.playerId, m.mismatches.map((x) => x.field))));
+    // A17.17: the lobby's PC logs every change of the order of play, and who made it.
+    offs.push(h.on('orderChanged', (o) => this.opts.log(`match: the order of play is ${o.order.map((id) => this.nameOf(id)).join(', ')} (moved by ${this.nameOf(o.by)})`)));
     // A17 step 10 (review of PR 139): the lobby's PC logs every pick that reached it, taken or not, and by whom.
     offs.push(
       h.on('tablePickJudged', (j) => {
@@ -2941,6 +2951,11 @@ export class MatchController {
    */
   private onLobbyAck(ack: PayloadOf<'HELLO_ACK'>): void {
     const me = this.localId;
+    // A17.17: a member's log says the order of play when it changed (the lobby's PC logs it with who moved it).
+    const was = this.ack?.order;
+    if (!isHostRole(this.role) && was?.fixed !== undefined && ack.order?.fixed === true && (!was.fixed || was.ids.join(' ') !== ack.order.ids.join(' '))) {
+      this.opts.log(`match: the lobby's order of play is ${ack.order.ids.map((id) => ack.participants.find((p) => p.playerId === id)?.displayName ?? id).join(', ')}`);
+    }
     this.ack = ack;
     this.settlePicks();
     this.hostId = ack.hostPlayerId;
@@ -3006,6 +3021,7 @@ export class MatchController {
       tablePickedBy: table.pickedBy,
       ballsPerGame: this.opts.ballsPerGame ?? null,
       starter: h.starter(),
+      order: { ids: h.order(), fixed: h.orderIsFixed },
       match: h.openMatch(),
       start: h.announcedStart(),
     };
@@ -3500,7 +3516,13 @@ export class MatchController {
     if (!a) return [];
     const stance = new Map((a.stances ?? []).map((x) => [x.playerId, x.stance]));
     const out = new Set([...(a.away ?? []), ...(a.noCopy ?? [])]);
-    const ids = a.participants.map((x) => x.playerId).filter((id) => stance.get(id) !== 'watch' && !out.has(id));
+    // A17.17: in the lobby's order of play, when its PC keeps one.
+    const order = a.order?.ids ?? [];
+    const at = (id: PlayerId): number => (order.includes(id) ? order.indexOf(id) : order.length);
+    const ids = a.participants
+      .map((x) => x.playerId)
+      .filter((id) => stance.get(id) !== 'watch' && !out.has(id))
+      .sort((x, y) => at(x) - at(y));
     const match = a.match ?? null;
     return next && match ? ids.filter((id) => match.players.includes(id)) : ids;
   }
@@ -3696,6 +3718,15 @@ export class MatchController {
     else if (!a) pickOff = 'Joining the lobby.';
     else if (game) pickOff = 'A game is being played: the table changes after it.';
     else if (s !== null) pickOff = 'A match is starting: cancel the start to change the table.';
+    // A17.17: the order of the next start, and why it cannot be changed now (the lobby's PC judges a move by the same rules).
+    const kept = a?.order !== undefined;
+    let orderOff: string | null = null;
+    if (this.seriesOver) orderOff = 'The lobby is closed.';
+    else if (this.hostIsAway) orderOff = "The lobby's PC is away.";
+    else if (!a) orderOff = 'Joining the lobby.';
+    else if (!kept) orderOff = "The lobby's PC runs an older Castcade: whoever presses Start goes first.";
+    else if (s !== null) orderOff = 'A match is starting: cancel the start to change the order.';
+    const order = { players: this.wouldPlay(match !== null).map((id) => ({ id, name: this.nameOf(id), me: id === me })), off: orderOff, kept, fixed: a?.order?.fixed === true };
     return {
       stance: this.myStance,
       starter,
@@ -3703,6 +3734,7 @@ export class MatchController {
       match: match ? { id: match.matchId, game: match.game, state: match.state, players: [...match.players] } : null,
       table: { name: named, pickedBy, pickedByName: pickedBy !== null && this.lobby.some((p) => p.playerId === pickedBy) ? this.nameOf(pickedBy) : null, off: pickOff, endsMatch: between, changing: !game && (a?.tableChange ?? []).some((x) => x.state === 'closing' || x.state === 'opening') },
       gameKey: match ? `${match.matchId}/${match.game}/${match.state}` : '',
+      order,
       start: s ? { by: s.by, players: [...s.players], newMatch: s.newMatch, waitsFor: s.waitsFor, waitsOn: [...s.waitsOn], seconds: s.waitsFor === null ? this.countdownSeconds() : null, line: this.startLine() ?? '' } : null,
       startButton: { label: between ? 'Next game' : 'Start match', line: line === '' ? '' : `${line}${waits}`, off },
       tabLine: this.panelMessage(true),
@@ -3919,6 +3951,36 @@ export class MatchController {
     if (!said) return;
     this.pickCopySaid = text;
     this.opts.log(word === null ? "match: this PC's open table is no longer said to be its copy of the lobby's table" : `match: the lobby is told that this PC's open table (${tableWords(word.tableName)}) is its copy of ${tableWords(word.pick)}`);
+  }
+
+  /**
+   * A17.17 (2026-12-06): move a player of the next start one place up or down in the order of play (the Match tab's
+   * arrows, the menu's lines). Anyone may, for anyone, while no start is announced. The move is made against the
+   * order as this PC shows it (`LobbyStatus.order`): up puts the player before the one above, down puts the one below
+   * before the player. Null: asked (the lobby's PC says the new order, or answers with a sentence that comes as a
+   * notice); a sentence: not asked, and why.
+   */
+  moveInOrder(player: PlayerId, dir: 'up' | 'down'): string | null {
+    if (!this.lobbyOn || this.closed || this.seriesOver) return 'There is no lobby';
+    const o = this.lobbyStatus()?.order;
+    if (!o) return 'There is no lobby';
+    if (o.off !== null) return o.off;
+    const ids = o.players.map((x) => x.id);
+    const i = ids.indexOf(player);
+    if (i < 0) return `${this.nameOf(player)} does not play the next start.`;
+    const j = dir === 'up' ? i - 1 : i + 1;
+    if (j < 0) return `${this.nameOf(player)} goes first already.`;
+    if (j >= ids.length) return `${this.nameOf(player)} goes last already.`;
+    const [mover, before] = dir === 'up' ? [player, ids[j] as PlayerId] : [ids[j] as PlayerId, player];
+    const r = this.role;
+    let no: string | null = 'The order could not be changed';
+    this.call(() => {
+      if (isHostRole(r)) no = (r as LobbyHostRole).moveInOrder(mover, before, r.localId);
+      else no = (r as LobbyClientRole).moveInOrder(mover, before) ? null : 'This PC is not in the lobby yet';
+    }, 'the order of play');
+    if (no !== null) this.opts.log(`match: the order of play was not changed: ${no}`);
+    else this.opts.log(`match: asked to move ${this.nameOf(player)} ${dir} in the order of play`);
+    return no;
   }
 
   /** A17 step 7 (design 11.3): this player's own choice, Play or Watch; it counts from the next start. */
