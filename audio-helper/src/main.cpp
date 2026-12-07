@@ -6,7 +6,9 @@
 // (2026-11-05, 0.2.0): it also sets the session volume of the tree (`level`) while this rig is up, so the player's own
 // table sits under the other players' voices, and puts it back (`unlevel`). D2.8.4 (2026-12-05, 0.3.0): the tap also
 // captures the table's side processes (PinUP Player, the B2S backglass server), which COM starts outside VPX's tree,
-// and mixes them into the same stream (src/mix.h says how); the wire format is unchanged.
+// and mixes them into the same stream (src/mix.h says how); the wire format is unchanged. D2.8.6 (2026-12-07, 0.3.1):
+// a mute or a volume left on a process that exited before it was taken back (Windows keeps both per program file, so
+// the next VPX of that exe started muted) is taken back on the next process of that exe (src/leftover.h says how).
 //
 //   castcade-audio.exe [--state <file>] [--version] [-help]
 //
@@ -58,6 +60,7 @@
 #include <thread>
 #include <vector>
 
+#include "leftover.h"
 #include "mix.h"
 
 #ifndef CASTCADE_AUDIO_VERSION
@@ -300,6 +303,48 @@ std::set<DWORD> treeOf(const std::vector<Proc>& procs, DWORD root, bool withSide
 
 // The pid, its descendants, and the side processes (by name): what a mute or a level covers.
 std::set<DWORD> processTree(DWORD root) { return treeOf(snapshotProcesses(), root, true); }
+
+// D2.8.6: the program file of an open process, in lower case (the leftovers' key); "" when it cannot be read.
+std::string imagePathOf(HANDLE h) {
+  std::wstring buf(32768, L'\0');
+  DWORD n = static_cast<DWORD>(buf.size());
+  if (!QueryFullProcessImageNameW(h, 0, buf.data(), &n) || n == 0) return {};
+  buf.resize(n);
+  CharLowerBuffW(buf.data(), n);
+  return narrow(buf);
+}
+
+// D2.8.6: the program file `pid` runs, in lower case; "" when it has exited or cannot be opened.
+std::string exePathOf(DWORD pid) {
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!h) return {};
+  DWORD code = 0;
+  std::string out;
+  if (GetExitCodeProcess(h, &code) && code == STILL_ACTIVE) out = imagePathOf(h);
+  CloseHandle(h);
+  return out;
+}
+
+// D2.8.6: false only when Windows says `pid` no longer runs `exe` (no such process, it has exited, or the pid now runs
+// another program). A process this one may not open (an elevated VPX, A6.2) counts as running.
+bool stillRuns(DWORD pid, const std::string& exe) {
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (!h) return GetLastError() != ERROR_INVALID_PARAMETER;
+  DWORD code = 0;
+  bool runs = !(GetExitCodeProcess(h, &code) && code != STILL_ACTIVE);
+  if (runs && !exe.empty()) {
+    const std::string now = imagePathOf(h);
+    if (!now.empty() && now != exe) runs = false;
+  }
+  CloseHandle(h);
+  return runs;
+}
+
+// "vpinballx_gl64_castcade.exe" of a lower-case path, for the log.
+std::string baseName(const std::string& path) {
+  const size_t slash = path.find_last_of("\\/");
+  return slash == std::string::npos ? path : path.substr(slash + 1);
+}
 
 // D2.8.4: the side processes the tap of `root` needs a capture of its own for (pid → exe name): every one by name,
 // except one already inside root's tree (root's own tap carries it) or under another side process (that one's
@@ -688,6 +733,7 @@ class Engine {
       while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty()) continue;
+        if (leftovers_.parse(line)) continue;  // D2.8.6
         if (line.rfind("level ", 0) == 0) {
           // `level <previous volume> <session id>` (the id may hold spaces, so it comes last).
           const size_t sp = line.find(' ', 6);
@@ -700,7 +746,13 @@ class Engine {
         ids.insert(widen(line));
       }
     }
-    if (ids.empty() && levels.empty()) return;
+    if (ids.empty() && levels.empty()) {
+      if (!leftovers_.empty()) {
+        logLine("audio: " + std::to_string(leftovers_.size()) + " program(s) an earlier run left muted or levelled after they exited: taken back on their next process");
+        repairLeftovers();
+      }
+      return;
+    }
     int restored = 0;
     int releveled = 0;
     for (SessionRef& s : allSessions(devices_)) {
@@ -713,6 +765,9 @@ class Engine {
     }
     logLine("audio: unmuted " + std::to_string(restored) + " session(s) an earlier run left muted (" + std::to_string(ids.size()) +
             " recorded); put back the volume of " + std::to_string(releveled) + " (" + std::to_string(levels.size()) + " recorded)");
+    // D2.8.6: what those sessions' processes left if they exited meanwhile (a living one, just restored above, binds
+    // its leftover with nothing to do).
+    repairLeftovers();
     saveState();
   }
 
@@ -781,6 +836,8 @@ class Engine {
   }
 
   void rescan() {
+    collectDead();
+    repairLeftovers();
     for (DWORD pid : std::vector<DWORD>(targets_.begin(), targets_.end())) scanTarget(pid, false);
     for (DWORD pid : levelPids()) scanLevel(pid, false);
     std::string failure;
@@ -801,13 +858,14 @@ class Engine {
     muted_.clear();
     for (auto& kv : leveled_) restoreLevel(kv.second);
     leveled_.clear();
-    saveState();
+    saveState();  // D2.8.6: the leftovers stay in the state file for the next run
   }
 
  private:
   struct Muted {
     DWORD target = 0;
     DWORD pid = 0;
+    std::string exe;  // D2.8.6: the session's program file, lower case ("" when it could not be read)
     Com<ISimpleAudioVolume> volume;
   };
   // D2.10: a session whose volume this helper set; `previous` is what it had, `set` what we gave it last.
@@ -816,6 +874,7 @@ class Engine {
     DWORD pid = 0;
     float previous = 1.0f;
     float set = 1.0f;
+    std::string exe;  // D2.8.6, as Muted's
     Com<ISimpleAudioVolume> volume;
   };
   // D2.8.4: a side process's own capture (exe name for the log).
@@ -847,6 +906,8 @@ class Engine {
   }
 
   void level(DWORD pid, float gain) {
+    collectDead();
+    repairLeftovers();
     const bool fresh = levelTargets_.insert_or_assign(pid, gain).second;
     scanLevel(pid, true);
     if (fresh) {
@@ -881,6 +942,7 @@ class Engine {
       l.pid = s.pid;
       l.previous = previous;
       l.set = gain;
+      l.exe = exePathOf(s.pid);
       l.volume = std::move(s.volume);
       leveled_.emplace(s.id, std::move(l));
       changed++;
@@ -897,7 +959,8 @@ class Engine {
         ++it;
         continue;
       }
-      restoreLevel(it->second);
+      if (stillRuns(it->second.pid, it->second.exe)) restoreLevel(it->second);
+      else leftLevel(it->second);
       it = leveled_.erase(it);
       n++;
     }
@@ -906,6 +969,8 @@ class Engine {
   }
 
   void mute(DWORD pid) {
+    collectDead();
+    repairLeftovers();
     const bool fresh = targets_.insert(pid).second;
     scanTarget(pid, true);
     if (fresh) logLine("audio: muting pid " + std::to_string(pid) + " and its children, PinUP and B2S; rescanning every 2 s");
@@ -934,6 +999,7 @@ class Engine {
       Muted m;
       m.target = target;
       m.pid = s.pid;
+      m.exe = exePathOf(s.pid);
       m.volume = std::move(s.volume);
       muted_.emplace(s.id, std::move(m));
       added++;
@@ -952,8 +1018,10 @@ class Engine {
         continue;
       }
       BOOL m = FALSE;
-      // Still muted (by us): unmute. Unmuted meanwhile (the player): leave it.
-      if (SUCCEEDED(it->second.volume->GetMute(&m)) && m) it->second.volume->SetMute(FALSE, nullptr);
+      // Still muted (by us): unmute. Unmuted meanwhile (the player): leave it. D2.8.6: its process has exited, so the
+      // unmute would not reach what Windows keeps for the program: a leftover, taken back on its next process.
+      if (!stillRuns(it->second.pid, it->second.exe)) leftMute(it->second);
+      else if (SUCCEEDED(it->second.volume->GetMute(&m)) && m) it->second.volume->SetMute(FALSE, nullptr);
       it = muted_.erase(it);
       n++;
     }
@@ -1081,10 +1149,16 @@ class Engine {
     return out;
   }
 
-  // One line per session held: a muted one is its id alone; a levelled one is `level <previous volume> <id>`.
+  // One line per session held: a muted one is its id alone; a levelled one is `level <previous volume> <id>`. D2.8.6:
+  // then the leftovers (leftover.h's lines), and each held session's program as one too, so a crash of this helper
+  // that outlives the VPX still has it repaired by the next run (a VPX still running binds it with nothing to do).
   void saveState() {
     if (stateFile_.empty()) return;
-    if (muted_.empty() && leveled_.empty()) {
+    castcade_audio::Leftovers all = leftovers_;
+    for (const auto& kv : muted_) all.addMute(kv.second.exe);
+    for (const auto& kv : leveled_) all.addLevel(kv.second.exe, kv.second.previous, kv.second.set);
+    const std::vector<std::string> left = all.lines();
+    if (muted_.empty() && leveled_.empty() && left.empty()) {
       DeleteFileW(widen(stateFile_).c_str());
       return;
     }
@@ -1095,6 +1169,92 @@ class Engine {
       std::snprintf(buf, sizeof buf, "%.4f", static_cast<double>(kv.second.previous));
       out << "level " << buf << " " << narrow(kv.first) << "\n";
     }
+    for (const std::string& line : left) out << line << "\n";
+  }
+
+  // D2.8.6: a held session whose process has exited, still muted / levelled by us.
+  void leftMute(const Muted& m) {
+    if (m.exe.empty()) return;
+    leftovers_.addMute(m.exe);
+    logLine("audio: " + baseName(m.exe) + " (pid " + std::to_string(m.pid) +
+            ") exited while muted for another player's turn; Windows keeps that mute for the program, so its next process is unmuted here");
+  }
+
+  void leftLevel(const Leveled& l) {
+    if (l.exe.empty()) return;
+    float now = l.set;
+    // Moved by the player meanwhile: theirs. (An exited session may no longer answer: then it is taken for ours.)
+    if (SUCCEEDED(l.volume->GetMasterVolume(&now)) && !sameLevel(now, l.set)) return;
+    leftovers_.addLevel(l.exe, l.previous, l.set);
+    logLine("audio: " + baseName(l.exe) + " (pid " + std::to_string(l.pid) + ") exited at the volume set for its player's turn (" +
+            std::to_string(static_cast<int>(l.set * 100.0f + 0.5f)) + " %); its next process gets back " +
+            std::to_string(static_cast<int>(l.previous * 100.0f + 0.5f)) + " %");
+  }
+
+  // D2.8.6: every held session whose process has exited becomes a leftover (its target's mute or level goes on for any
+  // process still running).
+  void collectDead() {
+    bool changed = false;
+    for (auto it = muted_.begin(); it != muted_.end();) {
+      if (stillRuns(it->second.pid, it->second.exe)) {
+        ++it;
+        continue;
+      }
+      leftMute(it->second);
+      it = muted_.erase(it);
+      changed = true;
+    }
+    for (auto it = leveled_.begin(); it != leveled_.end();) {
+      if (stillRuns(it->second.pid, it->second.exe)) {
+        ++it;
+        continue;
+      }
+      leftLevel(it->second);
+      it = leveled_.erase(it);
+      changed = true;
+    }
+    if (changed) saveState();
+  }
+
+  // D2.8.6: takes the leftovers back on the sessions of the next process of their program (leftover.h).
+  void repairLeftovers() {
+    if (leftovers_.empty()) return;
+    std::vector<SessionRef> live = allSessions(devices_);
+    std::vector<castcade_audio::Leftovers::Session> views;
+    std::map<std::string, ISimpleAudioVolume*> byId;
+    std::map<DWORD, std::string> exeOf;
+    for (SessionRef& s : live) {
+      if (muted_.count(s.id) || leveled_.count(s.id)) continue;  // ours now: never a leftover's
+      auto e = exeOf.find(s.pid);
+      if (e == exeOf.end()) e = exeOf.emplace(s.pid, exePathOf(s.pid)).first;
+      if (e->second.empty()) continue;
+      castcade_audio::Leftovers::Session v;
+      v.id = narrow(s.id);
+      v.pid = s.pid;
+      v.exe = e->second;
+      BOOL m = FALSE;
+      if (FAILED(s.volume->GetMute(&m))) continue;
+      v.muted = m != FALSE;
+      if (FAILED(s.volume->GetMasterVolume(&v.volume))) continue;
+      byId[v.id] = s.volume.get();
+      views.push_back(std::move(v));
+    }
+    bool changed = false;
+    const auto actions = leftovers_.consider(views, [](uint32_t pid, const std::string& exe) { return stillRuns(pid, exe); }, changed);
+    for (const auto& a : actions) {
+      ISimpleAudioVolume* vol = byId[a.id];
+      if (!vol) continue;
+      std::string did;
+      if (a.unmute && SUCCEEDED(vol->SetMute(FALSE, nullptr))) did = "unmuted";
+      if (a.setVolume && SUCCEEDED(vol->SetMasterVolume(a.volume, nullptr)))
+        did += std::string(did.empty() ? "" : " and ") + "put back to " + std::to_string(static_cast<int>(a.volume * 100.0f + 0.5f)) + " %";
+      if (!did.empty())
+        logLine("audio: " + did + " a session of " + baseName(a.exe) + " (pid " + std::to_string(a.pid) +
+                ") that Windows started as Castcade left an earlier process of it");
+      // A session unmuted here is no longer one the player muted: a mute for another player's turn may now take it.
+      skipLogged_.erase(widen(a.id));
+    }
+    if (changed || !actions.empty()) saveState();
   }
 
   IMMDeviceEnumerator* devices_;
@@ -1114,6 +1274,8 @@ class Engine {
   // D2.10: the pids whose tree is levelled (pid -> gain 0.1–1.0) and the sessions set so far.
   std::map<DWORD, float> levelTargets_;
   std::map<std::wstring, Leveled> leveled_;
+  // D2.8.6: mutes and volumes left on processes that exited (leftover.h).
+  castcade_audio::Leftovers leftovers_;
 };
 
 void usage() {

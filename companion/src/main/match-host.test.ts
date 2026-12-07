@@ -2707,9 +2707,10 @@ describe('match host: the in-game menu and the quiet lobby (D8.9 / D8.10, 2026-1
     layerPoint!({ kind: 'hover', u: 0.5, v: 0.5 });
     expect(pointed).toEqual([]);
     layerPoint!({ kind: 'menu' });
-    expect(labels()).toEqual(['Start match', 'Change table', 'Play or watch', 'Voice volume', 'Their table sound', 'My table while I play', 'Microphone', 'Close lobby', 'Close menu']);
+    // A17.17: the order of play of the next start, a line per player, before the volumes.
+    expect(labels()).toEqual(['Start match', 'Change table', 'Play or watch', '1st Owner', '2nd Krobs', 'Voice volume', 'Their table sound', 'My table while I play', 'Microphone', 'Close lobby', 'Close menu']);
     expect(menus.at(-1)!.hint.startsWith('Point and pull the trigger')).toBe(true);
-    expect(menus.at(-1)!.items[3]!.adjust).toBe(true);
+    expect(menus.at(-1)!.items[5]!.adjust).toBe(true);
     // The pointer on the open menu becomes the page's mouse; leaving says so once.
     layerPoint!({ kind: 'hover', u: 0.25, v: 0.5 });
     layerPoint!({ kind: 'click', u: 0.25, v: 0.5 });
@@ -2718,10 +2719,17 @@ describe('match host: the in-game menu and the quiet lobby (D8.9 / D8.10, 2026-1
     expect(pointed).toEqual([{ kind: 'hover', u: 0.25, v: 0.5 }, { kind: 'click', u: 0.25, v: 0.5 }, null]);
     // A hover on the page moves the cursor; the volume's + raises it.
     t += 1000;
-    pagePoint!({ kind: 'hover', index: 3, label: 'Voice volume' });
-    expect(menus.at(-1)!.index).toBe(3);
+    pagePoint!({ kind: 'hover', index: 5, label: 'Voice volume' });
+    expect(menus.at(-1)!.index).toBe(5);
     click('Voice volume', 'right');
     expect(H.mh.status().settings.voiceVolume).toBe(175);
+    // A17.17: a click on Krobs' line puts him first; the menu stays open on his line, which follows him up.
+    click('2nd Krobs');
+    await until(() => labels().includes('1st Krobs'));
+    expect(labels().slice(3, 5)).toEqual(['1st Krobs', '2nd Owner']);
+    expect(menus.at(-1)!.index).toBe(3);
+    await until(() => C.mh.status().lobby?.order.players[0]?.name === 'Krobs');
+    expect(C.mh.status().lobby?.order).toMatchObject({ fixed: true, players: [{ name: 'Krobs', me: true }, { name: 'Owner', me: false }] });
     // Change table: the page with this PC's tables, a table chosen twice is picked, and the answer comes back.
     click('Change table');
     await until(() => menus.at(-1)?.title === 'Change table' && labels().includes('Medieval Madness'));

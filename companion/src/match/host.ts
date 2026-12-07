@@ -106,6 +106,10 @@
  *     starter** (HELLO_ACK `starter`) is the one member whose own table may ask (`fromTable`). With a match open a
  *     start is its next game, with its own players; `newMatch` ends it and starts one with everyone set to Play.
  *     `start()`, `startMatch()` and `nextGame()` stay as the arbiter's own, unchecked, immediate starts.
+ *   - **A17.17 (2026-12-06): the order of play is the lobby's** (`order()`, HELLO_ACK `order`): every member once,
+ *     a newcomer last; anyone moves anyone up or down (`moveInOrder`, PARTICIPANT_UPDATE `orderMove`), except while a
+ *     start is announced. From the first move on the order is fixed and every start's players are taken in it,
+ *     whoever asked; until then the asker goes first, as before.
  *   - **the lobby's table is a pick** (`pickTable`, TABLE_PICK): `hostGame` is the pick (its identity keys,
  *     `table-identity.ts`), `tablePickedBy` who made it; this PC's own table is kept beside it (`selfGame`) and is a
  *     row like any other: loading, differing, another game (`otherTable`). With no pick made, the first table this PC
@@ -262,6 +266,8 @@ export interface SavedLobby {
   ballsPerGame: number;
   /** I11.4.15: what this PC said its table's objects are (`HELLO_ACK.hostTableObjects`); it cannot be said again while a match is open. */
   tableObjects?: { editables: number; hash: string } | null;
+  /** A17.17: the lobby's order of play (`HELLO_ACK.order`), this PC included. A record from before has none: the join order. */
+  order?: PlayerId[];
   /**
    * The match that is open: its id, and the RESULT of every game of it that has one (a RESULT is not in the log).
    * The log itself is the session's, and is saved beside this. Null: no match is open.
@@ -461,6 +467,8 @@ export interface HostEvents extends Record<string, unknown> {
   startOff: { reason: string };
   /** A17 step 6: the lobby's table was picked (`pickTable`, a member's TABLE_PICK). */
   tablePicked: { by: PlayerId; game: GameFingerprint };
+  /** A17.17: the lobby's order of play changed (`moveInOrder`, a member's PARTICIPANT_UPDATE `orderMove`): who moved it, and the order now. */
+  orderChanged: { by: PlayerId; order: PlayerId[] };
   /**
    * A17 step 10 (review of PR 139): every pick that reached this PC, taken or not: who asked (`byName` cleaned), for
    * which table (cleaned), and what became of it: `changed` (the lobby's table is another now), `added` (the table
@@ -615,6 +623,13 @@ export class HostMatch {
   private readonly logPageGapMs: number;
   /** A17: each member's choice at the next start; not in it = play. */
   private readonly stances = new Map<PlayerId, Stance>();
+  /**
+   * A17.17: the lobby's order of play as it was last set (`orderFixed`); read through `order()`, which drops who is
+   * gone and puts any member it does not name (a newcomer) last, in the order they joined.
+   */
+  private playOrder: PlayerId[] = [];
+  /** A17.17: somebody set the order of play (`moveInOrder`): every start follows it from then on, whoever asked. */
+  private orderFixed = false;
   /** A17: the members whose PC said it has no copy of the lobby's table. */
   private readonly withoutCopy = new Set<PlayerId>();
   /** A17: the members on whose table a game of their own is running. */
@@ -778,6 +793,7 @@ export class HostMatch {
       nextMatch: this.matchNumber,
       ballsPerGame: this.ballsPerGameInit,
       tableObjects: this.hostTableObjects ? { ...this.hostTableObjects } : null,
+      ...(this.orderFixed ? { order: this.order() } : {}),
       match: open ? { matchId: st.matchId as string, results: this.resultMsgs.map((r) => ({ ...r.payload })) } : null,
     };
   }
@@ -838,6 +854,11 @@ export class HostMatch {
       // Nobody is on a link yet, and nobody was told that anybody left: each is inside a grace that is held.
       host.gone.add(id);
       host.grace.set(id, null as unknown as TimerHandle);
+    }
+    // A17.17: the order of play as it was (`order()` drops anybody it names who is no longer a member).
+    if (Array.isArray(saved.order)) {
+      host.playOrder = saved.order.filter((id) => typeof id === 'string' && ids.has(id));
+      host.orderFixed = true;
     }
     host.cutOff = true;
     if (saved.tableObjects && Number.isSafeInteger(saved.tableObjects.editables) && typeof saved.tableObjects.hash === 'string') {
@@ -954,7 +975,66 @@ export class HostMatch {
    */
   playSet(): PlayerId[] {
     if (!this.lobbyOn) return [];
-    return this.lobby.map((p) => p.playerId).filter((id) => this.canPlay(id));
+    // A17.17: in the order of play once somebody set it; until then in the order the members joined, as before.
+    return (this.orderFixed ? this.order() : this.lobby.map((p) => p.playerId)).filter((id) => this.canPlay(id));
+  }
+
+  /**
+   * A17.17 (2026-12-06, owner: "We need a way to determine the player order before starting a match ... reordering
+   * the players ... up arrow or down arrow"): the lobby's order of play, every member once, the first to go first
+   * (`HELLO_ACK.order`). Once somebody set it (`orderFixed`), a new match is played in it, and so is the open match's
+   * next game: whoever asks for a start goes where the order puts them. Until then the rule before A17.17 stands,
+   * and this is what it goes by after the asker: the last game's order while a match is open, else the order the
+   * members joined in. A newcomer comes last. Empty without a lobby.
+   */
+  order(): PlayerId[] {
+    if (!this.lobbyOn) return [];
+    const members = this.lobby.map((p) => p.playerId);
+    const st = this.s.state;
+    const base = this.orderFixed ? this.playOrder : st.phase !== 'lobby' ? st.playerOrder : [];
+    const named = base.filter((id, i, all) => members.includes(id) && all.indexOf(id) === i);
+    return [...named, ...members.filter((id) => !named.includes(id))];
+  }
+
+  /** A17.17: somebody set the order of play, and every start follows it (`HELLO_ACK.order.fixed`). */
+  get orderIsFixed(): boolean {
+    return this.orderFixed;
+  }
+
+  /** A17.17: `ids` in the lobby's order of play (an id that is not a member keeps its place after them). */
+  private inOrder(ids: readonly PlayerId[]): PlayerId[] {
+    const order = this.order();
+    const at = (id: PlayerId): number => {
+      const i = order.indexOf(id);
+      return i < 0 ? order.length : i;
+    };
+    return [...ids].map((id, i) => ({ id, i })).sort((a, b) => at(a.id) - at(b.id) || a.i - b.i).map((x) => x.id);
+  }
+
+  /**
+   * A17.17: change the lobby's order of play: `player` goes directly before `before` (`by`: who asked; a member's
+   * PARTICIPANT_UPDATE `orderMove` comes here). Anyone in the lobby may, for anyone, in every phase but while a
+   * start is announced (its players and who goes first are said already: cancel it first). The move is made on the
+   * order as it stands (`order()`), and from then on the order is fixed: every start follows it. A move that changes
+   * nothing is taken and says nothing. Null when it is taken, or the sentence why not.
+   */
+  moveInOrder(player: PlayerId, before: PlayerId, by: PlayerId = this.localId): string | null {
+    this.assertActive();
+    if (!this.lobbyOn) return 'this match has no lobby';
+    if (this.ended) return 'The lobby is closed.';
+    if (!this.isMember(by)) return `${by} is not in the lobby`;
+    if (!this.isMember(player) || !this.isMember(before)) return 'That player is not in the lobby any more.';
+    if (this.pending) return 'A match is starting: cancel the start to change the order.';
+    if (player === before) return null;
+    const now = this.order();
+    const next = now.filter((id) => id !== player);
+    next.splice(next.indexOf(before), 0, player);
+    if (next.join('\n') === now.join('\n')) return null;
+    this.playOrder = next;
+    this.orderFixed = true;
+    this.events.emit('orderChanged', { by, order: [...next] });
+    this.resendAck();
+    return null;
   }
 
   /**
@@ -971,11 +1051,20 @@ export class HostMatch {
    * the first in the lobby's order who is set to Play, here and has the table. With one open: the player who went
    * first in the game being played or just played, while they are here and set to Play, else the next in that
    * game's order. (Whoever asks from a button goes first in the game that follows, and so is the starter after it.)
+   * A17.17: once somebody set the order of play, the first of the next start's players in it.
    */
   starter(): PlayerId | null {
     if (!this.lobbyOn || this.ended) return null;
     const st = this.s.state;
-    const order = st.phase === 'lobby' ? this.lobby.map((p) => p.playerId) : st.playerOrder;
+    // A17.17: once the order of play is set, the first in it who would play the next start: of everyone with no match
+    // open, of the open match's own players with one open. Until then as before.
+    const order = this.orderFixed
+      ? st.phase === 'lobby'
+        ? this.order()
+        : this.inOrder(st.participants.map((x) => x.playerId))
+      : st.phase === 'lobby'
+        ? this.lobby.map((p) => p.playerId)
+        : st.playerOrder;
     return order.find((id) => this.canPlay(id)) ?? null;
   }
 
@@ -2506,6 +2595,8 @@ export class HostMatch {
     this.ballEndReady.delete(peer);
     this.midnightModeOf.delete(peer);
     this.stances.delete(peer);
+    // A17.17: a member who comes back is a newcomer, last in the order.
+    this.playOrder = this.playOrder.filter((id) => id !== peer);
     this.withoutCopy.delete(peer);
     this.inOwnGame.delete(peer);
     this.changing.delete(peer);
@@ -2527,7 +2618,7 @@ export class HostMatch {
   }
 
   /** A17: what HELLO_ACK says in a lobby beyond a match's lobby of before. */
-  private lobbyFacts(): Pick<PayloadOf<'HELLO_ACK'>, 'stances' | 'away' | 'noCopy' | 'ownGame' | 'otherTable' | 'tableChange' | 'tablePickedBy' | 'ballsPerGame' | 'starter' | 'match' | 'start' | 'startOff'> {
+  private lobbyFacts(): Pick<PayloadOf<'HELLO_ACK'>, 'stances' | 'away' | 'noCopy' | 'ownGame' | 'otherTable' | 'tableChange' | 'tablePickedBy' | 'ballsPerGame' | 'starter' | 'match' | 'start' | 'startOff' | 'order'> {
     const ids = this.lobby.map((p) => p.playerId);
     const off = this.startOffNote;
     this.startOffNote = null;
@@ -2542,6 +2633,7 @@ export class HostMatch {
       tablePickedBy: this.pickedBy,
       ballsPerGame: this.ballsPerGameInit,
       starter: this.starter(),
+      order: { ids: this.order(), fixed: this.orderFixed },
       match: this.openMatch(),
       start: this.announcedStart(),
       ...(off !== null ? { startOff: off } : {}),
@@ -2613,7 +2705,7 @@ export class HostMatch {
     if (fromTable && by !== starter) return notStarter;
     const open = st.phase === 'ended';
     const newMatch = !open || ask.newMatch === true;
-    const players = this.startPlayers(newMatch, by);
+    const players = this.startPlayers(newMatch, by, fromTable);
     const few = this.tooFew(players, newMatch);
     if (few !== null) return few;
     if (players.length > 4) return `A match has at most four players: ${players.length} are set to Play.`;
@@ -2775,18 +2867,26 @@ export class HostMatch {
     return { outcome: 'changed', why: null };
   }
 
-  /** Who a start asked now would be played by, the asker first when they are one of them. */
-  private startPlayers(newMatch: boolean, by: PlayerId): PlayerId[] {
+  /**
+   * Who a start asked now would be played by. A17.17: once the order of play is set, in it, and whoever asked goes
+   * where it puts them (`fromTable`: the asker's own game began on their table, so they go first: they are the
+   * starter, the first of the order who plays, unless the order changed in between). Until then the asker first.
+   */
+  private startPlayers(newMatch: boolean, by: PlayerId, fromTable = false): PlayerId[] {
     const st = this.s.state;
     let ids: PlayerId[];
     if (newMatch) {
       ids = this.playSet();
+    } else if (this.orderFixed) {
+      // The open match's own players (those who sat a game out too), in the order of play.
+      ids = this.inOrder(st.participants.map((x) => x.playerId)).filter((id) => this.canPlay(id));
     } else {
       // The open match's own players: as in the game just played, then the ones who sat it out.
       const roster = st.participants.map((x) => x.playerId);
       ids = [...st.playerOrder, ...roster.filter((id) => !st.playerOrder.includes(id))].filter((id) => this.canPlay(id));
     }
-    return ids.includes(by) ? [by, ...ids.filter((id) => id !== by)] : ids;
+    const first = this.orderFixed ? fromTable : true;
+    return first && ids.includes(by) ? [by, ...ids.filter((id) => id !== by)] : ids;
   }
 
   /** The sentence for a start that fewer than two would play, or null. */
@@ -3410,6 +3510,13 @@ export class HostMatch {
   private onParticipantUpdate(msg: Message<'PARTICIPANT_UPDATE'>): void {
     // A17: in a lobby an update counts in every phase, and HELLO_ACK answers it.
     if (this.lobbyOn) {
+      // A17.17: a change of the order of play rides the update (no message type of its own, so that 0.2.51 to 0.2.59
+      // meet it): it is judged by itself, and a refusal is said to the one who asked.
+      const move = msg.payload.orderMove;
+      if (move !== undefined) {
+        const why = this.moveInOrder(move.player, move.before, msg.from);
+        if (why !== null) this.reject(msg, 'unexpected_state', why);
+      }
       this.updateMember(msg.from, msg.payload, msg);
       return;
     }

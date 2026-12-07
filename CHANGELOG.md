@@ -9,6 +9,15 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ### Added
 
+- **The order of play is set before a match** (A17.17; the owner after the three-player night of 2026-12-06: "We
+  need a way to determine the player order before starting a match"). The Match tab lists the players as 1st, 2nd,
+  … with ▲ ▼ to move each one, in the lobby and between games; the headset menu has a line per player that moves
+  them up. Anyone in the lobby can change it, except while a start counts down. Until somebody does, whoever presses
+  Start goes first as before; from then on every start goes in the order set, whoever presses Start, and it stays
+  for every match of the lobby (also after a restart of the lobby's PC). Protocol 7 unchanged: two optional keys
+  (`HELLO_ACK.order`, `PARTICIPANT_UPDATE.orderMove`); opposite a lobby's PC of 0.2.51 to 0.2.59 the list shows
+  without arrows and says why. Design `docs/design/alpha-match.md` §11.14; the check on rigs is A17.17.1.
+
 - **The Quest controller's left thumbstick moves through the headset menu** (D8.10.6; the owner after the match night
   of 2026-12-06: "use the Quest controller's left joystick to move the items in the pop up menu scroll up or down -
   rather than pointing"). While the menu is open, the left stick pushed up or down moves the highlighted line (again
@@ -16,6 +25,19 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
   held back from VPX only while the menu is open. **OpenXR layer 0.10.0, pipe protocol 7** (the control's `menu`,
   `CVP1` `nav`; a new hook on `xrGetActionStateVector2f`), so VPX is restarted once; the companion still speaks
   protocol 6 to a 0.9.x layer (pointing and the trigger as before, no stick). The match protocol is unchanged.
+
+### Fixed
+
+- **A watcher sees the player's PuP screen as the player sees it** (I11.5.2.7, castcade-video **0.3.1**; match night
+  of 2026-12-06: "when that mode ended, pup video went to some other screen"). A PuP pack draws one screen as several
+  windows (Die Hard Trilogy's mode videos are a pop-up screen over its DMD screen; Blood Machines plays on screens 11 to
+  15), and 0.3.0 sent only the one named window, and only when it was visible: watchers got the background layer, or
+  nothing and their own idle PuP. The backglass and DMD sources now find the window as VPX does (hidden too) and send
+  its place on the monitor with everything over it, as the player's own headset shows it; nothing is sent while
+  nothing of PuP's is shown there, and what of that place no PuP window covers is sent black, so a player's desktop
+  never goes out. The desktop watcher's PuP window is kept out of
+  screen captures. Also: an answering PC whose backglass or DMD came up before the connection was negotiated never
+  sent it. Protocol, companion and fork unchanged; a 0.3.0 helper and a 0.3.1 helper exchange both pictures.
 
 ## [0.2.59] — 2026-12-06
 

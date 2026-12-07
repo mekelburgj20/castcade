@@ -514,6 +514,11 @@ bool WindowSink::SetUp(const WindowOptions& o, std::string* error) {
   }
   hwnd_ = hwnd;
   if (autohide_) {
+    // 0.3.1: the PuP / DMD sources capture this PC's screen place off the monitor, and this window sits on that place:
+    // kept out of every capture (Windows 10 2004+; silently not elsewhere), so a source never sends back the other
+    // player's picture it shows (the turn's `pupsink none` and `send on` come at once).
+    if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
+      LogLine("window: PuP window not kept out of screen captures (SetWindowDisplayAffinity: error %lu)", GetLastError());
     // Made hidden: the first picture shows it (Render). Placed over its target now when that is there.
     TrackPlacement();
     SetTimer(hwnd, kTimerId, 250, nullptr);
@@ -537,14 +542,12 @@ bool WindowSink::SetUp(const WindowOptions& o, std::string* error) {
 
 void WindowSink::FollowTarget() {
   if (!gfx_ || !gfx_->hwnd || over_.empty()) return;
-  WgcWindow t;
+  // The place of this PC's own screen as its VPX would show it (FindNamedScreen, 0.3.1): the named window's rectangle,
+  // hidden or not, while something of its program is shown there. None: stay where it is (the given rect or the default).
+  ScreenRegion t;
   std::string matched;
-  if (!FindNamedWindow(over_, &t, &matched)) return;  // none: stay where it is (the given rect or the default)
-  const HWND target = reinterpret_cast<HWND>(t.hwnd);
-  RECT r{};
-  if (FAILED(DwmGetWindowAttribute(target, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r)) || r.right <= r.left || r.bottom <= r.top) {
-    if (!GetWindowRect(target, &r)) return;
-  }
+  if (!FindNamedScreen(over_, &t, &matched) || !t.shown()) return;
+  const RECT r{t.x, t.y, t.x + t.width, t.y + t.height};
   RECT cur{};
   GetWindowRect(gfx_->hwnd, &cur);
   if (cur.left == r.left && cur.top == r.top && cur.right == r.right && cur.bottom == r.bottom) return;

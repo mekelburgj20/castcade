@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_MATCH_SETTINGS, patchMatchSettings } from '../main/match-setup.js';
 import { DEFAULT_VR_VIEW, vrViewMode } from './controller.js';
-import { MENU_CHANGED_NOTE, MENU_CLOSED, MENU_TABLES_MAX, awayQuestionLine, menuAdjusts, menuDrawn, cleanShortcut, endBallQuestion, menuItems, menuPoint, menuPress, menuSettle, menuView, tablesNote, readMenuKey, shortcutWords, steppedVolume, type MenuFacts, type MenuKey, type MenuLobby, type MenuState } from './match-menu.js';
+import { MENU_CHANGED_NOTE, MENU_CLOSED, MENU_TABLES_MAX, awayQuestionLine, menuAdjusts, menuDrawn, menuLobbyOf, cleanShortcut, endBallQuestion, menuItems, menuPoint, menuPress, menuSettle, menuView, tablesNote, readMenuKey, shortcutWords, steppedVolume, type MenuFacts, type MenuKey, type MenuLobby, type MenuState } from './match-menu.js';
 
 const facts = (over: Partial<MenuFacts> = {}): MenuFacts => ({
   role: 'host',
@@ -695,5 +695,59 @@ describe('the left thumbstick in the menu (D8.10.6, 2026-12-06)', () => {
     ]);
     expect(run(f, ['menu', 'up']).state.at).toBe('close');
     expect(run(f, ['menu', 'up', 'choose']).state).toBe(MENU_CLOSED);
+  });
+});
+
+describe('A17.17: the order of play in the headset menu', () => {
+  const base: MenuLobby = { opener: false, stance: 'play', start: { label: 'Start match', off: null }, announced: null, newMatch: null, end: null, giveUp: false, waitedFor: null, awayQuestion: null };
+  const order = { players: [ { id: 'h', name: 'MekelburgJ' }, { id: 'c', name: 'ChuckRibbits' }, { id: 'k', name: 'Krobs' } ], off: null };
+  const inLobby = (l: Partial<MenuLobby> = {}, f: Partial<MenuFacts> = {}): MenuFacts => facts({ role: 'client', lobby: { ...base, order, ...l }, ...f });
+  const lines = (f: MenuFacts) => menuItems(f).filter((i) => i.id.startsWith('order:'));
+
+  it('a line per player of the next start, after Play or watch: the first goes first, the others move up with a choose and the menu stays on their line', () => {
+    const f = inLobby();
+    const ids = menuItems(f).map((i) => i.id);
+    expect(ids.slice(0, 5)).toEqual(['start', 'stance', 'order:h', 'order:c', 'order:k']);
+    expect(lines(f).map((i) => [i.label, i.value, i.off])).toEqual([
+      ['1st MekelburgJ', 'FIRST', 'MekelburgJ goes first'],
+      ['2nd ChuckRibbits', 'MOVE UP', null],
+      ['3rd Krobs', 'MOVE UP', null],
+    ]);
+    const at: MenuState = { open: true, at: 'order:k', confirming: null, note: null };
+    expect(menuPress(at, menuItems(f), f, 'choose')).toEqual({ state: at, effect: { kind: 'moveUp', player: 'k' } });
+    expect(menuPress(at, menuItems(f), f, 'right').effect).toEqual({ kind: 'moveUp', player: 'k' });
+    expect(menuPress(at, menuItems(f), f, 'left').effect).toBeNull();
+    // The first line is off: a choose says why.
+    const first: MenuState = { ...at, at: 'order:h' };
+    expect(menuPress(first, menuItems(f), f, 'choose')).toEqual({ state: { ...first, note: 'MekelburgJ goes first' }, effect: null });
+  });
+
+  it('not during a game, nor while a start is announced, nor with fewer than two; off with the lobby`s sentence', () => {
+    expect(lines(inLobby({}, { phase: 'playing' }))).toEqual([]);
+    expect(lines(inLobby({ announced: { without: null } }))).toEqual([]);
+    expect(lines(inLobby({ order: { players: [{ id: 'h', name: 'H' }], off: null } }))).toEqual([]);
+    expect(lines(inLobby({ order: null }))).toEqual([]);
+    const away = inLobby({ order: { ...order, off: "The lobby's PC is away." } });
+    expect(lines(away).every((i) => i.off === "The lobby's PC is away.")).toBe(true);
+  });
+
+  it("the menu's lobby facts take the order only from a lobby's PC that keeps one", () => {
+    const l = {
+      stance: 'play' as const,
+      startButton: { label: 'Start match' as const, off: null },
+      start: null,
+      startWithout: null,
+      newMatch: null,
+      gameKey: '',
+      hostAway: null,
+      over: false,
+      end: null,
+      giveUp: false,
+      waitedFor: null,
+      awayQuestion: null,
+    };
+    const players = [{ id: 'h', name: 'H', me: true }, { id: 'c', name: 'C', me: false }];
+    expect(menuLobbyOf({ ...l, order: { players, off: null, kept: true } }, true).order).toEqual({ players: [{ id: 'h', name: 'H' }, { id: 'c', name: 'C' }], off: null });
+    expect(menuLobbyOf({ ...l, order: { players, off: 'x', kept: false } }, true)).not.toHaveProperty('order');
   });
 });

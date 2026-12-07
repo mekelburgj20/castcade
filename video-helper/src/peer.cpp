@@ -951,8 +951,15 @@ bool Peer::AddExtraTrack(int t, std::string* error) {
 
 void Peer::SetExtraActive(int t, bool on) {
   // The session calls this from the stdin thread and from the track's source thread; before AddExtraTrack is done the
-  // session's own call after Start() carries the state.
+  // session's own call after Start() carries the state, and CacheMids applies it again after each description.
+  if (t < 0 || t >= kExtraTracks) return;
+  extra_[t].want = on;
+  ApplyExtraActive(t);
+}
+
+void Peer::ApplyExtraActive(int t) {
   if (t < 0 || t >= kExtraTracks || !extra_[t].ready || closed_) return;
+  const bool on = extra_[t].want.load();
   webrtc::scoped_refptr<webrtc::RtpSenderInterface> sender;
   {
     std::lock_guard<std::mutex> l(extra_mu_);
@@ -996,6 +1003,7 @@ void Peer::CacheMids() {
       LogLine("peer %s: %s m-line %s", id_.c_str(), kExtraSpec[t].label,
               now.empty() ? (std::string("none (the other side has no ") + kExtraSpec[t].label + " track)").c_str() : ("mid " + now).c_str());
   }
+  for (int t = 0; t < kExtraTracks; t++) ApplyExtraActive(t);
 }
 
 void Peer::GetStats(std::function<void(const StatsSnapshot&)> cb) {

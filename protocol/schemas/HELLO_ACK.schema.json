@@ -604,6 +604,33 @@
         }
       ]
     },
+    "order": {
+      "description": "A17.17: the lobby's order of play. Absent: the lobby's PC keeps no order (a build before A17.17): whoever asks for a start goes first.",
+      "type": "object",
+      "properties": {
+        "ids": {
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "description": "Stable participant id for this match: the ArcAid user id, or a fakeclient label."
+          },
+          "description": "Every member once (the watchers too), the first to go first. A newcomer comes last."
+        },
+        "fixed": {
+          "type": "boolean",
+          "description": "True: somebody set the order (`PARTICIPANT_UPDATE.orderMove`), and every start follows it, whoever asked: a new match takes its players in it, and so does the next game of the open match. False: nobody has yet, and the rule before A17.17 stands: whoever asks for a start goes first, then the others as `ids` has them (the order they joined in, or the last game's order while a match is open)."
+        }
+      },
+      "required": [
+        "ids",
+        "fixed"
+      ],
+      "additionalProperties": false
+    },
     "startOff": {
       "description": "A17: on the one HELLO_ACK that takes an announced start away without starting anything: the sentence that says why (\"Krobs cancelled the start.\"). Absent otherwise.",
       "anyOf": [

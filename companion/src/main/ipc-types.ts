@@ -99,6 +99,8 @@ export const IPC = {
   matchCancelStart: 'match:cancelStart',
   matchEnd: 'match:end',
   matchStance: 'match:stance',
+  /** A17.17: the Match tab's arrows in the order of play. */
+  matchMoveInOrder: 'match:moveInOrder',
   matchGiveUp: 'match:giveUp',
   matchAnswerAway: 'match:answerAway',
   matchPlayOnWithout: 'match:playOnWithout',
@@ -314,6 +316,8 @@ export interface CastcadeApi {
     endMatch(o: { everyone: boolean; about: string | null }): Promise<MatchStatus>;
     /** A17 step 7: this person's choice for the next start, Play or Watch. */
     setStance(stance: 'play' | 'watch'): Promise<MatchStatus>;
+    /** A17.17: move a player of the next start one place up or down in the lobby's order of play (`lobby.order`). */
+    moveInOrder(o: { player: string; dir: 'up' | 'down' }): Promise<MatchStatus>;
     /** A17 step 7: Give up this game: this player's own game ends; they stay in the lobby and watch. */
     giveUp(o: { about: string | null }): Promise<MatchStatus>;
     /** A17 step 7: the lobby's PC, about the player who is up and out of reach (`lobby.awayQuestion`). */

@@ -222,7 +222,7 @@ describe('createTableAudioHelper (D2.8)', () => {
     expect(got).toEqual([2]);
   });
 
-  it('D2.8.5: once the helper says leveled, frames go out at 1 / v² (the table at 100 %); a line per turn and every 30 s', () => {
+  it('D2.8.5, D2.8.7: once the helper says leveled, frames go out at 1 / v under a limiter; a line per turn and every 30 s', () => {
     const s = setup();
     const got: number[] = [];
     s.ta.onFrame((pcm) => got.push(new Float32Array(pcm.buffer, pcm.byteOffset, pcm.byteLength / 4)[0]!));
@@ -245,20 +245,27 @@ describe('createTableAudioHelper (D2.8)', () => {
     h.say('leveled 9 0'); // no session levelled yet: still as tapped
     h.stdout.emit('data', pcm(0.125));
     h.say('leveled 9 2');
-    h.stdout.emit('data', pcm(0.125)); // 0.125 x 4
-    expect(got).toEqual([0.125, 0.125, 0.125, 0.5]);
+    h.stdout.emit('data', pcm(0.125)); // 0.125 x 2
+    expect(got).toEqual([0.125, 0.125, 0.125, 0.25]);
     s.advance(2000);
     h.say('tap-off');
     expect(s.log).toHaveBeenCalledWith(
-      'audio: table sound tapped this turn: 4 frames (0.0 s of sound) in 2 s, peak -18.1 dBFS, RMS -18.1 dBFS; sent at peak -6.0 dBFS, RMS -11.3 dBFS (x4.00, +12.0 dB, undoing my table at 50 %)',
+      'audio: table sound tapped this turn: 4 frames (0.0 s of sound) in 2 s, peak -18.1 dBFS, RMS -18.1 dBFS; sent at peak -12.0 dBFS, RMS -15.6 dBFS (x2.00, +6.0 dB, undoing my table at 50 %)',
     );
     // The next turn: still levelled; a line 30 s after its first frame.
     h.say('tap-on 9');
     h.stdout.emit('data', pcm(0.25));
     s.advance(30_000);
     h.stdout.emit('data', pcm(0.25));
-    expect(got.slice(-2)).toEqual([1, 1]);
+    expect(got.slice(-2)).toEqual([0.5, 0.5]);
     expect(s.log).toHaveBeenLastCalledWith(expect.stringMatching(/^audio: table sound tapped: 2 frames \(0\.0 s of sound\) in 30 s, peak -12\.0 dBFS/));
+    // D2.8.7: a frame x2 would pass -1 dBFS: the limiter holds it there, never a clip at 1, and the line says so.
+    h.stdout.emit('data', pcm(0.6));
+    expect(got.at(-1)).toBeCloseTo(0.891, 3);
+    s.advance(1000);
+    h.say('tap-off');
+    expect(s.log).toHaveBeenLastCalledWith(expect.stringMatching(/; the limiter took up to 2\.6 dB off$/));
+    h.say('tap-on 9');
     // Unlevelled: as tapped again.
     s.ta.unlevel();
     h.say('unleveled 9 2');

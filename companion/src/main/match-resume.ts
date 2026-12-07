@@ -184,6 +184,8 @@ function parseLobbyPart(v: unknown, code: string): SavedLobbyPart | null {
       ...(isObj(table.objects) && isCount(table.objects.editables) && typeof table.objects.hash === 'string' && /^[0-9a-f]{16}$/.test(table.objects.hash) ? { objects: { editables: table.objects.editables, hash: table.objects.hash } } : {}),
     },
     tableObjects: objects,
+    // A17.17: the order of play, when somebody set it; a record from before (or one with no order set) has none.
+    ...(Array.isArray(v.order) && v.order.length <= 16 && v.order.every((id) => isStr(id, 64)) ? { order: v.order as string[] } : {}),
     nextMatch,
     match: open,
     ballsPerGame,

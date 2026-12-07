@@ -102,7 +102,9 @@ export type MenuItemId =
   | 'back'
   // D8.10.5: Open <the lobby's table>, as the Match tab's Open it.
   | 'openTable'
-  | `table:${string}`;
+  | `table:${string}`
+  // A17.17: one line per player of the next start, by their id: a choose moves them one place up.
+  | `order:${string}`;
 export type MenuVolume = 'voice' | 'theirTable' | 'myTable';
 
 /** What the match host knows that decides the menu's lines. */
@@ -192,6 +194,11 @@ export interface MenuLobby {
    * change ends the open match. Absent: no Change table line.
    */
   table?: { name: string | null; off: string | null; endsMatch: boolean } | null;
+  /**
+   * A17.17: the order of play of the next start (controller.ts `LobbyStatus.order`), and why it cannot be changed
+   * now (null: it can). Absent, or a lobby's PC that keeps no order: no order lines.
+   */
+  order?: { players: ReadonlyArray<{ id: string; name: string }>; off: string | null } | null;
 }
 
 export interface MenuItem {
@@ -339,6 +346,13 @@ export function tablesNote(t: MenuTables | null | undefined): string | null {
   return t.list.length === 0 ? 'No tables yet: import one on the Tables tab' : null;
 }
 
+/** A17.17: "1st", "2nd", "3rd", "4th". */
+function ordinalWord(n: number): string {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return `${n}th`;
+  return `${n}${n % 10 === 1 ? 'st' : n % 10 === 2 ? 'nd' : n % 10 === 3 ? 'rd' : 'th'}`;
+}
+
 /** A17 step 7 (alpha-match.md section 11.9): the menu of a member of a lobby, top to bottom. */
 function lobbyItems(f: MenuFacts, l: MenuLobby): MenuItem[] {
   const items: MenuItem[] = [];
@@ -383,6 +397,13 @@ function lobbyItems(f: MenuFacts, l: MenuLobby): MenuItem[] {
   // D8.10.4: the lobby's next table, picked in the headset; off with the lobby's own reason (its PC is away, ...).
   if (picking) items.push({ id: 'changeTable', label: 'Change table', value: null, off: l.table!.off, confirm: null });
   items.push({ id: 'stance', label: 'Play or watch', value: l.stance === 'play' ? 'PLAY' : 'WATCH', off: null, confirm: null });
+  // A17.17: the order of play, before a start: "2nd Krobs" chosen puts Krobs before the 1st (the menu stays open on
+  // that line, which follows Krobs up). Any order is reached by moving players up, one line at a time.
+  if (!game && !l.announced && l.order && l.order.players.length >= 2) {
+    l.order.players.forEach((p, i) => {
+      items.push({ id: `order:${p.id}`, label: `${ordinalWord(i + 1)} ${shortName(p.name, 16)}`, value: i === 0 ? 'FIRST' : 'MOVE UP', off: l.order!.off ?? (i === 0 ? `${shortName(p.name, 16)} goes first` : null), confirm: null });
+    });
+  }
   commonItems(f, items, subject);
   if (l.giveUp) items.push({ id: 'giveUp', label: 'Give up this game', value: null, off: null, confirm: 'Choose again to give up this game', subject });
   if (l.awayQuestion) {
@@ -462,6 +483,8 @@ export function menuLobbyOf(
     awayQuestion: { name: string; score: number } | null;
     /** D8.10.4: the lobby's table (controller.ts `LobbyStatus.table`). */
     table?: { name: string | null; off: string | null; endsMatch: boolean } | null;
+    /** A17.17: the order of play of the next start (controller.ts `LobbyStatus.order`). */
+    order?: { players: ReadonlyArray<{ id: string; name: string }>; off: string | null; kept: boolean } | null;
   },
   opener: boolean,
 ): MenuLobby {
@@ -479,6 +502,7 @@ export function menuLobbyOf(
     waitedFor: l.waitedFor?.name ?? null,
     awayQuestion: l.awayQuestion ? { name: l.awayQuestion.name, score: l.awayQuestion.score } : null,
     ...(l.table ? { table: { name: l.table.name, off: l.table.off, endsMatch: l.table.endsMatch } } : {}),
+    ...(l.order?.kept ? { order: { players: l.order.players.map((p) => ({ id: p.id, name: p.name })), off: l.order.off } } : {}),
   };
 }
 
@@ -511,7 +535,9 @@ export type MenuEffect =
   /** D8.10.4: the Change table page opened: the match host loads this PC's tables into `MenuFacts.tables`. */
   | { kind: 'listTables' }
   /** D8.10.4: make this table of this PC's the lobby's table; `about`: the lobby's game key the question was asked in. */
-  | { kind: 'pickTable'; path: string; name: string; about: string };
+  | { kind: 'pickTable'; path: string; name: string; about: string }
+  /** A17.17: this player of the next start goes one place up in the order of play. */
+  | { kind: 'moveUp'; player: string };
 
 /**
  * The index of the chosen line among `items`, for the picture of the menu (the first line when the chosen one is
@@ -650,6 +676,10 @@ export function menuPress(state: MenuState, items: readonly MenuItem[], facts: M
       // The menu closes: the table comes up in the headset.
       return { state: MENU_CLOSED, effect: { kind: 'openTable', table: facts.openOffer?.table ?? item.label.replace(/^Open /, '') } };
     default:
+      if (item.id.startsWith('order:')) {
+        // The menu stays open, on the same player's line: it moves up with them once the lobby says the new order.
+        return { state: here, effect: { kind: 'moveUp', player: item.id.slice('order:'.length) } };
+      }
       if (item.id.startsWith('table:')) {
         // The menu stays open on its own lines: the lobby's answer comes back there (the match host's note).
         return { state: { open: true, at: 'changeTable', confirming: null, note: `Asking the lobby for ${item.label}…` }, effect: { kind: 'pickTable', path: item.id.slice('table:'.length), name: item.label, about: item.subject ?? '' } };

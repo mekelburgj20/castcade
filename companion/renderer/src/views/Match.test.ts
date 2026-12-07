@@ -7,7 +7,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { hasControls, LobbyInvite, memberWords } from './Match.js';
+import { hasControls, LobbyInvite, LobbyOrder, memberWords, ordinal } from './Match.js';
 
 type Lobby = NonNullable<MatchStatus['lobby']>;
 type Member = Lobby['members'][number];
@@ -22,6 +22,7 @@ function status(o: { lobby?: Partial<Lobby>; st?: Partial<MatchStatus> } = {}): 
     members: [member('owner', { opener: true, me: true, starter: true })],
     match: null,
     table: { name: 'Monster Bash (Williams 1998)', pickedBy: 'owner', pickedByName: 'Owner', off: null, endsMatch: false, changing: false },
+    order: { players: [], off: null, kept: true, fixed: false },
     start: null,
     startButton: { label: 'Start match', line: '', off: null },
     tabLine: null,
@@ -90,5 +91,47 @@ describe('a member`s row (memberWords)', () => {
   it('says AWAY with the time since, as this PC has known it', () => {
     const st = status({ lobby: { members: [member('owner', { starter: true }), member('dana', { rig: 'pc', flags: ['away'], awaySince: 0 })] } });
     expect(memberWords(st, 'dana', 42_000)).toEqual({ text: ' · PC · PLAY', flags: ['AWAY 0:42'] });
+  });
+});
+
+describe('A17.17: the order of play on the Match tab (LobbyOrder)', () => {
+  const players = [
+    { id: 'owner', name: 'MekelburgJ', me: true },
+    { id: 'chuck', name: 'ChuckRibbits', me: false },
+    { id: 'krobs', name: 'Krobs', me: false },
+  ];
+  const draw = (order: Partial<Lobby['order']>, busy = false): string =>
+    renderToStaticMarkup(createElement(LobbyOrder, { st: status({ lobby: { order: { players, off: null, kept: true, fixed: false, ...order } } }), busy, move: () => undefined }));
+
+  it('lists the players of the next start by place, each with an up and a down arrow; the first cannot go up, the last cannot go down', () => {
+    const html = draw({});
+    expect(html).toContain('Order of play');
+    expect(html.indexOf('MekelburgJ')).toBeLessThan(html.indexOf('ChuckRibbits'));
+    expect(html.indexOf('ChuckRibbits')).toBeLessThan(html.indexOf('Krobs'));
+    expect(html).toContain('>1st<');
+    expect(html).toContain('>3rd<');
+    expect(html).toContain('(you)');
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Move MekelburgJ up"/);
+    expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*aria-label="Move ChuckRibbits up"/);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="Move Krobs down"/);
+    expect(html).toContain('Whoever presses Start goes first, then the others in this order.');
+  });
+
+  it('says that every game follows the order once somebody set it; with a reason every arrow is off and the reason is said; an older lobby PC gets no arrows', () => {
+    expect(draw({ fixed: true })).toContain('Every game goes in this order, whoever presses Start.');
+    const off = draw({ off: 'A match is starting: cancel the start to change the order.' });
+    expect(off).toContain('A match is starting: cancel the start to change the order.');
+    expect(off.match(/<button/g)?.length).toBe(6);
+    expect(off.match(/disabled=""/g)?.length).toBe(6);
+    const old = draw({ kept: false, off: "The lobby's PC runs an older Castcade: whoever presses Start goes first." });
+    expect(old).not.toContain('<button');
+    expect(old).toContain('runs an older Castcade');
+    // Nothing to order with one player, nor busy arrows that do something.
+    expect(draw({ players: players.slice(0, 1) })).toBe('');
+    expect(draw({}, true).match(/disabled=""/g)?.length).toBe(6);
+  });
+
+  it('ordinals', () => {
+    expect([1, 2, 3, 4, 11, 12, 13, 21, 22].map(ordinal)).toEqual(['1st', '2nd', '3rd', '4th', '11th', '12th', '13th', '21st', '22nd']);
   });
 });

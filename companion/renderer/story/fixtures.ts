@@ -45,6 +45,8 @@ export interface Fixture {
   startWithout?: string | null;
   startOff?: string | null;
   startLine?: string;
+  /** A17.17: the order of play of the next start, where it is not the order the people set to Play joined in. */
+  order?: Who[];
   newMatch?: any;
   result?: Array<[Who, number]> | null;
   series?: Array<[Who, number, number]> | null;
@@ -162,6 +164,13 @@ export function status(f: Fixture, base: any): { match: any; oneStep: any } {
         members,
         match: m ? { id: `${CODE}-1`, game: m.game, state: m.state, players: m.players } : null,
         table: { name: TABLE, pickedBy: 'owner', pickedByName: 'Owner', off: f.over ? 'The lobby is closed.' : f.hostAway ? "The lobby's PC is away." : playing ? 'A game is being played: the table changes after it.' : f.start ? 'A match is starting: cancel the start to change the table.' : null, endsMatch: m !== null, changing: false, ...(f.table ?? {}) },
+        // As controller.ts `LobbyStatus.order`: who plays the next start, in the lobby's order (the open match's players while one is open).
+        order: {
+          players: (f.order ?? (m ? m.players.filter((w) => playSet.includes(w)) : playSet)).map((w) => ({ id: w, name: RAW[w], me: w === f.me })),
+          off: f.over ? 'The lobby is closed.' : f.hostAway ? "The lobby's PC is away." : f.start ? 'A match is starting: cancel the start to change the order.' : null,
+          kept: true,
+          fixed: f.order !== undefined,
+        },
         start: f.start ?? null,
         startButton: { label: between ? 'Next game' : 'Start match', line: f.startLine ?? (defaultLine === '' ? '' : `${defaultLine}${waits}`), off },
         tabLine: f.tab !== undefined ? f.tab : (f.message ?? null),

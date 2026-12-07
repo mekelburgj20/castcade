@@ -12,7 +12,10 @@ cmake_minimum_required(VERSION 3.20)
 # B2SBackglassServerEXE.exe), which COM starts outside VPX's tree, and mixes them into the same CAU1 stream
 # (src/mix.h); the mute logs each session it mutes or skips by process. tools/mix_test.exe (not shipped) checks the
 # mixer and runs after it links: a failed check fails the build, in CI too.
-project(castcade_audio VERSION 0.3.0 LANGUAGES CXX)
+#
+# 0.3.1 (D2.8.6): a mute or a volume left on a VPX that exited before it was taken back (Windows keeps both per program
+# file) is taken back on the next process of that exe (src/leftover.h); tools/leftover_test.exe checks it, as mix_test.
+project(castcade_audio VERSION 0.3.1 LANGUAGES CXX)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "castcade-audio builds for Windows x64 only")
@@ -41,3 +44,12 @@ if(MSVC)
   target_compile_options(mix_test PRIVATE /W4 /permissive- /utf-8 /EHsc "$<$<CONFIG:Release>:/O2>")
 endif()
 add_custom_command(TARGET mix_test POST_BUILD COMMAND mix_test COMMENT "mix_test: the side-process mixer")
+
+# D2.8.6: leftover_test.exe, the checks of src/leftover.h (a mute or volume left on an exited VPX). As mix_test.
+add_executable(leftover_test tools/leftover_test.cpp)
+target_include_directories(leftover_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_features(leftover_test PRIVATE cxx_std_17)
+if(MSVC)
+  target_compile_options(leftover_test PRIVATE /W4 /permissive- /utf-8 /EHsc "$<$<CONFIG:Release>:/O2>")
+endif()
+add_custom_command(TARGET leftover_test POST_BUILD COMMAND leftover_test COMMENT "leftover_test: mutes and volumes left on an exited VPX")
