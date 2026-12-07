@@ -9,28 +9,42 @@
  * 10 % → -40.00). The tapped PCM is scaled by 1 / v² (`tapGainFor`) so what goes out is the table at 100 %, whatever
  * this player chose to hear of it; capped at `TAP_GAIN_MAX` (the setting's floor, 10 %), and a level of 0 sends silence.
  *
+ * D2.8.7 (2026-12-07): that curve does not hold for VPX. The three-player night of 2026-12-06 (0.2.59) sent clipped
+ * noise: Krobs at 10 % was tapped at peak -12 to -28 dBFS, RMS -27 to -42 dBFS, and went out x100 at RMS -1 to -4
+ * dBFS, a square wave; the owner at 50 % was tapped at peak -0.1 dBFS and went out x4, every peak clipped (Krobs at 50 %
+ * too). Krobs' turns at 50 % (RMS -15 to -18) and at 10 % (median about -30) differ by about 14 dB, which is 1 / v
+ * (20·log10 5), not 1 / v² (28 dB); and a tap at 50 % that already peaks at -0.1 dBFS leaves no room for any boost. So:
+ *   - the gain is 1 / v (`tapGainFor`, at most `TAP_GAIN_MAX` = 10, the setting's floor);
+ *   - the result goes through a limiter (`createTableLimiter`) in place of the hard clip at ±1: a frame whose peak would
+ *     pass `LIMIT_CEILING` (-1 dBFS) gets the gain that puts it there, from its first sample, and the gain comes back
+ *     at `LIMIT_RELEASE_DB_PER_S`, ramped within each frame. However wrong the curve is on a PC, the table goes out
+ *     quieter than meant or compressed, never clipped. With no level in force (100 %) frames go out untouched.
+ *
  * The lines: the helper's frames (how many, peak and RMS as tapped and as sent) and the frames posted to the panel page
  * or dropped (with the reason), each once at the end of a turn and every `TABLE_LOG_MS` while it lasts.
  */
 
 /** Every 30 s while the table sound flows, and once at the end of a turn. */
 export const TABLE_LOG_MS = 30_000;
-/** 1 / 0.1²: the boost that undoes the lowest "my table while I play" (10 %, `VOLUME_RANGE`). */
-export const TAP_GAIN_MAX = 100;
+/** 1 / 0.1: the boost that undoes the lowest "my table while I play" (10 %, `VOLUME_RANGE`; D2.8.7: 1 / v). */
+export const TAP_GAIN_MAX = 10;
+/** D2.8.7: the limiter's ceiling, -1 dBFS. */
+export const LIMIT_CEILING = 0.891;
+/** D2.8.7: how fast the limiter gives the gain back, in dB a second. */
+export const LIMIT_RELEASE_DB_PER_S = 12;
 /** Float32 stereo at 48 kHz: the helper's frames. */
 const SAMPLE_RATE = 48_000;
 const CHANNELS = 2;
 
 /**
  * The gain that undoes the session volume the helper set (`percent` of `level <pid> <percent>`, null = none in force):
- * 1 / v² (the measured curve, see the header), at most `TAP_GAIN_MAX`; 0 for a level of 0 or less (silence, never
- * infinity); 1 for none, 100 % or more, or a value that is not a number.
+ * 1 / v (D2.8.7: the curve VPX's tap followed on 2026-12-06, see the header), at most `TAP_GAIN_MAX`; 0 for a level
+ * of 0 or less (silence, never infinity); 1 for none, 100 % or more, or a value that is not a number.
  */
 export function tapGainFor(percent: number | null | undefined): number {
   if (typeof percent !== 'number' || !Number.isFinite(percent) || percent >= 100) return 1;
   if (percent <= 0) return 0;
-  const v = percent / 100;
-  return Math.min(TAP_GAIN_MAX, 1 / (v * v));
+  return Math.min(TAP_GAIN_MAX, 100 / percent);
 }
 
 /** float32 samples of a frame (a copy when the bytes do not sit on a 4-byte boundary). */
@@ -54,6 +68,62 @@ export function scalePcm(pcm: Uint8Array, gain: number): Uint8Array {
   return new Uint8Array(out.buffer);
 }
 
+export interface TableLimiter {
+  /**
+   * One frame scaled by `gain` and kept under `LIMIT_CEILING` (a new buffer; the input is untouched). At gain 1 with
+   * nothing held back, the frame itself. `lowest`: the smallest gain applied to any sample of it.
+   */
+  process(pcm: Uint8Array, gain: number): { out: Uint8Array; lowest: number };
+  /** Forget the held gain (a new turn). */
+  reset(): void;
+}
+
+/** D2.8.7: the send side's limiter (see the header). Frames are float32 stereo at 48 kHz. */
+export function createTableLimiter(): TableLimiter {
+  /** The gain the last frame ended at; null: none yet (the next frame starts at its own target). */
+  let held: number | null = null;
+  /** The target of the last frame: a new one (a level coming into force or changed) is taken at once when nothing is
+   * held back, and only the limiter's own hold is given back slowly. */
+  let lastTarget: number | null = null;
+  return {
+    process(pcm, gain) {
+      const target = Number.isFinite(gain) && gain > 0 ? gain : 0;
+      const src = pcmSamples(pcm);
+      let peak = 0;
+      for (let i = 0; i < src.length; i++) {
+        const a = Math.abs(src[i]!);
+        if (a > peak) peak = a;
+      }
+      const room = peak * target > LIMIT_CEILING ? LIMIT_CEILING / peak : target;
+      if (held !== null && lastTarget !== null && target !== lastTarget && held >= lastTarget - 1e-9) held = target;
+      lastTarget = target;
+      const from = held ?? target;
+      if (target === 1 && room === 1 && from === 1) {
+        held = 1;
+        return { out: pcm, lowest: 1 };
+      }
+      const seconds = src.length / CHANNELS / SAMPLE_RATE;
+      const back = Math.pow(10, (LIMIT_RELEASE_DB_PER_S * seconds) / 20);
+      // Down at once (from the frame's first sample), up no faster than the release, never past the target.
+      const start = room < from ? room : from;
+      const end = room < from ? room : Math.min(room, target, from * back);
+      const out = new Float32Array(src.length);
+      const pairs = src.length / CHANNELS;
+      for (let i = 0; i < src.length; i++) {
+        const g = pairs > 1 ? start + ((end - start) * Math.floor(i / CHANNELS)) / (pairs - 1) : end;
+        const x = src[i]! * g;
+        out[i] = x > 1 ? 1 : x < -1 ? -1 : x;
+      }
+      held = end;
+      return { out: new Uint8Array(out.buffer), lowest: Math.min(start, end) };
+    },
+    reset() {
+      held = null;
+      lastTarget = null;
+    },
+  };
+}
+
 /** Linear amplitude to dBFS, one decimal; -Infinity for silence. */
 export const dbfs = (amplitude: number): number => (amplitude > 0 ? Math.round(200 * Math.log10(amplitude)) / 10 : -Infinity);
 
@@ -74,9 +144,11 @@ export interface TapWindow {
   /** The level the last frame's gain undid (null: none in force) and that gain. */
   percent: number | null;
   gain: number;
+  /** D2.8.7: the most the limiter took off in the window, as a ratio to the gain (1: nothing). */
+  limited: number;
 }
 
-const emptyWindow = (): TapWindow => ({ frames: 0, samples: 0, tappedPeak: 0, tappedSq: 0, sentPeak: 0, sentSq: 0, percent: null, gain: 1 });
+const emptyWindow = (): TapWindow => ({ frames: 0, samples: 0, tappedPeak: 0, tappedSq: 0, sentPeak: 0, sentSq: 0, percent: null, gain: 1, limited: 1 });
 
 /**
  * `audio: table sound tapped: 3000 frames (30.0 s of sound) in 30 s, peak -3.2 dBFS, RMS -21.4 dBFS; sent at peak
@@ -90,12 +162,16 @@ export function tapLine(w: TapWindow, seconds: number, end: boolean): string {
   if (w.gain === 1) return `${head}, ${tapped}; sent as tapped`;
   const why = w.percent !== null ? `undoing my table at ${w.percent} %` : 'a level in force';
   const gainText = w.gain === 0 ? 'x0, silence' : `x${w.gain.toFixed(2)}, +${(20 * Math.log10(w.gain)).toFixed(1)} dB`;
-  return `${head}, ${tapped}; sent at peak ${dbfsText(w.sentPeak)}, RMS ${dbfsText(rms(w.sentSq))} (${gainText}, ${why})`;
+  const limit = w.limited < 0.999 && w.gain > 0 ? `; the limiter took up to ${(-20 * Math.log10(w.limited)).toFixed(1)} dB off` : '';
+  return `${head}, ${tapped}; sent at peak ${dbfsText(w.sentPeak)}, RMS ${dbfsText(rms(w.sentSq))} (${gainText}, ${why})${limit}`;
 }
 
 export interface TapMeter {
-  /** One frame as tapped and as sent, with the level its gain undid. */
-  add(tapped: Uint8Array, sent: Uint8Array, percent: number | null, gain: number): void;
+  /**
+   * One frame as tapped and as sent, with the level its gain undid; `lowest`: the smallest gain the limiter applied to
+   * it (D2.8.7; the gain itself when nothing was held back).
+   */
+  add(tapped: Uint8Array, sent: Uint8Array, percent: number | null, gain: number, lowest?: number): void;
   /**
    * Called after each frame: the periodic line when `TABLE_LOG_MS` have passed since the window opened (its first
    * frame's call), else null.
@@ -118,7 +194,7 @@ export function createTapMeter(start: number): TapMeter {
     return line;
   };
   return {
-    add(tapped, sent, percent, gain) {
+    add(tapped, sent, percent, gain, lowest = gain) {
       const a = pcmSamples(tapped);
       const b = sent === tapped ? a : pcmSamples(sent);
       w.frames++;
@@ -135,6 +211,7 @@ export function createTapMeter(start: number): TapMeter {
       }
       w.percent = percent;
       w.gain = gain;
+      if (gain > 0) w.limited = Math.min(w.limited, lowest / gain);
     },
     due(now) {
       if (w.frames === 0) return null;

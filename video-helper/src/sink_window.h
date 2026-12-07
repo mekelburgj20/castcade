@@ -31,9 +31,10 @@ struct WindowOptions {
   // I11.5.2, the PuP window (`pupsink window`): shown only while pictures come (made hidden; shown without taking the
   // focus at the first picture; hidden 2 s after the last), no "waiting" text, no full-screen toggle.
   bool autohide = false;
-  // With autohide: window titles / class names (FindNamedWindow) of this PC's own PuP backglass. The window is put
-  // exactly over the first one found, borderless and topmost, and follows it once a second; none found = the
-  // placement above (or the default).
+  // With autohide: window titles / class names (FindNamedScreen) of this PC's own PuP backglass or DMD. The window is
+  // put exactly over that screen's place (the first named window's rectangle, hidden or not, while something of its
+  // program is shown there), borderless and topmost, and follows it once a second; none = the placement above (or
+  // the default).
   std::vector<std::string> over;
 };
 

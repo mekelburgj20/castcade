@@ -59,7 +59,7 @@ selectable for one release (§6.4).
 
 ```
 castcade-video.exe                       the stdio protocol below (how the companion runs it)
-castcade-video.exe --version             "castcade-video 0.3.0"
+castcade-video.exe --version             "castcade-video 0.3.1"
 castcade-video.exe --probe               opens each encoder and decoder candidate in turn, closes it again, prints one
                                          JSON line: {"encoder": "h264_nvenc", "decoder": "h264_cuvid", "gpu": "<DXGI adapter name>"}
 castcade-video.exe --bench [--seconds 10] [--width 1354 --height 1440 --fps 60] [--kbps 20000] [--gpu-load]
@@ -123,8 +123,8 @@ Commands (companion → helper):
 | `send` | `on: bool` | Whether this rig is sending now (the player up): the encoder runs and the video sender is active; off = the track is paused (the transceiver stays). |
 | `rungs` | `max_kbps`, `pin?: int \| null` | The ladder ceiling (this rig's; the host-wide one is D10.5.1) and an optional manual pin to one rung; absent or null = the controller chooses (D10.5, below). |
 | `sink` | `kind: ring \| window \| none`, `token?`; window only, all optional: `title`, `topmost: bool`, `monitor: int`, `x, y, width, height` | Where decoded frames go: the `recv` ring (the layer draws it), a window the helper opens itself (desktop watchers, D10.4; "The window" below), or nowhere. The last `sink` wins. |
-| `pupsource` | `track?: backglass \| dmd` (absent = `backglass`), `kind: wgc \| none`, `titles: [string]`, `width`, `height`, `fps` | 0.3.0. The window sent on that track (the backglass or the DMD of the player up): the first of `titles` found, exact title (case-insensitive) first, then exact class name; visible, not minimised, not cloaked, non-empty client area, not this process; the largest of several. Searched again every second while missing. Held to 1280x720 and 24 fps (backglass) or 30 fps (DMD); a larger ask is lowered, not refused. Sent only while `send on` and the window is being captured. `none` stops it. Each track has its own source; another `track` is `bad_command`. |
-| `pupsink` | `track?: backglass \| dmd` (absent = `backglass`), `kind: ring \| window \| none`, `token?`; window: `over?: [string]`, `title?`, `topmost?`, `x?, y?, width?, height?` | 0.3.0. Where decoded frames of that track go: its ring (`pup` for the backglass, `dmd` for the DMD; the fork draws them), a window of the helper's own (desktop watchers), or nowhere. `over`: titles as in `pupsource`; the window is placed exactly over the first such window of this PC (its own idle backglass or DMD), borderless and topmost, and follows it once a second; none found = the given rect or a default one. The window is shown only while frames arrive (hidden 2 s after the last). Default title `Castcade — backglass` / `Castcade — DMD`. Each track has its own sink; the last `pupsink` of a track wins. |
+| `pupsource` | `track?: backglass \| dmd` (absent = `backglass`), `kind: wgc \| none`, `titles: [string]`, `width`, `height`, `fps` | 0.3.0. The screen sent on that track (the backglass or the DMD of the player up), as the player's VPX shows it (0.3.1, below): the first of `titles` found, exact title (case-insensitive) first, then exact class name, shown or hidden, not this process (a shown one before a hidden one, the largest of several); its rectangle, kept inside its monitor, cut out of a capture of that monitor, so every window drawn over it (a PuP pack's pop-up screens) comes too. Nothing is sent while the named window is hidden and no shown window of its program overlaps its place. Searched again every second while missing. Held to 1280x720 and 24 fps (backglass) or 30 fps (DMD); a larger ask is lowered, not refused. Sent only while `send on` and the window is being captured. `none` stops it. Each track has its own source; another `track` is `bad_command`. |
+| `pupsink` | `track?: backglass \| dmd` (absent = `backglass`), `kind: ring \| window \| none`, `token?`; window: `over?: [string]`, `title?`, `topmost?`, `x?, y?, width?, height?` | 0.3.0. Where decoded frames of that track go: its ring (`pup` for the backglass, `dmd` for the DMD; the fork draws them), a window of the helper's own (desktop watchers), or nowhere. `over`: titles as in `pupsource`; the window is placed exactly over that screen's place on this PC (its own idle backglass or DMD, found as `pupsource` finds it), borderless and topmost, kept out of every screen capture, and follows it once a second; none found = the given rect or a default one. The window is shown only while frames arrive (hidden 2 s after the last). Default title `Castcade — backglass` / `Castcade — DMD`. Each track has its own sink; the last `pupsink` of a track wins. |
 | `quit` | | Close everything and exit 0. Closing stdin does the same. |
 
 Events (helper → companion):
@@ -254,6 +254,42 @@ shown at their test windows' exact rects and hidden again; both 0.2.1 roles pass
 640x360 (about 10 s), then 21–22 fps at 1.2–1.4 Mbps. VP8 encode 1.6–2.0 ms a frame at 640x360 (2.8–3.2 ms at
 1280x720): about 4 % of one core per watcher at 21 fps; decode 0.8–1.5 ms. The DMD track beside it: 0.1–0.3 ms a
 frame at 512x128. The main track held 30 fps at about 5 Mbps meanwhile.
+
+### What 0.3.1 changes: a screen is captured as the player's VPX shows it (I11.5.2.7)
+
+The match night of 2026-12-06 (three players, the fork d8b9558 on the owner's PC): watchers saw a PuP pack's
+background loop where the player saw mode videos, and nothing at all of some packs. A PuP pack draws one screen as a
+**stack of windows** of PinUP's process: the screen's own window (`PUPSCREEN5`, `PUPSCREEN2`), which PinUP leaves
+hidden when nothing plays on it, and pop-up screens the pack places over it with `CustomPos` (Die Hard Trilogy plays
+78 of its triggers on screen 12, `FullSizeVids`, placed over screen 5; Blood Machines most of its own on screens 11
+to 15, all over screen 5). VPX's `CaptureExternalDMD` / `CapturePUP` (captureExt.cpp) finds the named window with
+`FindWindow`, hidden or not, and copies its rectangle out of a desktop duplicate of its monitor, so the player sees
+the whole stack. 0.3.0 captured the one named window with WGC, and only when it was visible: the watcher got the base
+layer (Die Hard's background loop and score labels without the mode videos over them), or nothing (Die Hard's hidden
+screen 2, both of Blood Machines' screens: `pup source missing` on every PC all evening).
+
+- `FindNamedScreen` (`src/source_wgc.h`): the named window by VPX's rule (title, then class; hidden too), its
+  `GetWindowRect` kept inside its monitor (`MonitorFromRect`), and the topmost shown window of the **same process**
+  over that rectangle.
+- The source captures the **monitor** (`IGraphicsCaptureItemInterop::CreateForMonitor`, cursor and border off) and
+  crops each frame to the rectangle on the GPU before the copy to the CPU (the copy stays the rectangle's size). The
+  rectangle is looked up again every second: a move updates the crop, another monitor or another window restarts the
+  capture.
+- **Never the desktop:** while the named window is hidden and no shown window of its program overlaps its place, the
+  rectangle would be whatever else is on that monitor (a whole monitor, for the owner's `PUPSCREEN2`): nothing is sent
+  (`pupsource` `missing`, with the reason on stderr once). While shown windows of its program cover only part of the
+  rectangle (a small pop-up over a hidden whole-monitor screen), the rest of each frame is sent black (`MaskUncovered`,
+  the cover looked up again every second), so the desktop beside a pop-up never goes out either. Anything of another
+  program in front of a covered part is in the picture, as it is in the player's own headset.
+  `--test-window <t> --stack <t2> --stack-half` with `--wgc-selftest --screen <t>` shows both: the centre in the
+  pop-up's colour, the corner black.
+- The `pupsink window` is kept out of every capture (`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`), since it
+  sits on the very place a source captures.
+- `--wgc-selftest --screen "PUPSCREEN5,PUPSCREEN1"` prints what a source with those titles finds (the window, hidden
+  or not, its rectangle, what is shown there) and captures it, with the colour at its centre each second; on a rig
+  with a PuP table open it says in one line what a watcher would get. `--test-window <title> --stack <title2>` makes
+  the stack: `<title>` hidden, `<title2>` of the same process shown over it (test windows are topmost now, as PinUP's
+  screens are).
 
 ### The ladder and the controller (D10.5; `src/ladder.{h,cpp}`, `src/controller.{h,cpp}`)
 
