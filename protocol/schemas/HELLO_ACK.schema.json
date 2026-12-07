@@ -587,6 +587,30 @@
                 }
               ],
               "description": "The ms left of the countdown, or of the wait when it has a limit; null: no limit."
+            },
+            "resetting": {
+              "description": "A19: while `waitsFor` is `own_games`: the players of this start whose table the lobby's PC asks to go back to its start (the game on it is ended by Castcade, never posted anywhere: the match begins from the table's start). Each of them puts its table back at once (`PARTICIPANT_UPDATE.ownGame` false when done). Only players whose PC said `PARTICIPANT_UPDATE.canReset`; the starter of a start from the table keeps their game. Absent or empty: nobody.",
+              "maxItems": 4,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "description": "Stable participant id for this match: the ArcAid user id, or a fakeclient label."
+              }
+            },
+            "notReset": {
+              "description": "A19: players of this start whose table was asked to go back to its start and has not in time (or could not): the start waits for the game on their table to end, as it did before A19. Absent or empty: nobody.",
+              "maxItems": 4,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "description": "Stable participant id for this match: the ArcAid user id, or a fakeclient label."
+              }
             }
           },
           "required": [

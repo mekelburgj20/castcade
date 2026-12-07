@@ -175,6 +175,24 @@ const HelloAckLobby = {
       waitsFor: z.enum(['result', 'tables', 'other_tables', 'own_games', '3d']).nullable().describe('What the start waits for; null: it is counting down (`leftMs`).'),
       waitsOn: z.array(PlayerId).default([]).describe('The members it waits for.'),
       leftMs: z.number().int().min(0).max(120_000).nullable().describe('The ms left of the countdown, or of the wait when it has a limit; null: no limit.'),
+      // A19 (2026-12-07, the owner: "What happens in the lobby stays in the lobby until a match begins"): two optional
+      // keys, never logged, so still protocol 7 by the precedent of `order`. A lobby's PC from before never sends them,
+      // and a member of a new build then puts nothing back (it waits as before); a member from before strips them and
+      // waits for the game on the table to end, as before.
+      resetting: z
+        .array(PlayerId)
+        .max(4)
+        .optional()
+        .describe(
+          "A19: while `waitsFor` is `own_games`: the players of this start whose table the lobby's PC asks to go back to its start (the game on it is ended by Castcade, never posted anywhere: the match begins from the table's start). Each of them puts its table back at once (`PARTICIPANT_UPDATE.ownGame` false when done). Only players whose PC said `PARTICIPANT_UPDATE.canReset`; the starter of a start from the table keeps their game. Absent or empty: nobody.",
+        ),
+      notReset: z
+        .array(PlayerId)
+        .max(4)
+        .optional()
+        .describe(
+          'A19: players of this start whose table was asked to go back to its start and has not in time (or could not): the start waits for the game on their table to end, as it did before A19. Absent or empty: nobody.',
+        ),
     })
     .nullable()
     .optional()
@@ -355,6 +373,14 @@ export const ParticipantUpdate = z
     stance: Stance.optional().describe("A17: the sender's choice now, Play or Watch at the next start. It changes nothing in a game that is being played."),
     noCopy: z.boolean().optional().describe("A17: true: the sender's PC has no copy of the lobby's table (`HELLO_ACK.hostGame`); false: it has."),
     ownGame: z.boolean().optional().describe("A17: true: a game the match does not own is running on the sender's table (played alone, in the lobby or as a watcher); false: it has ended."),
+    // A19 (2026-12-07): optional, never logged, sent only in a lobby. A lobby's PC from before strips it and waits for
+    // the sender's game to end, as it always did.
+    canReset: z
+      .boolean()
+      .optional()
+      .describe(
+        "A19: true: the sender's PC can put its open table back to its start when a start asks it to (`HELLO_ACK.start.resetting`): its Castcade VPX build said it can, or its Castcade can close the table and open it again. False: it cannot (no table open, or a reset of it failed). Absent: no change; never said: cannot.",
+      ),
     // A17 step 10 (2026-11-26): optional, never logged, sent only in a lobby.
     tableChange: TableChange.nullable()
       .optional()

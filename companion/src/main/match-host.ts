@@ -619,6 +619,12 @@ export interface MatchHostOptions {
    */
   stream3d?: Stream3dHost;
   /**
+   * A19: puts this PC's table back to its start for a match start, the game on it posting no score
+   * (`main/table-reset.ts`). A getter: the shell's one-step flow, whose fallback rung it uses, is made after this
+   * host. Absent, or answering undefined → this PC never says it can reset, and a warm-up game is waited for as before.
+   */
+  resetTable?(): ((done: (r: { ok: true; how: string } | { ok: false; why: string }) => void) => void) | undefined;
+  /**
    * I11.4.15: the table objects of a table file on this PC (`launch/table-objects.ts`: what the Castcade VPX build
    * reported for it, else computed from the file; kept by path, size and time). A host announces its own table's with
    * its fingerprint until its VPX has said them itself. Absent → nothing is announced before that `hello`.
@@ -2458,6 +2464,16 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       },
       // A16.2: the witness knows the machine's high-score list (a test witness may not).
       highScoreQualifies: (score) => witness.highScoreQualifies?.(score) ?? false,
+      // A19: the reset of this PC's table at a match start (a warm-up game on it), when the shell has one.
+      ...(opts.resetTable?.()
+        ? {
+            resetTable: (done: (r: { ok: true; how: string } | { ok: false; why: string }) => void): void => {
+              const reset = opts.resetTable?.();
+              if (reset) reset(done);
+              else done({ ok: false, why: 'Castcade cannot reset a table on this PC any more' });
+            },
+          }
+        : {}),
       // A16.3: every other player is shown in 3D here, so a finished game's ending can wait under the watch.
       spentWatched: (): boolean => {
         const a: Active | null = active;

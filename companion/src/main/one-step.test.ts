@@ -3089,3 +3089,56 @@ describe("A17.14: a table in VPX's editor is not an open table to play (the owne
     expect(changeWords('offered', 'Monster Bash', null, 'here', null, true)).toBe("The lobby's table is Monster Bash, and no table is open on this PC. Open it: Castcade opens Monster Bash.");
   });
 });
+
+describe('A19: the fallback rung of a table reset at a match start (restartTable)', () => {
+  it('closes the open table, game or not, and starts the same file again', async () => {
+    const w = world({ openPath: MB.vpxPath, followed: true });
+    await w.table(MB.tableId);
+    await w.one.host({ ...HOST, tablePath: null });
+    await w.game({ inGame: true, scores: [1000] });
+    const asking = w.one.restartTable();
+    await flush();
+    expect(w.closes).toHaveLength(1);
+    expect(w.closes[0]).toMatchObject({ table: MB.tableId, pid: 4242 });
+    // The warm-up game does not hold this close: ending it is the point.
+    expect(w.closes[0]!.mayClose()).toBe(true);
+    const before = w.launched.length;
+    await w.closed();
+    expect(await asking).toEqual({ ok: true, why: `${MB.tableId} was closed and is started again`, acted: true });
+    expect(w.launched.slice(before)).toEqual([MB.vpxPath]);
+    expect(w.logs.some((l) => l === `launch: ${MB.tableId} started (a match start put it back to its start)`)).toBe(true);
+  });
+
+  it('asks nothing, and says why, when it cannot know what to close or what to start', async () => {
+    const none = world({ openPath: MB.vpxPath });
+    await none.table(MB.tableId);
+    expect(await none.one.restartTable()).toEqual({ ok: false, why: 'this PC is in no lobby', acted: false });
+    const two = world({ openPath: MB.vpxPath });
+    await two.table(MB.tableId);
+    await two.one.host({ ...HOST, tablePath: null });
+    await two.vpx(2);
+    expect(await two.one.restartTable()).toEqual({ ok: false, why: 'more than one VPX is open on this PC', acted: false });
+    const unknown = world({});
+    await unknown.table(MB.tableId);
+    await unknown.one.host({ ...HOST, tablePath: null });
+    expect(await unknown.one.restartTable()).toEqual({ ok: false, why: `Castcade does not know the file of ${MB.tableId}`, acted: false });
+    const blind = world({ openPath: MB.vpxPath });
+    await blind.table(MB.tableId);
+    await blind.one.host({ ...HOST, tablePath: null });
+    await blind.watch(false);
+    expect(await blind.one.restartTable()).toMatchObject({ ok: false, acted: false });
+    for (const w of [none, two, unknown, blind]) expect(w.closes).toEqual([]);
+  });
+
+  it('a close that VPX did not obey in time: not ok, nothing started, the request counted as made', async () => {
+    const w = world({ openPath: MB.vpxPath });
+    await w.table(MB.tableId);
+    await w.one.host({ ...HOST, tablePath: null });
+    const asking = w.one.restartTable();
+    await flush();
+    const before = w.launched.length;
+    w.closes[0]!.answer({ state: 'ask', why: '15 s after it was asked to close', asked: true });
+    expect(await asking).toEqual({ ok: false, why: 'it did not close (15 s after it was asked to close)', acted: true });
+    expect(w.launched.length).toBe(before);
+  });
+});

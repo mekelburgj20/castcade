@@ -255,6 +255,12 @@ export interface LobbyOptions {
   /** Step 6: the longest a start waits for its players' 3D connections, from the first time it was held for them. Default 45 s. */
   start3dMaxMs?: number;
   /**
+   * A19: the longest a start waits for the tables it asked to go back to their start (`HELLO_ACK.start.resetting`),
+   * from the moment it first asked. A table still in its game then is no longer asked: the start waits for that game
+   * to end, as before A19 (`start.notReset`). Default `DEFAULT_RESET_LIMIT_MS`.
+   */
+  resetLimitMs?: number;
+  /**
    * Step 6: whether the picture or the state stream of a player who is away still reaches this PC (the shell knows;
    * the engine asks once, when that player's turn clock runs out while they hold the grant). Default: it does not.
    */
@@ -331,6 +337,16 @@ interface PendingStart {
   capAt: number | null;
   /** A HELLO_ACK has said it. */
   announced: boolean;
+  /**
+   * A19: while it waits for games of the players' own (`own_games`): the players whose table it asks to go back to its
+   * start now (`start.resetting`), everyone it ever asked, and those it gave up on at the limit (`start.notReset`, with
+   * the ones whose PC said it could not after all). One limit, counted from the first ask (`resetAt`).
+   */
+  resetting: PlayerId[];
+  resetAsked: Set<PlayerId>;
+  resetGaveUp: Set<PlayerId>;
+  resetTimer: TimerHandle | null;
+  resetAt: number | null;
 }
 
 export interface HostOptions {
@@ -556,6 +572,12 @@ export function droppedByReason(name: string): string {
 }
 /** A17 step 6: a start waits for its players' 3D connections this long at most, from the first time it was held (I11.4.9). */
 export const DEFAULT_START_3D_MAX_MS = 45_000;
+/**
+ * A19: a start waits this long at most for the tables it asked to go back to their start, from its first ask. The
+ * slowest way back is the close of the table (`launch/vpx-close.ts`: 6 s for the Castcade VPX build's `quit`, then
+ * 15 s for the window message) before the same table is opened again; the fork's `restart` takes about 2 s.
+ */
+export const DEFAULT_RESET_LIMIT_MS = 40_000;
 const DEFAULT_LOG_SIGN_TIMEOUT_MS = 10_000;
 /**
  * A18: a link that drops and is back within this long was never a disconnect. Five seconds: the three short drops of
@@ -678,6 +700,9 @@ export class HostMatch {
   private readonly withoutCopy = new Set<PlayerId>();
   /** A17: the members on whose table a game of their own is running. */
   private readonly inOwnGame = new Set<PlayerId>();
+  /** A19: the members whose PC said it can put its table back to its start (`PARTICIPANT_UPDATE.canReset`). */
+  private readonly canResetTable = new Set<PlayerId>();
+  private readonly resetLimitMs: number;
   /**
    * A17: the members the open match's log is still being sent to, each with the index of the next entry to send.
    * Nobody in here is sent a logged message (it would land in a log that is not there yet); the page that follows
@@ -763,6 +788,7 @@ export class HostMatch {
     this.dropMs = drop === null ? null : Math.max(0, Math.min(600_000, drop));
     this.returnAllowMs = Math.max(0, lobby?.returnAllowMs ?? 0);
     this.start3dMaxMs = Math.max(0, lobby?.start3dMaxMs ?? DEFAULT_START_3D_MAX_MS);
+    this.resetLimitMs = Math.max(0, Math.min(120_000, lobby?.resetLimitMs ?? DEFAULT_RESET_LIMIT_MS));
     this.stillSeen = lobby?.stillSeen ?? (() => false);
     this.fingerprintPolicy = opts.fingerprintPolicy ?? 'refuse';
     this.turnMode = opts.turnMode ?? 'alternating';
@@ -1125,8 +1151,28 @@ export class HostMatch {
     const p = this.pending;
     if (!p) return null;
     const now = this.s.clock.now();
-    const leftMs = p.endsAt !== null ? p.endsAt - now : p.waitsFor === '3d' && p.capAt !== null ? p.capAt - now : null;
-    return { by: p.by, players: [...p.players], newMatch: p.newMatch, waitsFor: p.waitsFor, waitsOn: [...p.waitsOn], leftMs: leftMs === null ? null : Math.max(0, Math.min(120_000, Math.round(leftMs))) };
+    // A19: the tables asked to go back to their start, and those asked that did not in time (or could not).
+    const resetting = p.waitsFor === 'own_games' ? p.resetting.filter((id) => p.waitsOn.includes(id)) : [];
+    const notReset = p.waitsFor === 'own_games' ? p.waitsOn.filter((id) => p.resetAsked.has(id) && !resetting.includes(id)) : [];
+    const leftMs =
+      p.endsAt !== null
+        ? p.endsAt - now
+        : p.waitsFor === '3d' && p.capAt !== null
+          ? p.capAt - now
+          : resetting.length > 0 && p.resetAt !== null
+            ? p.resetAt - now
+            : null;
+    return {
+      by: p.by,
+      players: [...p.players],
+      newMatch: p.newMatch,
+      waitsFor: p.waitsFor,
+      waitsOn: [...p.waitsOn],
+      leftMs: leftMs === null ? null : Math.max(0, Math.min(120_000, Math.round(leftMs))),
+      // (Only when there is something to say: a start of a lobby where nobody resets reads as before A19.)
+      ...(resetting.length > 0 ? { resetting } : {}),
+      ...(notReset.length > 0 ? { notReset } : {}),
+    };
   }
 
   /** A17 step 6: the lobby's table as picked, and who picked it (null: nobody yet, it follows this PC's own table). */
@@ -2607,6 +2653,12 @@ export class HostMatch {
       else this.inOwnGame.delete(id);
       changed = true;
     }
+    // A19: whether this member's PC can put its table back to its start when a start asks it to.
+    if (u.canReset !== undefined && u.canReset !== this.canResetTable.has(id)) {
+      if (u.canReset) this.canResetTable.add(id);
+      else this.canResetTable.delete(id);
+      changed = true;
+    }
     // Step 10: where this member's PC stands on its way to the lobby's table (null: nothing to say any more).
     if (u.tableChange !== undefined && (u.tableChange ?? undefined) !== this.changing.get(id)) {
       if (u.tableChange === null) this.changing.delete(id);
@@ -2655,6 +2707,7 @@ export class HostMatch {
     this.playOrder = this.playOrder.filter((id) => id !== peer);
     this.withoutCopy.delete(peer);
     this.inOwnGame.delete(peer);
+    this.canResetTable.delete(peer);
     this.changing.delete(peer);
     this.copies.delete(peer);
     if (this.stream3dWait.delete(peer)) this.armStream3dTimer();
@@ -2787,6 +2840,11 @@ export class HostMatch {
       capTimer: null,
       capAt: null,
       announced: false,
+      resetting: [],
+      resetAsked: new Set(),
+      resetGaveUp: new Set(),
+      resetTimer: null,
+      resetAt: null,
     };
     // The checks, now: it counts down, waits, or is refused with the sentence of the check that failed.
     this.judgeStart();
@@ -3039,6 +3097,8 @@ export class HostMatch {
       p.endsAt = null;
       p.waitsFor = v.waitsFor;
       p.waitsOn = v.on;
+      // A19: games of the players' own: their tables are asked to go back to their start, where their PC can.
+      this.askResets(p, v.waitsFor === 'own_games' ? v.on : []);
       // The 3D wait has one limit, counted from the first time this start was held for it.
       if (v.waitsFor === '3d' && p.capAt === null) {
         p.capAt = this.s.clock.now() + this.start3dMaxMs;
@@ -3053,10 +3113,12 @@ export class HostMatch {
     }
     p.waitsFor = null;
     p.waitsOn = [];
+    this.askResets(p, []);
     if (p.due) {
       // The countdown ran out and the checks pass: it starts.
       this.pending = null;
       if (p.capTimer !== null) this.s.clock.clearTimeout(p.capTimer);
+      if (p.resetTimer !== null) this.s.clock.clearTimeout(p.resetTimer);
       if (p.newMatch) {
         if (st.phase === 'ended') this.closeMatch('a new match was started');
         this.beginMatch(p.players);
@@ -3110,7 +3172,36 @@ export class HostMatch {
     if (!p) return;
     if (p.timer !== null) this.s.clock.clearTimeout(p.timer);
     if (p.capTimer !== null) this.s.clock.clearTimeout(p.capTimer);
+    if (p.resetTimer !== null) this.s.clock.clearTimeout(p.resetTimer);
     this.pending = null;
+  }
+
+  /**
+   * A19 (2026-12-07, the owner: "What happens in the lobby stays in the lobby until a match begins"): the players of a
+   * start whose own game it waits for (`own`) have their table asked to go back to its start (`start.resetting`), when
+   * their PC said it can (`canReset`) and the limit has not given up on them. The starter of a start from the table is
+   * never among them: their game is the match's first (`checkStart` leaves them out). One limit for the start, from
+   * its first ask: whoever is still in their game then is no longer asked, and the start waits for that game to end,
+   * as it did before (`start.notReset`). Called on every judgement of the start; sends nothing.
+   */
+  private askResets(p: PendingStart, own: readonly PlayerId[]): void {
+    const ask = own.filter((id) => this.canResetTable.has(id) && !p.resetGaveUp.has(id));
+    p.resetting = ask;
+    for (const id of ask) p.resetAsked.add(id);
+    if (ask.length === 0 || p.resetAt !== null) return;
+    p.resetAt = this.s.clock.now() + this.resetLimitMs;
+    p.resetTimer = this.s.clock.setTimeout(
+      this.guarded('the limit of the reset of the tables', () => {
+        p.resetTimer = null;
+        if (this.pending !== p || this.detached) return;
+        // Still in their game: not asked any more.
+        const late = p.resetting.filter((id) => this.inOwnGame.has(id));
+        if (late.length === 0) return;
+        for (const id of late) p.resetGaveUp.add(id);
+        this.resendAck();
+      }),
+      this.resetLimitMs,
+    );
   }
 
   // ------------------------------------------------------------------------------------------
@@ -3555,6 +3646,7 @@ export class HostMatch {
     this.stances.set(id, p.stance ?? 'play');
     this.withoutCopy.delete(id);
     this.inOwnGame.delete(id);
+    this.canResetTable.delete(id);
     this.changing.delete(id);
     this.copies.delete(id);
     this.setMismatch(id, compareWithPick(this.hostGame, p.game, this.localId));

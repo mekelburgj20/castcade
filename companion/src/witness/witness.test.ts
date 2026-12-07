@@ -1787,6 +1787,83 @@ describe('createWitness: live mode (a table with a Castcade sidecar posts every 
     expect(h.captures[0]?.detail).toMatch(/abandoned on ball 2/);
   });
 
+  it("A19: the game Castcade's reset for a match start ends posts nothing: not as abandoned, not from the .nv at close; the log says so", async () => {
+    const logs: string[] = [];
+    const h = harness({}, { journalDir: '/journal', journalPollMs: 250, log: (l) => logs.push(l) });
+    h.fs.put(TFTC_PATH, MM_VPX);
+    h.fs.put(TFTC_SIDECAR, SIDECAR_HEAD + "Sub Table1_KeyDown(ByVal KeyCode)\r\nEnd Sub\r\n");
+    await h.fs.mkdir('/nv');
+    h.fs.put('/nv/tftc_400.nv', mmBefore);
+    await h.witness.start();
+    await h.launch(TFTC_CMD, 31);
+    // A warm-up game is on ball 2 when the match start asks for the table back; the reset ends it (table_exit).
+    h.witness.dropGameForReset('a match start puts the table back to its start');
+    h.fs.put(TFTC_JOURNAL, tftcQuitJournalAt(h.clock.now() + 4000).text);
+    await h.poll();
+    await h.flush();
+    await h.flush();
+    h.fs.put('/nv/tftc_400.nv', mmAfter);
+    await h.exit();
+    await h.settle(8000);
+    expect(h.paths('/score')).toEqual([]);
+    expect(h.captures).toEqual([]);
+    expect(logs.some((l) => /Castcade ends the game on it to put the table back to its start \(a match start puts the table back to its start\); that game posts no score/.test(l))).toBe(true);
+    expect(logs.some((l) => /: the game ended by Castcade's reset for a match start \(a match start puts the table back to its start\): no score posted/.test(l))).toBe(true);
+    expect(h.errors).toEqual([]);
+  });
+
+  it('A19: a game that ended normally just before the reset is posted as always; only the game the reset ends is dropped', async () => {
+    const h = liveHarness();
+    await h.fs.mkdir('/nv');
+    h.fs.put('/nv/tftc_400.nv', mmBefore);
+    await h.witness.start();
+    await h.launch(TFTC_CMD, 31);
+    // The drop is already set when the finished game's end is read: a game_over is never the reset's.
+    h.witness.dropGameForReset('a match start puts the table back to its start');
+    h.fs.put(TFTC_JOURNAL, tftcJournalAt(h.clock.now() + 4000).text);
+    await h.poll();
+    await h.flush();
+    await h.flush();
+    expect(h.paths('/score')).toHaveLength(1);
+    expect(h.paths('/score')[0]?.params).toMatchObject({ score: '2318430', reason: 'game_over', quit: '0' });
+    h.fs.put('/nv/tftc_400.nv', mmAfter);
+    await h.exit();
+    await h.settle(8000);
+    expect(h.paths('/score')).toHaveLength(1);
+  });
+
+  it('A19: a reset that asked nothing of VPX is taken back: the game counts as before', async () => {
+    const h = liveHarness();
+    await h.witness.start();
+    await h.launch(TFTC_CMD, 31);
+    h.witness.dropGameForReset('a match start puts the table back to its start');
+    h.witness.dropGameForReset(null);
+    const journal = tftcQuitJournalAt(h.clock.now() + 4000);
+    h.fs.put(TFTC_JOURNAL, journal.text);
+    await h.poll();
+    await h.flush();
+    await h.flush();
+    await h.exit();
+    await h.settle(8000);
+    expect(h.paths('/score')).toHaveLength(1);
+    expect(h.paths('/score')[0]?.params).toMatchObject({ reason: 'shutdown', quit: '1' });
+  });
+
+  it('A19: the drop lasts two minutes: a game abandoned later is the player`s own and posts', async () => {
+    const h = liveHarness();
+    await h.witness.start();
+    await h.launch(TFTC_CMD, 31);
+    h.witness.dropGameForReset('a match start puts the table back to its start');
+    await h.settle(121_000);
+    h.fs.put(TFTC_JOURNAL, tftcQuitJournalAt(h.clock.now() + 4000).text);
+    await h.poll();
+    await h.flush();
+    await h.flush();
+    await h.exit();
+    await h.settle(8000);
+    expect(h.paths('/score')).toHaveLength(1);
+  });
+
   it("C16.2: at a VPX exit the journal pipe is drained first, and the last lines it still held are read before anything acts on the exit", async () => {
     let land = (): void => undefined;
     const drained: string[] = [];

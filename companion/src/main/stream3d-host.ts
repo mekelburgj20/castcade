@@ -273,10 +273,22 @@ export interface ForkQuit {
    * next, as it does when this answers false.
    */
   quitFork(pid: number): boolean;
+  /**
+   * A19 rung 1: the line `restart` to the Castcade VPX build on the control connection: it stops its table and plays
+   * the same table again in the same process (the warm-up game ends, the table is back before ball 1). Only for the
+   * process `pid` proven as for `quitFork`, and only when that build said `caps restart` after its hello (a build from
+   * before the line never says it). Settles ok once the restarted table's `hello` names the same stream port again;
+   * not ok, with the reason in words, when it is not sent, when that VPX exits, or after `RESTART_WAIT_MS`.
+   */
+  restartFork(pid: number): Promise<{ ok: boolean; why: string; sent: boolean }>;
 }
 
 /** A17 step 3: the control line that closes the Castcade VPX build's table and the program with it. */
 export const QUIT_COMMAND = 'quit';
+/** A19: the control line that plays the build's table again from its start, in the same process. */
+export const RESTART_COMMAND = 'restart';
+/** A19: how long a restarted table has to say hello again (measured: 1.4 to 2.8 s on the owner's rig). */
+export const RESTART_WAIT_MS = 20_000;
 
 const describe = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -300,6 +312,12 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
   const ringsTold: { pup: string | null; dmd: string | null } = { pup: null, dmd: null };
   /** The fork on the connection speaks this Castcade's version of the control connection. */
   let connSpeaks = false;
+  /** A19: the `caps` words the fork on the connection said after its hello (`restart`); a new connection says its own. */
+  const connCaps = new Set<string>();
+  /** A19: who waits for the next `hello` (the restart of a table), told the stream port that hello named. */
+  const helloWaiters = new Set<(streamPort: number | null) => void>();
+  /** A19: who waits on a started VPX's exit, by the stream port of its start. */
+  const exitWaiters = new Set<(streamPort: number) => void>();
   const RING_WHAT = { pup: 'backglass', dmd: 'DMD' } as const;
   /** `pup <token>` then `dmd <token>` (or `… off` when the fork had been told one and the setting is now off). */
   const tellPup = (c: ControlConnection): void => {
@@ -466,7 +484,16 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
       pending.set(c, t);
     },
     line(c, text) {
-      if (c === conn) return machine.forkLine(text);
+      if (c === conn) {
+        // A19: `caps <word>…` is the build's own line after its hello (its tokens are never a seventh hello field).
+        const caps = /^caps((?: [a-z][a-z0-9_-]{0,31}){1,16})$/.exec(text.trim());
+        if (caps) {
+          for (const w of (caps[1] ?? '').trim().split(' ')) connCaps.add(w);
+          info(`stream3d: the Castcade VPX build on the control port can: ${[...connCaps].join(', ')}`);
+          return;
+        }
+        return machine.forkLine(text);
+      }
       if (!dropPending(c)) return;
       const l = parseControlLine(text);
       if (!l || l.kind !== 'hello') {
@@ -502,6 +529,7 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
       ringsTold.pup = null;
       ringsTold.dmd = null;
       connSpeaks = l.version === CONTROL_VERSION;
+      connCaps.clear();
       // The VPX of a start that was being watched is up, and a build that was taken for silent is not.
       silentExe = null;
       for (const settle of [...starts]) settle(false);
@@ -513,6 +541,7 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
       if (awaited && connPort !== null && connPort === awaited.streamPort) {
         awaited.tell(/^\d{1,10}$/.test(l.editables) && /^[0-9a-fA-F]{16}$/.test(l.tableHash) ? { editables: Number(l.editables), hash: l.tableHash.toLowerCase() } : null);
       }
+      for (const w of [...helloWaiters]) w(connPort);
     },
     close(c, why) {
       if (dropPending(c) || c !== conn) return;
@@ -521,6 +550,7 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
       ringsTold.pup = null;
       ringsTold.dmd = null;
       connSpeaks = false;
+      connCaps.clear();
       // I11.4.12: it reconnects by itself in a moment; what is said of a table without the fork waits that long.
       lostAt = Date.now();
       const t = setTimeout(() => notify(), (o.forkReconnectGraceMs ?? FORK_RECONNECT_GRACE_MS) + 50);
@@ -626,6 +656,7 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
           onExit: (code) => {
             info(`stream3d: the match table's VPX closed (exit ${code ?? 'unknown'})`);
             startedPids.delete(streamPort);
+            for (const w of [...exitWaiters]) w(streamPort);
             start.ended();
             said.gone();
             machine.forkGone();
@@ -805,6 +836,48 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
       const sent = conn.send(QUIT_COMMAND);
       info(sent ? `stream3d: quit sent to the Castcade VPX build on the control port (pid ${pid}; it closes its table and exits; a build from before the line ignores it)` : 'stream3d: quit could not be sent: the control connection is gone');
       return sent;
+    },
+
+    restartFork(pid) {
+      if (stopped || !conn) return Promise.resolve({ ok: false, why: 'no Castcade VPX build is on the control port', sent: false });
+      const port = connPort;
+      if (port === null || startedPids.get(port) !== pid) {
+        return Promise.resolve({ ok: false, why: 'the Castcade VPX build on the control port is not known to be the table that is open', sent: false });
+      }
+      if (!connCaps.has(RESTART_COMMAND)) {
+        return Promise.resolve({ ok: false, why: 'the Castcade VPX build on this PC is from before the restart line', sent: false });
+      }
+      return new Promise((resolve) => {
+        const asked = Date.now();
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        let sent = false;
+        const settle = (r: { ok: boolean; why: string }): void => {
+          if (timer === null) return;
+          clearTimeout(timer);
+          timer = null;
+          helloWaiters.delete(onHello);
+          exitWaiters.delete(onExit);
+          resolve({ ...r, sent });
+        };
+        const onHello = (p: number | null): void => {
+          if (p !== port) return;
+          info(`stream3d: the restarted table said hello again ${Date.now() - asked} ms after the restart line (pid ${pid})`);
+          settle({ ok: true, why: `the Castcade VPX build played its table again (${((Date.now() - asked) / 1000).toFixed(1)} s)` });
+        };
+        const onExit = (p: number): void => {
+          if (p === port) settle({ ok: false, why: 'that VPX closed' });
+        };
+        timer = setTimeout(() => settle({ ok: false, why: `the table did not come back within ${RESTART_WAIT_MS / 1000} s` }), RESTART_WAIT_MS);
+        (timer as { unref?: () => void }).unref?.();
+        helloWaiters.add(onHello);
+        exitWaiters.add(onExit);
+        sent = conn?.send(RESTART_COMMAND) ?? false;
+        if (!sent) {
+          settle({ ok: false, why: 'the control connection is gone' });
+          return;
+        }
+        info(`stream3d: restart sent to the Castcade VPX build on the control port (pid ${pid}; it plays the same table again from its start)`);
+      });
     },
 
     async stop() {
