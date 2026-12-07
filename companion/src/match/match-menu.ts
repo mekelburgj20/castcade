@@ -54,6 +54,11 @@
  * Castcade build's 3D mode, so the lobby fell back to 2D video for both): **Open <table>**, the first line of a lobby's
  * menu whenever this PC's Match tab offers Open it for the lobby's table (one step's change `offered`), does what that
  * button does (one-step.ts `openPick`).
+ *
+ * D8.10.6 (2026-12-06, the owner: "use the Quest controller's left joystick to move the items in the pop up menu scroll
+ * up or down - rather than pointing"): the OpenXR layer reads the left thumbstick while the menu is open; up and down
+ * are the Up and Down keys, its click is the choose key, and left and right are Left and Right on a volume line only
+ * (`menuAdjusts`): a push to the side never chooses a line, as the Right arrow key does. The match host does the rest.
  */
 
 import type { PanelMenu } from '../media/match-media-types.js';
@@ -515,6 +520,12 @@ export type MenuEffect =
 export function menuIndex(state: MenuState, items: readonly MenuItem[]): number {
   const i = items.findIndex((it) => it.id === state.at);
   return i < 0 ? 0 : i;
+}
+
+/** D8.10.6: the cursor is on a volume line (Left and Right lower and raise it; on any other line Right would choose). */
+export function menuAdjusts(state: MenuState, items: readonly MenuItem[]): boolean {
+  const item = items.find((it) => it.id === state.at);
+  return state.open && item !== undefined && isVolume(item.id);
 }
 
 /** What a press says when the line the cursor was on is no longer there. */

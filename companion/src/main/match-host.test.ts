@@ -2756,6 +2756,65 @@ describe('match host: the in-game menu and the quiet lobby (D8.9 / D8.10, 2026-1
     await C.mh.leave().catch(() => undefined);
   }, 20_000);
 
+  it('D8.10.6: the left thumbstick moves through the open menu (a protocol-7 layer): up and down, − and + on a volume, its click chooses', async () => {
+    type Menu = { items: Array<{ label: string }>; index: number; note: string | null; hint: string } | null;
+    const menus: Menu[] = [];
+    const m = fakeMedia();
+    const media = { ...m.media, setMenu: (v: Menu) => void menus.push(v), pointPanel: () => undefined, onMenuPoint: () => () => undefined };
+    const layer = fakeOverlay();
+    const menuOpen: boolean[] = [];
+    let layerPoint: ((e: unknown) => void) | null = null;
+    Object.assign(layer.overlay as unknown as Record<string, unknown>, {
+      layerProtocol: () => 7,
+      setPointer: () => undefined,
+      setMenuOpen: (open: boolean) => {
+        if (menuOpen.at(-1) !== open) menuOpen.push(open);
+      },
+      onPointer: (cb: (e: unknown) => void) => ((layerPoint = cb), () => undefined),
+    });
+    const t = 1_000_000;
+    const H = make('menu-stick', 'ab'.repeat(32), { witness: liveWitness(VR_VD, VR_OFF).w, media: media as never, vrLayer: layer.overlay, now: () => t });
+    const C = make('menu-stick-client', 'ab'.repeat(32));
+    const labels = (): string[] => menus.at(-1)!.items.map((i) => i.label);
+    const at = (): string => labels()[menus.at(-1)!.index]!;
+    const nav = (key: string): void => layerPoint!({ kind: 'nav', key });
+    const hs = await H.mh.host({ port: 0, ballsPerGame: 3, displayName: 'Owner' });
+    await C.mh.join(hs.invite!, 'Krobs');
+    await until(() => H.mh.status().participants.length === 2);
+    await until(() => layerPoint !== null);
+    // The menu closed: the stick does nothing here (the layer leaves it to VPX), and the layer hears the menu is closed.
+    nav('down');
+    expect(menus.at(-1) ?? null).toBeNull();
+    expect(menuOpen.at(-1) ?? false).toBe(false);
+    // The left menu button opens the menu: the layer hears it is open, and the hint says the stick first.
+    layerPoint!({ kind: 'menu' });
+    expect(menuOpen.at(-1)).toBe(true);
+    expect(menus.at(-1)!.hint.startsWith('Left stick: move')).toBe(true);
+    expect(at()).toBe('Start match');
+    // A push to the side on a line that is not a volume does nothing (the Right key would choose it).
+    nav('right');
+    expect(at()).toBe('Start match');
+    expect(H.mh.status().phase).not.toBe('playing');
+    // Down and up move the cursor round the lines.
+    nav('up');
+    expect(at()).toBe('Close menu');
+    nav('down');
+    expect(at()).toBe('Start match');
+    while (at() !== 'Voice volume') nav('down');
+    // Right and left on a volume line: its + and −.
+    nav('right');
+    expect(H.mh.status().settings.voiceVolume).toBe(175);
+    nav('left');
+    expect(H.mh.status().settings.voiceVolume).toBe(150);
+    // The click chooses: Close menu closes the menu, and the layer gives the stick back to VPX.
+    while (at() !== 'Close menu') nav('down');
+    nav('choose');
+    expect(menus.at(-1)).toBeNull();
+    expect(menuOpen.at(-1)).toBe(false);
+    await H.mh.leave();
+    await C.mh.leave().catch(() => undefined);
+  }, 20_000);
+
   it('says so when another program holds the menu key', async () => {
     const shortcuts = { register: (acc: string) => acc !== 'Control+Alt+M', unregister: () => undefined };
     const H = make('menu-taken', 'ab'.repeat(32), { shortcuts });

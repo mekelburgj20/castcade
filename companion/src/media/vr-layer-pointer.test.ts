@@ -6,7 +6,7 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import type { PanelFrame, PanelFrameSource, VrPointerEvent } from './match-media-types.js';
-import { createLayerReader, createVrLayerOverlay, parsePointer, VR_LAYER_POINTER_PROTOCOL, VR_LAYER_PROTOCOL, type Exec } from './vr-layer.js';
+import { createLayerReader, createVrLayerOverlay, parsePointer, VR_LAYER_POINTER_PROTOCOL, VR_LAYER_PROTOCOL, VR_LAYER_STICK_PROTOCOL, type Exec } from './vr-layer.js';
 
 class FakePipe extends EventEmitter {
   readonly chunks: Buffer[] = [];
@@ -78,9 +78,10 @@ function setup() {
 }
 
 describe('createVrLayerOverlay: the controller pointer (D8.10.3)', () => {
-  it('protocol 6 is the first with the pointer, and this side speaks it', () => {
+  it('protocol 6 is the first with the pointer, 7 the first with the stick in the menu, and this side speaks 7', () => {
     expect(VR_LAYER_POINTER_PROTOCOL).toBe(6);
-    expect(VR_LAYER_PROTOCOL).toBe(6);
+    expect(VR_LAYER_STICK_PROTOCOL).toBe(7);
+    expect(VR_LAYER_PROTOCOL).toBe(7);
   });
 
   it('parsePointer: hover and click with u, v clamped to 0..1, leave, menu; anything else is null', () => {
@@ -89,6 +90,10 @@ describe('createVrLayerOverlay: the controller pointer (D8.10.3)', () => {
     expect(parsePointer(Buffer.from('{"kind":"leave"}'))).toEqual({ kind: 'leave' });
     expect(parsePointer(Buffer.from('{"kind":"menu"}'))).toEqual({ kind: 'menu' });
     expect(parsePointer(Buffer.from('{"kind":"click","u":"x","v":0.1}'))).toBeNull();
+    // D8.10.6: the left stick in the open menu.
+    for (const key of ['up', 'down', 'left', 'right', 'choose'] as const) expect(parsePointer(Buffer.from(`{"kind":"nav","key":"${key}"}`))).toEqual({ kind: 'nav', key });
+    expect(parsePointer(Buffer.from('{"kind":"nav","key":"sideways"}'))).toBeNull();
+    expect(parsePointer(Buffer.from('{"kind":"nav"}'))).toBeNull();
     expect(parsePointer(Buffer.from('{"kind":"wave"}'))).toBeNull();
     expect(parsePointer(Buffer.from('[1,2]'))).toBeNull();
     expect(parsePointer(Buffer.from('not json'))).toBeNull();
@@ -145,6 +150,56 @@ describe('createVrLayerOverlay: the controller pointer (D8.10.3)', () => {
     expect(p.controls().length).toBeGreaterThan(0);
     for (const c of p.controls()) expect(c).not.toHaveProperty('pointer');
     expect(h.log.some((l) => l.includes('speaks pipe protocol 5 (before the pointer)'))).toBe(true);
+  });
+
+  it('D8.10.6, a protocol-7 layer: `menu: true` only while the menu is open with the pointer on; its stick moves reach onPointer only then', async () => {
+    const h = setup();
+    await h.ov.start(h.src);
+    const p = h.pipes[0]!;
+    p.answer();
+    p.emit('data', hello(7));
+    // The menu open without the pointer: nothing to say (the stick is the menu's only with the pointer).
+    h.ov.setMenuOpen!(true);
+    expect(p.controls().at(-1)).not.toHaveProperty('menu');
+    h.ov.setPointer!(true);
+    expect(p.controls().at(-1)).toMatchObject({ pointer: true, menu: true });
+    expect(h.log.some((l) => l.includes('controller pointer, menu open'))).toBe(true);
+    p.emit('data', Buffer.concat([pointerMessage('{"kind":"nav","key":"down"}'), pointerMessage('{"kind":"nav","key":"choose"}')]));
+    expect(h.events).toEqual([
+      { kind: 'nav', key: 'down' },
+      { kind: 'nav', key: 'choose' },
+    ]);
+    expect(h.log).toContain('vr-layer: the first move of the left stick in the menu this connection (down)');
+    h.ov.setMenuOpen!(false);
+    expect(p.controls().at(-1)).toMatchObject({ pointer: true });
+    expect(p.controls().at(-1)).not.toHaveProperty('menu');
+    expect(h.log).toContain("vr-layer: menu closed: the left stick is VPX's");
+    // A move the layer sent before it read that control: not passed on.
+    p.emit('data', pointerMessage('{"kind":"nav","key":"up"}'));
+    expect(h.events).toHaveLength(2);
+    // Stop forgets the open menu.
+    h.ov.setMenuOpen!(true);
+    await h.ov.stop();
+    await h.ov.start(h.src);
+    h.ov.setPointer!(true);
+    const q = h.pipes.at(-1)!;
+    q.answer();
+    q.emit('data', hello(7));
+    expect(q.controls().at(-1)).toMatchObject({ pointer: true });
+    expect(q.controls().at(-1)).not.toHaveProperty('menu');
+  });
+
+  it("D8.10.6: a protocol-6 layer (0.9.x) never gets `menu`: the stick stays VPX's, the pointer as before", async () => {
+    const h = setup();
+    await h.ov.start(h.src);
+    const p = h.pipes[0]!;
+    p.answer();
+    p.emit('data', hello(6));
+    h.ov.setPointer!(true);
+    h.ov.setMenuOpen!(true);
+    expect(p.controls().length).toBeGreaterThan(0);
+    for (const c of p.controls()) expect(c).not.toHaveProperty('menu');
+    expect(p.controls().at(-1)).toMatchObject({ pointer: true });
   });
 
   it('stop forgets the pointer: the next match asks for it again', async () => {

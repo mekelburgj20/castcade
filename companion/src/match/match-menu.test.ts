@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_MATCH_SETTINGS, patchMatchSettings } from '../main/match-setup.js';
 import { DEFAULT_VR_VIEW, vrViewMode } from './controller.js';
-import { MENU_CHANGED_NOTE, MENU_CLOSED, MENU_TABLES_MAX, awayQuestionLine, menuDrawn, cleanShortcut, endBallQuestion, menuItems, menuPoint, menuPress, menuSettle, menuView, tablesNote, readMenuKey, shortcutWords, steppedVolume, type MenuFacts, type MenuKey, type MenuLobby, type MenuState } from './match-menu.js';
+import { MENU_CHANGED_NOTE, MENU_CLOSED, MENU_TABLES_MAX, awayQuestionLine, menuAdjusts, menuDrawn, cleanShortcut, endBallQuestion, menuItems, menuPoint, menuPress, menuSettle, menuView, tablesNote, readMenuKey, shortcutWords, steppedVolume, type MenuFacts, type MenuKey, type MenuLobby, type MenuState } from './match-menu.js';
 
 const facts = (over: Partial<MenuFacts> = {}): MenuFacts => ({
   role: 'host',
@@ -669,5 +669,31 @@ describe('the pointer and Change table (D8.10.3 / D8.10.4, 2026-12-04)', () => {
     const playing = { ...f, phase: 'playing' as const };
     expect(ids(playing)).not.toContain('back');
     expect(menuPress(onPage, menuItems(playing), playing, 'choose').state.note).toBe(MENU_CHANGED_NOTE);
+  });
+});
+
+describe('the left thumbstick in the menu (D8.10.6, 2026-12-06)', () => {
+  it('menuAdjusts: the cursor on a volume line (Left and Right lower and raise it); on any other line, or closed, not', () => {
+    const f = facts();
+    const items = menuItems(f);
+    const at = (id: string): MenuState => ({ open: true, at: id as MenuState['at'], confirming: null, note: null });
+    for (const id of ['voice', 'theirTable', 'myTable']) expect(menuAdjusts(at(id), items)).toBe(true);
+    for (const id of ['start', 'mic', 'leave', 'close']) expect(menuAdjusts(at(id), items)).toBe(false);
+    expect(menuAdjusts({ ...at('voice'), open: false }, items)).toBe(false);
+    expect(menuAdjusts(at('gone'), items)).toBe(false);
+  });
+
+  it('the stick as keys: down and up move the cursor round the lines, its click chooses', () => {
+    const f = facts();
+    const r = run(f, ['menu', 'down', 'down', 'up']);
+    expect(r.state.at).toBe('voice');
+    // Each press against the same facts (the voice at 150 %): + raises it, − lowers it.
+    const v = run(f, ['menu', 'down', 'right', 'left']);
+    expect(v.effects).toEqual([
+      { kind: 'volume', which: 'voice', to: 175 },
+      { kind: 'volume', which: 'voice', to: 125 },
+    ]);
+    expect(run(f, ['menu', 'up']).state.at).toBe('close');
+    expect(run(f, ['menu', 'up', 'choose']).state).toBe(MENU_CLOSED);
   });
 });

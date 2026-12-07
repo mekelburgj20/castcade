@@ -46,7 +46,12 @@ cmake_minimum_required(VERSION 3.20)
 #        session's first 170 ms): while the pointer is on and VPX has been quiet for 250 ms, the layer syncs once a frame
 #        itself, VPX's last active sets with its own, and steps aside when VPX syncs again. A 10 s diagnostic line in the
 #        log; vpxSyncs / selfSyncs / lastVpxSyncMsAgo in the session report's pointer fact. Pipe protocol stays 6.
-project(castcade_vr_layer VERSION 0.9.1 LANGUAGES CXX)
+# 0.10.0: D8.10.6, pipe protocol 7: the left thumbstick in the menu. The layer's set also reads the left thumbstick (x, y,
+#        click); while the control says "pointer": true and "menu": true, a push is CVP1 {"kind": "nav", "key": "up" |
+#        "down" | "left" | "right"} (repeated while held) and its click "choose", and VPX's actions on the left stick read
+#        as at rest (a new hook on xrGetActionStateVector2f too). A protocol-6 companion never says "menu": the stick
+#        stays VPX's. pointer_test checks the stick's steps and the control's "menu".
+project(castcade_vr_layer VERSION 0.10.0 LANGUAGES CXX)
 
 # D7.3.3: which build this is, on the layer's "loaded in" log line (CI passes the tag on tag pushes, else the short sha),
 # so a VPX that kept an older dll is visible in castcade-vr-layer.log. A local build says "dev".

@@ -9,7 +9,8 @@ screen). Since 0.7.0 (D8.12) it also draws the **scoreboard**, a small quad in h
 the room since 0.8.0 (D8.12.3), or head-locked in a top corner of the view as 0.7.0 drew it ("The scoreboard" below);
 since 0.8.1 (D8.12.3.2) a board in the room that ends up out of view puts itself back. Since 0.9.0 (D8.10.3) the
 headset's **controllers point at the panel**: a thin laser from the hand whose ray is on it, and the trigger clicks
-there ("The pointer" below; since 0.9.1, D8.10.3.2, the buttons work on a VPX that stops syncing its input). The
+there ("The pointer" below; since 0.9.1, D8.10.3.2, the buttons work on a VPX that stops syncing its input; since
+0.10.0, D8.10.6, the left thumbstick moves through the open menu). The
 companion side is
 `companion/src/media/vr-layer.ts`; it registers the layer and feeds it over a named pipe.
 
@@ -35,7 +36,8 @@ reading of the control's `scoreboard` object and, since 0.8.1, the rule that put
 poses count as out of view, and the hold). A failed check fails the build. It is never shipped, like `ring_feed.exe`.
 Since 0.9.0 (D8.10.3) it also makes and runs `pointer_test.exe` (`tools/pointer_test.cpp`): where a hand's ray lands on
 the panel, the laser's pose, which trigger press is a click and when VPX must not see the trigger (`src/pointer.h`), and
-the control's `pointer` key; since 0.9.1 (D8.10.3.2) also when the layer syncs input itself (`pointerSelfSyncDue`).
+the control's `pointer` key; since 0.9.1 (D8.10.3.2) also when the layer syncs input itself (`pointerSelfSyncDue`);
+since 0.10.0 (D8.10.6) also the left thumbstick in the open menu (`stickStep`) and the control's `menu` key.
 
 Static CRT (`/MT`), `/O2` with link-time code generation. CI (`.github/workflows/vr-layer.yml`) is the build of record:
 it uploads the three files as the artifact `castcade-vr-layer-win-x64` on every change here, and on a `v*` tag attaches
@@ -121,7 +123,7 @@ create a short-lived session on its own D3D11 or Vulkan device before VPX's firs
 "not supported, this session passes through", which is expected. `XR_LOADER_DEBUG=all` in VPX's environment makes the
 loader itself print what it found.
 
-## The pipe (protocol 6, D8.10.3; protocol 5, D8.12.3; protocol 4, D8.12; protocol 3, D7.5; protocol 2, D7.4)
+## The pipe (protocol 7, D8.10.6; protocol 6, D8.10.3; protocol 5, D8.12.3; protocol 4, D8.12; protocol 3, D7.5; protocol 2, D7.4)
 
 `\\.\pipe\castcade-panel`, byte mode, one client at a time, local clients only. Little-endian throughout. The pipe is
 overlapped on the layer's side since D7.5 (the camera's worker writes while the reader thread waits for the companion;
@@ -130,13 +132,13 @@ on a synchronous handle Windows would queue the write behind the read).
 | Direction | Magic | Then | Meaning |
 |---|---|---|---|
 | layer → companion, once on connect | `CVH1` | u32 protocol (6) | hello; a protocol-1 layer (0.2.26) sends none |
-| layer → companion (protocol 6) | `CVP1` | u32 byteLength, UTF-8 JSON | the controller pointer (layer 0.9.0, D8.10.3, "The pointer" below), only while the control says `"pointer": true`: `{"kind": "hover", "u": <0–1>, "v": <0–1>}` (a ray on the panel, at most ~30 a second), `{"kind": "click", "u", "v"}` (the trigger went down there), `{"kind": "leave"}` (no ray on the panel any more), `{"kind": "menu"}` (the left controller's menu button); u runs left to right, v top to bottom, as the panel page's pixels |
+| layer → companion (protocol 6) | `CVP1` | u32 byteLength, UTF-8 JSON | the controller pointer (layer 0.9.0, D8.10.3, "The pointer" below), only while the control says `"pointer": true`: `{"kind": "hover", "u": <0–1>, "v": <0–1>}` (a ray on the panel, at most ~30 a second), `{"kind": "click", "u", "v"}` (the trigger went down there), `{"kind": "leave"}` (no ray on the panel any more), `{"kind": "menu"}` (the left controller's menu button); u runs left to right, v top to bottom, as the panel page's pixels. Protocol 7 (layer 0.10.0, D8.10.6), only while the control also says `"menu": true`: `{"kind": "nav", "key": "up" \| "down" \| "left" \| "right"}` (a push of the left thumbstick, repeated while held) and `{"kind": "nav", "key": "choose"}` (its click) |
 | layer → companion (protocol 3) | `CVF1` | u32 byteLength, then u16 jsonLength, the UTF-8 JSON header, the eyes' JPEG payloads back to back | a camera frame ("The camera" below) |
 | layer → companion (protocol 3) | `CVS1` | u32 byteLength, UTF-8 JSON | the camera's state: `{"camera": "on"\|"off"\|"refused", "why": "<text>"}`, on `on` also `"api"`, `"source": [w, h]` (the eye render), `"size": [w, h]` (per eye, as sent), `"fps"`, `"whole"` (layer 0.5.2: true when the whole render is sent), `"eye": "left"\|"right"` (layer 0.5.3, D8.1: only when one eye is sent; absent for both), `"ring": "<token>"`, `"ringState": "ok"\|"failed"` and, failed, `"ringWhy"` (layer 0.6.0, D10.2: only when a ring was asked; "The rings" below); or (D7.6.2, layer 0.5.0) `{"kind": "session", ...}`: the session report ("The session report" below) |
 | companion → layer | `CVO1` | u32 width, height, byteLength (= w·h·4), BGRA top-down | a panel frame: the panel page's paint (960x640), the SteamVR helper's stdin format |
 | companion → layer | `CVO2` | same header, **RGBA** top-down | a video frame: the opponent's feed (at most 1920x1080; side by side at most 3840x1080) |
 | companion → layer (protocol 4) | `CVB1` | the header of `CVO1`, BGRA top-down | a scoreboard frame: the scoreboard page's paint (512x384, transparent around the card; layer 0.7.0, D8.12, "The scoreboard" below) |
-| companion → layer | `CVC1` | u32 byteLength (≤ 64 KiB), UTF-8 JSON | the control: `{"mode": "hidden"\|"panel"\|"theater", "stereo": "mono"\|"sbs", "panelPos": "low"\|"center"}`, optionally `"theaterScale": <number>` (D7.4.5; 0.25–4, default 1) and, protocol 3, `"camera": {"width": w, "height": h, "fps": f}` or `"camera": null` (D7.5: each eye in a w x h box at f fps, or no camera; a control without the key leaves it as it was) and `"report": true` (D7.6.2: send the session report now; a request, not a state, so the companion puts it on one control only), `"test": "pattern"` (D7.6.1: the calibration pattern; the companion sends its whole control every time, so a control without the key turns it off), `"eyes": [{"fov": [l, r, u, d], "rect": [x, y, w, h], "render": [w, h]}, …]` (D7.5.2, layer 0.5.1: the sender's two eyes, left then right, as its camera frames' headers carry them: fov in radians with OpenXR's signs, the crop taken inside the render with y from the top; the stereo window is then placed from the sender's crop in the sender's fov; absent or null = not known, and VPX's centre-crop rule places it). Layer 0.5.2, the window's frame (all optional; absent = as before): `"camera": {…, "whole": true}` (D7.5.10: each eye's whole render scaled into the box, no crop; the frame header's `rect` is then `[0, 0, render w, render h]`), `"tune": {"depthM": <m> \| null, "dyDeg": [left, right]}` (D7.5.9 / D7.6.10: the distance the stereo window's frame is placed at, 0.3–100 m, null or 0 = infinity as before; and a vertical offset per eye in degrees, ±10, that moves that eye's quad up or down; the calibration pattern follows both) and `"feather": <0–0.25>` (D7.5.11: the fraction of one eye's half width over which the side-by-side video window's alpha ramps from 0 at each edge to 1, so the frame fades into the black behind it; 0 = hard edges; the pattern, the mono screen and the panel are never feathered). Layer 0.5.3 (D8.1, ADR 0009): `"camera": {…, "eye": "left" \| "right"}` sends that one eye only (the frame header's `eyes` has one entry, one payload follows); absent or any other value = both eyes, as before. Layer 0.6.0 (D10.2): `"camera": {…, "ring": "<token>"}` publishes the eye as BGRA into the send ring instead of `CVF1` JPEG, and `"video": {"ring": "<token>"}` draws theater from the recv ring instead of `CVO2` ("The rings" below; absent = as before). Layer 0.7.0, protocol 4 (D8.12): `"scoreboard": {"corner": "top-right" \| "top-left"}` draws the scoreboard in that corner while the mode on screen is hidden or theater (absent or null = no scoreboard; the companion sends its whole control every time). Layer 0.8.0, protocol 5 (D8.12.3), two more optional keys in that object: `"anchor": "room"` (the quad stands at a fixed place in the room instead of in the corner of the view; absent or any other value = head-locked, as 0.7.0) and `"place": true` (capture that place again now, where the head points; a request like `report`, so the companion puts it on one control only). Layer 0.9.0, protocol 6 (D8.10.3): `"pointer": true` turns the controller pointer on (absent or anything else = off; the companion sends its whole control every time) |
+| companion → layer | `CVC1` | u32 byteLength (≤ 64 KiB), UTF-8 JSON | the control: `{"mode": "hidden"\|"panel"\|"theater", "stereo": "mono"\|"sbs", "panelPos": "low"\|"center"}`, optionally `"theaterScale": <number>` (D7.4.5; 0.25–4, default 1) and, protocol 3, `"camera": {"width": w, "height": h, "fps": f}` or `"camera": null` (D7.5: each eye in a w x h box at f fps, or no camera; a control without the key leaves it as it was) and `"report": true` (D7.6.2: send the session report now; a request, not a state, so the companion puts it on one control only), `"test": "pattern"` (D7.6.1: the calibration pattern; the companion sends its whole control every time, so a control without the key turns it off), `"eyes": [{"fov": [l, r, u, d], "rect": [x, y, w, h], "render": [w, h]}, …]` (D7.5.2, layer 0.5.1: the sender's two eyes, left then right, as its camera frames' headers carry them: fov in radians with OpenXR's signs, the crop taken inside the render with y from the top; the stereo window is then placed from the sender's crop in the sender's fov; absent or null = not known, and VPX's centre-crop rule places it). Layer 0.5.2, the window's frame (all optional; absent = as before): `"camera": {…, "whole": true}` (D7.5.10: each eye's whole render scaled into the box, no crop; the frame header's `rect` is then `[0, 0, render w, render h]`), `"tune": {"depthM": <m> \| null, "dyDeg": [left, right]}` (D7.5.9 / D7.6.10: the distance the stereo window's frame is placed at, 0.3–100 m, null or 0 = infinity as before; and a vertical offset per eye in degrees, ±10, that moves that eye's quad up or down; the calibration pattern follows both) and `"feather": <0–0.25>` (D7.5.11: the fraction of one eye's half width over which the side-by-side video window's alpha ramps from 0 at each edge to 1, so the frame fades into the black behind it; 0 = hard edges; the pattern, the mono screen and the panel are never feathered). Layer 0.5.3 (D8.1, ADR 0009): `"camera": {…, "eye": "left" \| "right"}` sends that one eye only (the frame header's `eyes` has one entry, one payload follows); absent or any other value = both eyes, as before. Layer 0.6.0 (D10.2): `"camera": {…, "ring": "<token>"}` publishes the eye as BGRA into the send ring instead of `CVF1` JPEG, and `"video": {"ring": "<token>"}` draws theater from the recv ring instead of `CVO2` ("The rings" below; absent = as before). Layer 0.7.0, protocol 4 (D8.12): `"scoreboard": {"corner": "top-right" \| "top-left"}` draws the scoreboard in that corner while the mode on screen is hidden or theater (absent or null = no scoreboard; the companion sends its whole control every time). Layer 0.8.0, protocol 5 (D8.12.3), two more optional keys in that object: `"anchor": "room"` (the quad stands at a fixed place in the room instead of in the corner of the view; absent or any other value = head-locked, as 0.7.0) and `"place": true` (capture that place again now, where the head points; a request like `report`, so the companion puts it on one control only). Layer 0.9.0, protocol 6 (D8.10.3): `"pointer": true` turns the controller pointer on (absent or anything else = off; the companion sends its whole control every time). Layer 0.10.0, protocol 7 (D8.10.6): `"menu": true` says the in-game menu is open: with the pointer on, the left thumbstick is then the menu's (`CVP1` `nav`) and held back from VPX (absent or anything else = closed: the stick is VPX's) |
 | companion → layer | anything else | u32 byteLength, payload | skipped, logged once (every message after protocol 2 is shaped so) |
 
 Every layer → companion message after the hello is magic + u32 byteLength + payload too, so a companion skips what it
@@ -163,8 +165,11 @@ draws the head-locked corner exactly as 0.7.0 did. Protocol 6 (D8.10.3) adds the
 `CVP1`. The companion sends the key only after a hello of 6 or more, so a 0.8.x layer gets byte for byte the protocol-5
 control (the companion says once in its log that the menu keys work until VPX restarts with the new layer); a
 protocol-5 companion never sends it, and a 0.9.0 layer then draws no laser, holds nothing back from VPX and sends no
-`CVP1` (an older companion would skip one whole anyway: an unknown magic). Either side may be one version behind the
-other.
+`CVP1` (an older companion would skip one whole anyway: an unknown magic). Protocol 7 (D8.10.6) adds the control's
+`menu` and `CVP1` `nav`. The companion sends the key only after a hello of 7 or more, so a 0.9.x layer gets byte for
+byte the protocol-6 control (the stick stays VPX's; the pointer works as before); a protocol-6 companion never sends
+it, and a 0.10.0 layer then never takes the stick from VPX and never sends `nav`. Either side may be one version
+behind the other.
 
 ## The session report (layer 0.5.0, D7.6.2)
 
@@ -383,7 +388,7 @@ control says `"anchor": "room"` (the companion's default); without the key it is
   the tracked flag at all (without it the board never moves by itself, and the log says so once), and what it
   reports for a headset that was taken off between turns are for a headset to show.
 
-## The pointer (layer 0.9.0, D8.10.3; 0.9.1, D8.10.3.2)
+## The pointer (layer 0.9.0, D8.10.3; 0.9.1, D8.10.3.2; the stick in the menu, 0.10.0, D8.10.6)
 
 The owner after the lobby night of 2026-12-03: "when in VR, I want to easily start the match. Can we use the Quest
 controllers to click start match and other menu items?" Until 0.9.0 the in-game menu was worked with two keys (the
@@ -444,6 +449,23 @@ first 170 ms), B grows by one a frame and the profile is `/interaction_profiles/
 report's `pointer` fact has the set's state, VPX's profiles, the merged and refused ones, VPX's actions held back,
 whether the set is attached and synced, `syncs` (every sync whose pointer input the layer read, VPX's and its own),
 `selfSyncs`, `vpxSyncs` and `lastVpxSyncMsAgo` (null: never), and the current interaction profile of each hand.
+
+**The left thumbstick in the menu** (0.10.0, D8.10.6; the owner after the match night of 2026-12-06: "use the Quest
+controller's left joystick to move the items in the pop up menu scroll up or down - rather than pointing"). The set
+also has `castcade_stick_x`, `castcade_stick_y` (floats) and `castcade_stick_click`, bound to the left hand's
+`thumbstick/x`, `thumbstick/y` and `thumbstick/click` on the profiles with a stick (the Touch family, Index, WMR; not
+the simple controller or Vive). The companion says `"menu": true` on the control while the menu is open; then, with
+the pointer on, a push of the left stick past 0.6 of its travel moves the menu's cursor a line up or down (left / right:
+a volume line's − and +; on any other line the companion ignores them, so a push to the side never chooses), again
+after 450 ms held and every 160 ms after that, until the stick falls back under 0.35; pressing the stick in chooses
+the line, as the choose key does (a question asks for a second press). When the menu opens with the stick already
+pushed (a nudge) or pressed in, nothing happens until it has been back near the centre (`stickStep` in
+`src/pointer.h`). While the menu is open VPX's actions on the left thumbstick (the stick, an axis, its click, a dpad
+direction made of it; not its touch) read as at rest: `xrGetActionStateBoolean` / `Float` and, new in 0.10.0,
+`xrGetActionStateVector2f` (handed out only when the runtime below has it). Closed, the stick is VPX's as before. A
+runtime that refuses the stick's bindings on a profile gets the 0.9 bindings there without them (logged; the session
+report's `pointer.noStick` lists such profiles, and `pointer.vpxStickActions` counts VPX's actions on the left stick).
+The log says `pointer: the first push of the left thumbstick in the menu (down)` once and one line per stick click.
 
 **Seen in a headset** (0.9.0, 2026-12-05, the owner's Quest 3 through Virtual Desktop and OpenComposite): the runtime
 takes the layer's bindings in VPX's call and the set in VPX's attach, the session is focused and the laser follows the

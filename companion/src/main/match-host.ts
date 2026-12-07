@@ -97,7 +97,7 @@ import type { GameFingerprint, ParticipantInfo, PayloadOf, Stance, TableChange }
 import { tableWords } from '../match/table-identity.js';
 import { ClientMatch, LOBBY_HOST_WAIT_MS } from '../match/client.js';
 import { MatchController, TABLE_BY_HAND_NOTE, TABLE_FORK_FAILED_NOTE, lobbyLineKey, mismatchWords, tableObjectsNote, vrViewMode, type ControllerStatus, type CueKind, type LobbyStatus } from '../match/controller.js';
-import { awayQuestionLine, menuDrawn, menuLobbyOf, menuPoint, menuSettle, MENU_CLOSED, MENU_TABLES_MAX, menuItems, menuPress, menuView, readMenuKey, shortcutWords, type MenuEffect, type MenuFacts, type MenuKey, type MenuPoint, type MenuState, type MenuTables } from '../match/match-menu.js';
+import { awayQuestionLine, menuAdjusts, menuDrawn, menuLobbyOf, menuPoint, menuSettle, MENU_CLOSED, MENU_TABLES_MAX, menuItems, menuPress, menuView, readMenuKey, shortcutWords, type MenuEffect, type MenuFacts, type MenuKey, type MenuPoint, type MenuState, type MenuTables } from '../match/match-menu.js';
 import { HostMatch, STREAM3D_WAIT_MAX_MS, type LobbyOptions } from '../match/host.js';
 import { MatchLog } from '../match/log.js';
 import { Session } from '../match/session.js';
@@ -123,7 +123,7 @@ import { DMD_SOURCE_BOX, DMD_TITLES, PUP_SOURCE_BOX, PUP_TITLES, type PupSink, t
 import { clampMaxKbps, clampPin, createVideoMesh, headsetVideoLine, THEATER_ON_RING, THEATER_RING_BACK_MS, THEATER_RING_EMPTY_MS, theaterPathStep, videoDirectPeers, type TheaterPathState, type VideoMesh, type VideoRungs } from '../media/video-mesh.js';
 import { clipFolderName, listClips, loadClip, type ClipSummary, type SaveFramesResult } from '../media/frame-clip.js';
 import { benchHint, benchRequestFrom, benchStep, liveRefusal, type BenchState, type BenchStatus, type BenchView } from '../media/bench.js';
-import { tuneWords, VR_LAYER_POINTER_PROTOCOL, VR_LAYER_SCOREBOARD_ROOM_PROTOCOL } from '../media/vr-layer.js';
+import { tuneWords, VR_LAYER_POINTER_PROTOCOL, VR_LAYER_SCOREBOARD_ROOM_PROTOCOL, VR_LAYER_STICK_PROTOCOL } from '../media/vr-layer.js';
 import type { TableAudioHelper } from '../media/audio-helper.js';
 import { tableAudioPid, tableAudioPlan } from '../media/table-audio-policy.js';
 import { RECIPE_VERSION } from '../patcher/render.js';
@@ -1677,13 +1677,18 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
    * Match tab's setting is on and the panel is the OpenXR layer's. Idempotent (`setPointer` sends only a change).
    */
   const syncPointer = (a: Active): void => {
-    a.overlay?.setPointer?.(settings.vrPointer && a.overlay === opts.vrLayer);
+    const on = settings.vrPointer && a.overlay === opts.vrLayer;
+    a.overlay?.setPointer?.(on);
+    // D8.10.6: while the menu is open the left thumbstick is the menu's (the layer holds it back from VPX).
+    a.overlay?.setMenuOpen?.(on && menu.open);
   };
   /** D8.10.3: the layer in VPX points with the controllers (pipe protocol 6) and the setting is on. */
   const pointerLive = (a: Active | null): boolean => {
     if (!a || !settings.vrPointer || !a.overlay || a.overlay !== opts.vrLayer) return false;
     return (a.overlay.layerProtocol?.() ?? 0) >= VR_LAYER_POINTER_PROTOCOL;
   };
+  /** D8.10.6: the layer in VPX also moves through the menu with the left thumbstick (pipe protocol 7). */
+  const stickLive = (a: Active | null): boolean => pointerLive(a) && (a!.overlay!.layerProtocol?.() ?? 0) >= VR_LAYER_STICK_PROTOCOL;
   /**
    * D8.12.3: the in-game menu's "Put the scoreboard where I look" line (`MenuFacts.scoreboardPlace`): there while this
    * match has a scoreboard in the headset that is held in the room (the rule of `syncScoreboard`, on an overlay that
@@ -2819,6 +2824,8 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
   };
   const menuHint = (): string => {
     // D8.10.3: with the controllers pointing, that is the way the headset menu is worked; the keys are said after it.
+    // D8.10.6: the left thumbstick first where the layer reads it.
+    if (stickLive(active)) return 'Left stick: move · press it: choose · or point and pull the trigger · left menu button: open or close';
     if (pointerLive(active)) return `Point and pull the trigger · left menu button: open or close · ${shortcutWords(settings.menuKey)}: next line`;
     const key = shortcutWords(settings.menuKey);
     const choose = settings.menuChooseKey !== null ? `${shortcutWords(settings.menuChooseKey)}, or ${key} twice quickly` : `${key} twice quickly`;
@@ -3110,6 +3117,16 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
         cue.play('tick');
         emit();
       } else applyMenuPress(a, 'menu');
+      return;
+    }
+    if (e.kind === 'nav') {
+      // D8.10.6: the left thumbstick in the open menu: up and down move the cursor (the layer repeats a held push), its
+      // click chooses. Left and right are a volume line's − and +, and nothing on any other line (a push to the side
+      // never chooses, as the Right arrow key would).
+      if (!menu.open) return;
+      if ((e.key === 'left' || e.key === 'right') && !menuAdjusts(menu, menuItems(menuFacts(a)))) return;
+      if (e.key === 'choose') log.info('match: menu: chosen with the left stick');
+      pressMenu(e.key);
       return;
     }
     if (e.kind === 'leave') {

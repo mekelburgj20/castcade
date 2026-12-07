@@ -44,6 +44,11 @@
 //     (the ray on the panel, moved; v from the top), {"kind": "click", "u", "v"} (the trigger pressed there), {"kind":
 //     "leave"} (no ray on the panel any more) or {"kind": "menu"} (the left controller's menu button), sent only while
 //     the control asks for the pointer.
+//   Protocol 7 (layer 0.10.0, D8.10.6): the control's "menu": true says the in-game menu is open on the panel (absent or
+//     anything else = closed; it means something only with "pointer": true): the left thumbstick is then the menu's and
+//     is held back from VPX, and the layer sends CVP1 {"kind": "nav", "key": "up" | "down" | "left" | "right" |
+//     "choose"} (a push of the stick, repeated while it is held; its click is "choose"). A protocol-6 companion never
+//     says "menu", so the layer never sends "nav" to it and the stick stays VPX's.
 #pragma once
 
 #include <cstddef>
@@ -66,7 +71,9 @@ constexpr const wchar_t* kPanelPipeName = L"\\\\.\\pipe\\castcade-panel";
 // head-locked corner exactly as a protocol-4 layer drew it.
 // Protocol 6 (D8.10.3, layer 0.9.0): the control's "pointer" and the layer's CVP1; a protocol-5 companion sends no
 // "pointer", so the layer draws no laser, holds no trigger back from VPX and sends no CVP1.
-constexpr uint32_t kPipeProtocol = 6;
+// Protocol 7 (D8.10.6, layer 0.10.0): the control's "menu" and CVP1 "nav"; a protocol-6 companion sends no "menu", so the
+// left thumbstick is never taken from VPX and no "nav" is sent.
+constexpr uint32_t kPipeProtocol = 7;
 
 // No frame of a stream for this long → that stream is not live (the companion re-sends its last frame every 2 s while
 // the picture is still, so a gap this long means it stopped feeding; the SteamVR helper hides on the same rule). With
@@ -170,6 +177,10 @@ struct Control {
   // pointer"): a laser and a dot where a hand's aim ray meets the panel, the trigger there a click (CVP1), and that
   // hand's trigger held back from VPX while the ray rests on the panel. Absent or anything else = off (the default).
   bool pointer = false;
+  // D8.10.6 (layer 0.10.0, protocol 7), the control's "menu": true: the in-game menu is open on the panel, so (with the
+  // pointer on) the left thumbstick moves through it (CVP1 "nav") and is held back from VPX. Absent or anything else =
+  // closed (the default): the stick is VPX's.
+  bool menu = false;
 };
 constexpr float kScoreboardOffsetMin[3] = {0.0f, -1.0f, 0.3f};
 constexpr float kScoreboardOffsetMax[3] = {2.0f, 2.0f, 5.0f};
@@ -216,6 +227,9 @@ bool panelPipeReadScoreboard(const std::string& body, Control& c);
 // D8.10.3: the control's "pointer" read from a control's text (true only for "pointer": true): what applyControl does
 // with that key. Here for tools/pointer_test.cpp.
 bool panelPipeReadPointer(const std::string& body);
+
+// D8.10.6: the control's "menu" read from a control's text (true only for "menu": true). Here for tools/pointer_test.cpp.
+bool panelPipeReadMenu(const std::string& body);
 
 // D7.6.2: a companion is connected now (a write may succeed).
 bool panelPipeConnected();
