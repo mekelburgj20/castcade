@@ -60,7 +60,13 @@
  *     on the control, to a protocol-6 layer (0.9.0) only, so every other control is byte for byte what it was. The
  *     layer then adds its own action set to VPX's session, draws a laser from a hand whose ray is on the panel, and
  *     sends `CVP1` messages (JSON: `hover` / `click` with the panel's `u`, `v`, `leave`, `menu`), handed to
- *     `onPointer`. An older companion skips a `CVP1` whole (an unknown magic), and never turns the pointer on anyway.
+ *     `onPointer`. An older companion skips a `CVP1` whole (an unknown magic), and never turns the pointer on anyway;
+ *   - D8.10.6 (2026-12-06), pipe protocol 7, the left thumbstick in the menu (the owner after the match night of
+ *     2026-12-06: "use the Quest controller's left joystick to move the items in the pop up menu scroll up or down -
+ *     rather than pointing"): `setMenuOpen(true)` puts `menu: true` on the control while the pointer is on, to a
+ *     protocol-7 layer (0.10.0) only; the layer then holds the left stick back from VPX and sends `CVP1`
+ *     `{"kind": "nav", "key": "up" | "down" | "left" | "right" | "choose"}` (a push, repeated while held; the stick's
+ *     click), handed to `onPointer`. A protocol-6 layer never gets the key, so the stick stays VPX's there.
  */
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -108,9 +114,9 @@ export const RESTART_VPX_AFTER_MS = 20_000;
  * (modes, theater). D7.5: 3 (the camera: the control's `camera`, the layer's CVF1 / CVS1). D8.12: 4 (the corner
  * scoreboard: CVB1 frames, the control's `scoreboard`). D8.12.3: 5 (the scoreboard fixed in the room: `anchor` and
  * `place` in the control's scoreboard object). D8.10.3: 6 (the controller pointer: the control's `pointer`, the layer's
- * CVP1).
+ * CVP1). D8.10.6: 7 (the left thumbstick in the menu: the control's `menu`, CVP1 `nav`).
  */
-export const VR_LAYER_PROTOCOL = 6;
+export const VR_LAYER_PROTOCOL = 7;
 /** D7.5: the first protocol with the camera. */
 export const VR_LAYER_CAMERA_PROTOCOL = 3;
 /** D8.12: the first protocol with the corner scoreboard (layer 0.7.0). */
@@ -119,6 +125,8 @@ export const VR_LAYER_SCOREBOARD_PROTOCOL = 4;
 export const VR_LAYER_SCOREBOARD_ROOM_PROTOCOL = 5;
 /** D8.10.3: the first protocol whose layer points at the panel with the controllers (layer 0.9.0). */
 export const VR_LAYER_POINTER_PROTOCOL = 6;
+/** D8.10.6: the first protocol whose layer moves through the open menu with the left thumbstick (layer 0.10.0). */
+export const VR_LAYER_STICK_PROTOCOL = 7;
 export const VR_LAYER_HELLO_MAGIC = 'CVH1';
 /** D7.4: the panel's place in panel mode: below the playfield's line of sight (the layer's "center" is the D7.3 one). */
 export const VR_LAYER_PANEL_POS = 'low';
@@ -244,7 +252,8 @@ export function parseSessionReport(body: Buffer): Record<string, unknown> | null
 
 /**
  * D8.10.3: a CVP1 payload: `{"kind": "hover" | "click", "u", "v"}` (u, v clamped to 0..1), `{"kind": "leave"}` or
- * `{"kind": "menu"}`. Null for anything else.
+ * `{"kind": "menu"}`; D8.10.6, `{"kind": "nav", "key": "up" | "down" | "left" | "right" | "choose"}`. Null for anything
+ * else.
  */
 export function parsePointer(body: Buffer): VrPointerEvent | null {
   try {
@@ -252,6 +261,7 @@ export function parsePointer(body: Buffer): VrPointerEvent | null {
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
     const p = parsed as Record<string, unknown>;
     if (p.kind === 'leave' || p.kind === 'menu') return { kind: p.kind };
+    if (p.kind === 'nav') return p.key === 'up' || p.key === 'down' || p.key === 'left' || p.key === 'right' || p.key === 'choose' ? { kind: 'nav', key: p.key } : null;
     if (p.kind !== 'hover' && p.kind !== 'click') return null;
     const unit = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null);
     const u = unit(p.u);
@@ -516,6 +526,9 @@ export function createVrLayerOverlay(opts: VrLayerOverlayOptions): VrOverlay {
   const pointerListeners = new Set<(e: VrPointerEvent) => void>();
   /** D8.10.3: the first click of a connection is logged (the rig test's proof), the rest not. */
   let pointerClicked = false;
+  /** D8.10.6: the menu is open (on the control of a protocol-7 layer only, with the pointer); the first stick move logged. */
+  let menuOpen = false;
+  let stickMoved = false;
   /** D7.4: what the match host asked for; the layer's own default (before any control) is the panel too. */
   let mode: VrViewMode = 'panel';
   let stereo: VrStereo = 'mono';
@@ -679,6 +692,8 @@ export function createVrLayerOverlay(opts: VrLayerOverlayOptions): VrOverlay {
       ...(board ? { scoreboard: board } : {}),
       // D8.10.3: the controller pointer only while on, to a protocol-6 layer only.
       ...(protocol >= VR_LAYER_POINTER_PROTOCOL && pointer ? { pointer: true } : {}),
+      // D8.10.6: the menu open, with the pointer, to a protocol-7 layer only.
+      ...(protocol >= VR_LAYER_STICK_PROTOCOL && pointer && menuOpen ? { menu: true } : {}),
     };
     const text = JSON.stringify(body);
     if (text === lastControl && !report && !place) return false;
@@ -699,7 +714,7 @@ export function createVrLayerOverlay(opts: VrLayerOverlayOptions): VrOverlay {
     const eye = protocol >= VR_LAYER_CAMERA_PROTOCOL && eyes ? `, the sender's eyes (crop ${eyes[0]!.rect[2]}x${eyes[0]!.rect[3]} at ${eyes[0]!.rect[0]},${eyes[0]!.rect[1]} / ${eyes[1]!.rect[0]},${eyes[1]!.rect[1]} of ${eyes[0]!.render[0]}x${eyes[0]!.render[1]})` : '';
     const tuned = protocol >= VR_LAYER_CAMERA_PROTOCOL ? tuneWords(tune, feather) : '';
     const score = protocol >= VR_LAYER_SCOREBOARD_PROTOCOL && scoreCorner ? `, scoreboard ${scoreCorner}${room ? ', fixed in the room' : ''}${scorePlace ? ` at ${scorePlace.offset.join(', ')} m, ${scorePlace.widthM} m wide` : ''}` : '';
-    const point = protocol >= VR_LAYER_POINTER_PROTOCOL && pointer ? ', controller pointer' : '';
+    const point = protocol >= VR_LAYER_POINTER_PROTOCOL && pointer ? `, controller pointer${protocol >= VR_LAYER_STICK_PROTOCOL && menuOpen ? ', menu open (the left stick is the menu\'s)' : ''}` : '';
     opts.log(`vr-layer: mode ${mode} (${stereo}${mode === 'panel' ? `, panel ${VR_LAYER_PANEL_POS}` : ''}${cam}${pat}${ring}${eye}${tuned}${score}${point})`);
     if (protocol >= VR_LAYER_CAMERA_PROTOCOL && cameraReq && camera.state !== 'on') setCameraStatus({ state: 'asked', why: null });
     return true;
@@ -711,7 +726,7 @@ export function createVrLayerOverlay(opts: VrLayerOverlayOptions): VrOverlay {
       case 'hello': {
         if (protocol >= 2) return; // a second hello on one connection: not a thing
         protocol = m.protocol;
-        opts.log(`vr-layer: the layer speaks pipe protocol ${m.protocol}${m.protocol >= VR_LAYER_POINTER_PROTOCOL ? ' (modes, theater, camera, scoreboard, scoreboard in the room, controller pointer)' : m.protocol >= VR_LAYER_SCOREBOARD_ROOM_PROTOCOL ? ' (modes, theater, camera, scoreboard, scoreboard in the room)' : m.protocol >= VR_LAYER_SCOREBOARD_PROTOCOL ? ' (modes, theater, camera, scoreboard)' : m.protocol >= VR_LAYER_CAMERA_PROTOCOL ? ' (modes, theater, camera)' : m.protocol >= 2 ? ' (modes, theater)' : ''}`);
+        opts.log(`vr-layer: the layer speaks pipe protocol ${m.protocol}${m.protocol >= VR_LAYER_STICK_PROTOCOL ? ' (modes, theater, camera, scoreboard, scoreboard in the room, controller pointer, the left stick in the menu)' : m.protocol >= VR_LAYER_POINTER_PROTOCOL ? ' (modes, theater, camera, scoreboard, scoreboard in the room, controller pointer)' : m.protocol >= VR_LAYER_SCOREBOARD_ROOM_PROTOCOL ? ' (modes, theater, camera, scoreboard, scoreboard in the room)' : m.protocol >= VR_LAYER_SCOREBOARD_PROTOCOL ? ' (modes, theater, camera, scoreboard)' : m.protocol >= VR_LAYER_CAMERA_PROTOCOL ? ' (modes, theater, camera)' : m.protocol >= 2 ? ' (modes, theater)' : ''}`);
         if (cameraReq && m.protocol < VR_LAYER_CAMERA_PROTOCOL && !oldCameraLogged) {
           oldCameraLogged = true;
           opts.log(`vr-layer: the camera is asked, but the layer in VPX speaks pipe protocol ${m.protocol} (before the layer camera): the screen capture stays until VPX restarts with the new layer`);
@@ -733,6 +748,13 @@ export function createVrLayerOverlay(opts: VrLayerOverlayOptions): VrOverlay {
           opts.log(`vr-layer: the first controller click on the panel this connection, at ${m.event.u.toFixed(3)}, ${m.event.v.toFixed(3)}`);
         }
         if (m.event.kind === 'menu') opts.log('vr-layer: the controller\'s menu button');
+        if (m.event.kind === 'nav') {
+          if (!menuOpen) return; // the layer had not read the control that closed the menu yet
+          if (!stickMoved) {
+            stickMoved = true;
+            opts.log(`vr-layer: the first move of the left stick in the menu this connection (${m.event.key})`);
+          }
+        }
         for (const l of [...pointerListeners]) l(m.event);
         return;
       }
@@ -849,6 +871,7 @@ export function createVrLayerOverlay(opts: VrLayerOverlayOptions): VrOverlay {
       sessionAt = null;
       lastControl = null;
       pointerClicked = false;
+      stickMoved = false;
       opts.log(`vr-layer: connected to the layer in VPX (${pipePath})`);
       set('showing');
       writer.attach(sock);
@@ -925,6 +948,7 @@ export function createVrLayerOverlay(opts: VrLayerOverlayOptions): VrOverlay {
     test = null; // D7.6.1: a test picture never outlives the overlay (the next match starts without it)
     videoRing = null; // D10.3: nor does the ring (the match host sets it again for the next match)
     pointer = false; // D8.10.3: nor does the pointer (the match host turns it on again)
+    menuOpen = false; // D8.10.6: nor does the open menu
     set('stopped');
     notifyBench();
   };
@@ -1125,6 +1149,14 @@ export function createVrLayerOverlay(opts: VrLayerOverlayOptions): VrOverlay {
         oldPointerLogged = true;
         opts.log(`vr-layer: the layer in VPX speaks pipe protocol ${protocol} (before the pointer): the menu keys only until VPX restarts with the new layer`);
       }
+      sendControl();
+    },
+
+    // D8.10.6: the menu open or closed (the left stick is the menu's while open, with the pointer on).
+    setMenuOpen(open) {
+      if (open === menuOpen) return;
+      menuOpen = open;
+      if (pointer && isConnected() && protocol >= VR_LAYER_STICK_PROTOCOL) opts.log(`vr-layer: menu ${open ? 'open: the left stick moves through it' : 'closed: the left stick is VPX\'s'}`);
       sendControl();
     },
 

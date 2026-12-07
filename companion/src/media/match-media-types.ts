@@ -616,6 +616,12 @@ export interface VrOverlay {
   setPointer?(on: boolean): void;
   /** D8.10.3: what the pointer did (`CVP1` from a protocol-6 layer). */
   onPointer?(cb: (e: VrPointerEvent) => void): () => void;
+  /**
+   * D8.10.6 (2026-12-06), the OpenXR layer only: the in-game menu is open (`menu: true` on the control, to a protocol-7
+   * layer only, and only while the pointer is on too): the left thumbstick moves through the menu (`nav` events) and is
+   * held back from VPX; closed, the stick is VPX's. Kept across connections; cleared by `stop`.
+   */
+  setMenuOpen?(open: boolean): void;
 }
 
 /** D8.12: the corner of the headset view the scoreboard sits in (the Match tab's setting; the layer's control). */
@@ -693,6 +699,11 @@ export const VR_LAYER_POINTER_MAGIC = 'CVP1';
 /**
  * D8.10.3 (2026-12-04): what the layer's controller pointer did. `hover`: a hand's ray is on the panel at `u`, `v`
  * (0..1 from the panel's top-left, as the page's pixels run); `click`: its trigger went down there; `leave`: no ray is
- * on the panel any more; `menu`: the left controller's menu button was pressed (the menu opens or closes).
+ * on the panel any more; `menu`: the left controller's menu button was pressed (the menu opens or closes). D8.10.6
+ * (2026-12-06, protocol 7): `nav`: the left thumbstick in the open menu: pushed up, down, left or right (again while
+ * held), or pressed in (`choose`).
  */
-export type VrPointerEvent = { kind: 'hover' | 'click'; u: number; v: number } | { kind: 'leave' } | { kind: 'menu' };
+export type VrPointerEvent = { kind: 'hover' | 'click'; u: number; v: number } | { kind: 'leave' } | { kind: 'menu' } | { kind: 'nav'; key: VrStickKey };
+
+/** D8.10.6: what the left thumbstick did in the open menu (a push, or its click). */
+export type VrStickKey = 'up' | 'down' | 'left' | 'right' | 'choose';

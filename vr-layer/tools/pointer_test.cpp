@@ -1,8 +1,8 @@
 // pointer_test: the proof of the controller pointer that can be had without a headset (D8.10.3, 2026-12-04, layer
 // 0.9.0). A console program, built with the layer and run by its build (CMakeLists.txt: a failed check fails the
 // build, in CI too); never shipped. It checks src/pointer.h (where a ray lands on the panel, the laser's pose, which
-// trigger press is a click and when VPX must not see the trigger, and since 0.9.1 when the layer syncs input itself) and
-// the control's "pointer" key (src/panel_pipe.cpp).
+// trigger press is a click and when VPX must not see the trigger, since 0.9.1 when the layer syncs input itself, and since
+// 0.10.0 (D8.10.6) the left thumbstick in the open menu) and the control's "pointer" and "menu" keys (src/panel_pipe.cpp).
 // What it cannot show: that the runtime takes the layer's action set beside VPX's (OpenComposite attaches its own
 // once per session; layer.cpp merges into that call), and how the laser looks.
 #include <cmath>
@@ -165,6 +165,57 @@ void selfSync() {
   CHECK(!pointerSelfSyncDue(500, 1000, 0));
 }
 
+void stick() {
+  // D8.10.6: the left thumbstick in the open menu.
+  PointerStick s;
+  // The menu closed: nothing, whatever the stick does (it is VPX's).
+  CHECK(stickStep(s, false, 0.0f, 1.0f, false, 0).key == StickKey::None);
+  CHECK(!stickStep(s, false, 0.0f, 0.0f, true, 10).choose);
+  // The menu opens with the click still held from before and the stick pushed (a nudge): neither counts.
+  StickStepResult r = stickStep(s, true, 0.9f, 0.0f, true, 20);
+  CHECK(r.key == StickKey::None && !r.choose);
+  CHECK(stickStep(s, true, 0.9f, 0.0f, false, 40).key == StickKey::None);
+  // Back near the centre: armed. Then up: one move at once.
+  CHECK(stickStep(s, true, 0.1f, 0.2f, false, 60).key == StickKey::None);
+  CHECK(stickStep(s, true, 0.0f, 0.5f, false, 70).key == StickKey::None);  // under kStickOnAt
+  CHECK(stickStep(s, true, 0.0f, 0.7f, false, 80).key == StickKey::Up);
+  // Held: nothing more until kStickRepeatFirstMs, then every kStickRepeatMs.
+  CHECK(stickStep(s, true, 0.0f, 0.9f, false, 80 + kStickRepeatFirstMs - 1).key == StickKey::None);
+  CHECK(stickStep(s, true, 0.0f, 0.9f, false, 80 + kStickRepeatFirstMs).key == StickKey::Up);
+  CHECK(stickStep(s, true, 0.0f, 0.9f, false, 80 + kStickRepeatFirstMs + kStickRepeatMs - 1).key == StickKey::None);
+  CHECK(stickStep(s, true, 0.0f, 0.9f, false, 80 + kStickRepeatFirstMs + kStickRepeatMs).key == StickKey::Up);
+  // Easing off to 0.4 keeps the push held (hysteresis), with no new move before the repeat.
+  CHECK(stickStep(s, true, 0.0f, 0.4f, false, 80 + kStickRepeatFirstMs + kStickRepeatMs + 10).key == StickKey::None);
+  // Let go under kStickOffAt: released; down then moves at once.
+  CHECK(stickStep(s, true, 0.0f, 0.2f, false, 1000).key == StickKey::None);
+  CHECK(stickStep(s, true, 0.0f, -0.8f, false, 1010).key == StickKey::Down);
+  // Swept from down to the right in one go: down is let go, right is pushed.
+  CHECK(stickStep(s, true, 0.8f, -0.1f, false, 1020).key == StickKey::Right);
+  CHECK(stickStep(s, true, 0.0f, 0.0f, false, 1030).key == StickKey::None);
+  CHECK(stickStep(s, true, -0.7f, 0.0f, false, 1040).key == StickKey::Left);
+  CHECK(stickStep(s, true, 0.0f, 0.0f, false, 1050).key == StickKey::None);
+  // A diagonal: the larger axis decides; up wins a tie.
+  CHECK(stickStep(s, true, 0.65f, -0.8f, false, 1060).key == StickKey::Down);
+  CHECK(stickStep(s, true, 0.0f, 0.0f, false, 1070).key == StickKey::None);
+  CHECK(stickStep(s, true, 0.7f, 0.7f, false, 1080).key == StickKey::Up);
+  CHECK(stickStep(s, true, 0.0f, 0.0f, false, 1090).key == StickKey::None);
+  // The click: a new press chooses once; held, nothing more; let go and pressed again, again.
+  CHECK(stickStep(s, true, 0.0f, 0.0f, true, 1100).choose);
+  CHECK(!stickStep(s, true, 0.0f, 0.0f, true, 1110).choose);
+  CHECK(!stickStep(s, true, 0.0f, 0.0f, false, 1120).choose);
+  CHECK(stickStep(s, true, 0.0f, 0.0f, true, 1130).choose);
+  // Not a number reads as at rest.
+  CHECK(stickStep(s, true, std::nanf(""), std::nanf(""), true, 1140).key == StickKey::None);
+  // The menu closes with the stick held, and opens again: not the menu's until the stick has been near the centre.
+  CHECK(stickStep(s, false, 0.0f, 0.9f, false, 1200).key == StickKey::None);
+  CHECK(stickStep(s, true, 0.0f, 0.9f, false, 1210).key == StickKey::None);
+  CHECK(stickStep(s, true, 0.0f, 0.9f, false, 2000).key == StickKey::None);
+  CHECK(stickStep(s, true, 0.0f, 0.0f, false, 2010).key == StickKey::None);
+  CHECK(stickStep(s, true, 0.0f, 0.9f, false, 2020).key == StickKey::Up);
+  CHECK(std::string(stickKeyName(StickKey::Up)) == "up" && std::string(stickKeyName(StickKey::Down)) == "down" &&
+        std::string(stickKeyName(StickKey::Left)) == "left" && std::string(stickKeyName(StickKey::Right)) == "right");
+}
+
 void control() {
   // The control's "pointer" (protocol 6): true turns it on; absent, false or anything else is off (a protocol-5
   // companion never sends it, so the layer then adds nothing to the picture and holds nothing back).
@@ -173,6 +224,12 @@ void control() {
   CHECK(!panelPipeReadPointer("{\"mode\":\"panel\",\"pointer\":false}"));
   CHECK(!panelPipeReadPointer("{\"mode\":\"panel\",\"pointer\":\"yes\"}"));
   CHECK(panelPipeReadPointer("{\"mode\":\"panel\", \"pointer\" : true, \"stereo\":\"mono\"}"));
+  // D8.10.6, protocol 7: "menu": true says the menu is open; anything else (a protocol-6 companion sends none) is closed.
+  CHECK(panelPipeReadMenu("{\"mode\":\"panel\",\"pointer\":true,\"menu\":true}"));
+  CHECK(!panelPipeReadMenu("{\"mode\":\"panel\",\"pointer\":true}"));
+  CHECK(!panelPipeReadMenu("{\"mode\":\"panel\",\"menu\":false}"));
+  CHECK(!panelPipeReadMenu("{\"mode\":\"panel\",\"menu\":1}"));
+  CHECK(kPipeProtocol == 7);
 }
 
 }  // namespace
@@ -182,6 +239,7 @@ int main() {
   beam();
   steps();
   selfSync();
+  stick();
   control();
   std::printf("pointer_test: %d checks, %d failed\n", g_checked, g_failed);
   return g_failed == 0 ? 0 : 1;

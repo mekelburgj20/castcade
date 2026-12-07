@@ -413,7 +413,9 @@ void applyControl(const std::string& body) {
   const bool scoreboardPlace = jsonScoreboard(body, c);
   // D8.10.3: likewise, a control without "pointer" means off.
   c.pointer = panelPipeReadPointer(body);
-  bool pointerChanged = false;
+  // D8.10.6: likewise, a control without "menu" means the menu is closed.
+  c.menu = panelPipeReadMenu(body);
+  bool pointerChanged = false, menuChanged = false;
   bool scoreboardChanged = false;
   bool changed = false, cameraChanged = false, testChanged = false, eyesChanged = false, tuneChanged = false, featherChanged = false, videoRingChanged = false;
   {
@@ -431,11 +433,16 @@ void applyControl(const std::string& body) {
                         st.control.scoreboardOffset[1] != c.scoreboardOffset[1] || st.control.scoreboardOffset[2] != c.scoreboardOffset[2] ||
                         st.control.scoreboardRoom != c.scoreboardRoom;
     pointerChanged = st.control.pointer != c.pointer;
+    menuChanged = st.control.menu != c.menu;
     st.control = c;
   }
   if (pointerChanged) {
     logLine(c.pointer ? std::string("pipe: the controller pointer is on (a laser where a hand points at the panel; the trigger there clicks and is held back from VPX)")
                       : std::string("pipe: the controller pointer is off"));
+  }
+  if (menuChanged) {
+    logLine(c.menu ? std::string("pipe: the menu is open (the left thumbstick moves through it and is held back from VPX)")
+                   : std::string("pipe: the menu is closed (the left thumbstick is VPX's)"));
   }
   if (scoreboardChanged) {
     logLine(c.scoreboard ? std::string("pipe: scoreboard asked, ") + (c.scoreboardLeft ? "top left" : "top right") + " (drawn in hidden and theater)" +
@@ -684,6 +691,8 @@ uint32_t panelPipeScoreboardPlaceSerial() { return g_scoreboardPlaceSerial.load(
 bool panelPipeReadScoreboard(const std::string& body, Control& c) { return jsonScoreboard(body, c); }
 
 bool panelPipeReadPointer(const std::string& body) { return jsonTrue(body, "pointer"); }
+
+bool panelPipeReadMenu(const std::string& body) { return jsonTrue(body, "menu"); }
 
 bool panelPipeConnected() {
   std::lock_guard<std::mutex> lk(state().m);

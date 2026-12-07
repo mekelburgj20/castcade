@@ -55,6 +55,12 @@
 //     session's first 170 ms, and a runtime reads buttons only at a sync (Virtual Desktop's), so the laser moved and
 //     nothing clicked. While the pointer is on and VPX has been quiet for 250 ms, the layer syncs once a frame itself,
 //     VPX's last active sets with its own (pointerTick; pointerSelfSyncDue in pointer.h), until VPX syncs again;
+//   - D8.10.6 (2026-12-06, layer 0.10.0, pipe protocol 7), the left thumbstick in the menu: the layer's set also reads
+//     the left thumbstick (x, y and its click, on the profiles that have one); while the control says "pointer": true
+//     and "menu": true, a push of the stick is CVP1 "nav" up / down / left / right (repeated while held) and its click
+//     "nav" choose (stickStep in pointer.h), and the app's actions on the left thumbstick read as at rest (the
+//     xrGetActionStateBoolean / Float hooks, and xrGetActionStateVector2f now too). A profile whose stick bindings the
+//     runtime refuses gets the 0.9 bindings without them (no stick there, the pointer as before);
 //   - never throws across the API: an exception (or, with /EHa, a structured exception) turns the layer off for the
 //     process; an OpenXR call of ours that fails turns it off for that session. Each logs once.
 #include <windows.h>
@@ -245,6 +251,8 @@ struct Next {
   PFN_xrGetActionStateFloat getActionStateFloat = nullptr;
   PFN_xrCreateActionSpace createActionSpace = nullptr;
   PFN_xrGetCurrentInteractionProfile getCurrentInteractionProfile = nullptr;  // the report only
+  // D8.10.6: optional (null: the app's vector actions on the left stick are not held back while the menu is open).
+  PFN_xrGetActionStateVector2f getActionStateVector2f = nullptr;
   bool pointerFns() const {
     return stringToPath && pathToString && createActionSet && createAction && suggestInteractionProfileBindings && attachSessionActionSets && syncActions &&
            getActionStateBoolean && getActionStateFloat && createActionSpace;
@@ -446,6 +454,7 @@ struct Session {
   std::array<HandRay, 2> ray{};
   std::array<PointerHand, 2> hands{};
   bool menuDown = false;
+  PointerStick stick;  // D8.10.6: the left thumbstick against the open menu
   int activeHand = 1;
   bool hovering = false;
   float hoverU = -1.0f, hoverV = -1.0f;
@@ -466,9 +475,10 @@ std::atomic<bool> g_disabled{false};
 
 // D8.10.3, the pointer's action set: one per process, as the runtime is (made in the instance that VPX's first
 // xrSuggestInteractionProfileBindings or xrAttachSessionActionSets names; dropped with that instance). `holds`: the
-// app's actions bound to a hand's trigger (bit 1 left, 2 right) or the left menu button (bit 4), from the app's own
-// suggestions; `g_holdBits` says which of those VPX must read as let go now (set at each sync, read at each get).
-constexpr uint32_t kHoldLeftTrigger = 1, kHoldRightTrigger = 2, kHoldLeftMenu = 4;
+// app's actions bound to a hand's trigger (bit 1 left, 2 right), the left menu button (bit 4) or (D8.10.6) the left
+// thumbstick (bit 8), from the app's own suggestions; `g_holdBits` says which of those VPX must read as let go now (set
+// at each sync, read at each get).
+constexpr uint32_t kHoldLeftTrigger = 1, kHoldRightTrigger = 2, kHoldLeftMenu = 4, kHoldLeftStick = 8;
 struct PointerGlobal {
   std::mutex m;
   XrInstance instance = XR_NULL_HANDLE;
@@ -476,8 +486,10 @@ struct PointerGlobal {
   std::string why;  // why there is no action set (ok false after tried)
   XrActionSet set = XR_NULL_HANDLE;
   XrAction select = XR_NULL_HANDLE, aim = XR_NULL_HANDLE, menu = XR_NULL_HANDLE;
+  XrAction stickX = XR_NULL_HANDLE, stickY = XR_NULL_HANDLE, stickClick = XR_NULL_HANDLE;  // D8.10.6
   XrPath hand[2] = {XR_NULL_PATH, XR_NULL_PATH};
   std::vector<std::string> appProfiles, merged, refused, own;
+  std::vector<std::string> noStick;  // D8.10.6: profiles whose stick bindings the runtime refused (the pointer without the stick)
   std::map<XrAction, uint32_t> holds;
   uint32_t syncs = 0, syncFailures = 0;
   bool ownDone = false;  // the layer's own suggestions were made (at the first attach)
@@ -487,8 +499,9 @@ struct PointerGlobal {
     why.clear();
     set = XR_NULL_HANDLE;
     select = aim = menu = XR_NULL_HANDLE;
+    stickX = stickY = stickClick = XR_NULL_HANDLE;
     hand[0] = hand[1] = XR_NULL_PATH;
-    appProfiles.clear(), merged.clear(), refused.clear(), own.clear();
+    appProfiles.clear(), merged.clear(), refused.clear(), own.clear(), noStick.clear();
     holds.clear();
     syncs = syncFailures = 0;
   }
@@ -2000,18 +2013,21 @@ std::vector<Fact> sessionFacts(const Session& s) {
     // suggested and which carry the layer's bindings, and the profile the runtime gives each hand now. `syncs`: every
     // sync whose pointer input the layer read (VPX's with the layer's set in it, and since 0.9.1 the layer's own while
     // VPX is quiet: `selfSyncs`); `vpxSyncs` and `lastVpxSyncMsAgo` (null: never) are VPX's in this session (D8.10.3.2).
+    // D8.10.6: `noStick`, the profiles whose stick bindings the runtime refused; `vpxStickActions`, VPX's actions on the
+    // left thumbstick (held back while the menu is open).
     std::string current[2];
     XrPath hand[2] = {XR_NULL_PATH, XR_NULL_PATH};
     std::string state;
-    std::vector<std::string> app, merged, refused, own;
-    size_t holds = 0;
+    std::vector<std::string> app, merged, refused, own, noStick;
+    size_t holds = 0, stickHolds = 0;
     uint32_t syncs = 0, failures = 0;
     {
       std::lock_guard<std::mutex> lk(g_ptr.m);
       state = !g_ptr.tried ? "not made (VPX has suggested no bindings and attached nothing yet)" : g_ptr.ok ? "made" : "refused: " + g_ptr.why;
       hand[0] = g_ptr.hand[0], hand[1] = g_ptr.hand[1];
-      app = g_ptr.appProfiles, merged = g_ptr.merged, refused = g_ptr.refused, own = g_ptr.own;
+      app = g_ptr.appProfiles, merged = g_ptr.merged, refused = g_ptr.refused, own = g_ptr.own, noStick = g_ptr.noStick;
       holds = g_ptr.holds.size();
+      for (const auto& h : g_ptr.holds) stickHolds += (h.second & kHoldLeftStick) != 0 ? 1 : 0;
       syncs = g_ptr.syncs, failures = g_ptr.syncFailures;
     }
     const uint64_t lastVpx = s.lastAppSyncAt.load(), nowMs = GetTickCount64();
@@ -2029,13 +2045,15 @@ std::vector<Fact> sessionFacts(const Session& s) {
     };
     add("pointer",
         "{\"actionSet\":" + jstr(state) + ",\"vpxProfiles\":" + strs(app) + ",\"merged\":" + strs(merged) + ",\"refused\":" + strs(refused) +
-            ",\"ownSuggested\":" + strs(own) + ",\"vpxActionsHeldBack\":" + std::to_string(holds) + ",\"attached\":" + (s.pointerAttached ? "true" : "false") +
+            ",\"ownSuggested\":" + strs(own) + ",\"noStick\":" + strs(noStick) + ",\"vpxStickActions\":" + std::to_string(stickHolds) +
+            ",\"vpxActionsHeldBack\":" + std::to_string(holds) + ",\"attached\":" + (s.pointerAttached ? "true" : "false") +
             ",\"synced\":" + (s.pointerSynced ? "true" : "false") + ",\"syncs\":" + std::to_string(syncs) + ",\"syncFailures\":" + std::to_string(failures) +
             ",\"vpxSyncs\":" + std::to_string(s.appSyncs.load()) + ",\"selfSyncs\":" + std::to_string(s.selfSyncs) +
             ",\"lastVpxSyncMsAgo\":" + (vpxAgo.empty() ? "null" : vpxAgo) + ",\"profile\":{\"left\":" + (current[0].empty() ? "null" : jstr(current[0])) + ",\"right\":" + (current[1].empty() ? "null" : jstr(current[1])) + "}}",
         "pointer: action set " + state + "; VPX suggested " + joined(app, ", ", "nothing") + "; the layer's bindings ride in " + joined(merged, ", ", "none") +
             (refused.empty() ? "" : "; refused with them: " + joined(refused, ", ", "")) + (own.empty() ? "" : "; suggested by the layer alone: " + joined(own, ", ", "")) +
-            "; " + std::to_string(holds) + " of VPX's actions on a trigger or the left menu button; " + (s.pointerAttached ? "attached" : "not attached") +
+            "; " + std::to_string(holds) + " of VPX's actions on a trigger, the left menu button or the left thumbstick (" + std::to_string(stickHolds) +
+            " on the stick)" + (noStick.empty() ? "" : "; no stick in the menu on " + joined(noStick, ", ", "")) + "; " + (s.pointerAttached ? "attached" : "not attached") +
             " in this session" + (s.pointerAttached ? std::string(", ") + (s.pointerSynced ? "synced" : "not synced yet") : "") + "; input synced " +
             std::to_string(syncs) + " time(s) with the layer's set (the layer's own: " + std::to_string(s.selfSyncs) + "); VPX synced " +
             std::to_string(s.appSyncs.load()) + " time(s), " + (vpxAgo.empty() ? std::string("never") : "last " + vpxAgo + " ms ago") +
@@ -2201,26 +2219,28 @@ std::string pathText(const Next& n, XrInstance instance, XrPath path) {
 
 // The controller profiles the layer adds its bindings to (in the app's own call for that profile; never one the app
 // does not suggest, except the two at kPointerOwnProfiles): the input that clicks (the index trigger, or the simple
-// controller's select) and whether the left controller has a menu button there. Each hand's aim pose on all of them.
+// controller's select), whether the left controller has a menu button there and (D8.10.6) a thumbstick (x, y, click).
+// Each hand's aim pose on all of them.
 // A profile the runtime does not know, or a path it refuses, fails the merged call: the app's own call then goes as it
 // was (Hook_xrSuggestInteractionProfileBindings), so the worst case is no pointer on that profile.
 struct PointerProfile {
   const char* profile;
   const char* select;
   bool menu;
+  bool stick;
 };
 constexpr PointerProfile kPointerProfiles[] = {
-    {"/interaction_profiles/oculus/touch_controller", "trigger/value", true},
-    {"/interaction_profiles/meta/touch_plus_controller", "trigger/value", true},
-    {"/interaction_profiles/meta/touch_controller_plus", "trigger/value", true},
-    {"/interaction_profiles/meta/touch_pro_controller", "trigger/value", true},
-    {"/interaction_profiles/meta/touch_controller_quest_2", "trigger/value", true},
-    {"/interaction_profiles/meta/touch_controller_quest_1_rift_s", "trigger/value", true},
-    {"/interaction_profiles/meta/touch_controller_rift_cv1", "trigger/value", true},
-    {"/interaction_profiles/khr/simple_controller", "select/click", true},
-    {"/interaction_profiles/valve/index_controller", "trigger/click", false},
-    {"/interaction_profiles/htc/vive_controller", "trigger/click", true},
-    {"/interaction_profiles/microsoft/motion_controller", "trigger/value", true},
+    {"/interaction_profiles/oculus/touch_controller", "trigger/value", true, true},
+    {"/interaction_profiles/meta/touch_plus_controller", "trigger/value", true, true},
+    {"/interaction_profiles/meta/touch_controller_plus", "trigger/value", true, true},
+    {"/interaction_profiles/meta/touch_pro_controller", "trigger/value", true, true},
+    {"/interaction_profiles/meta/touch_controller_quest_2", "trigger/value", true, true},
+    {"/interaction_profiles/meta/touch_controller_quest_1_rift_s", "trigger/value", true, true},
+    {"/interaction_profiles/meta/touch_controller_rift_cv1", "trigger/value", true, true},
+    {"/interaction_profiles/khr/simple_controller", "select/click", true, false},
+    {"/interaction_profiles/valve/index_controller", "trigger/click", false, true},
+    {"/interaction_profiles/htc/vive_controller", "trigger/click", true, false},
+    {"/interaction_profiles/microsoft/motion_controller", "trigger/value", true, true},
 };
 // Suggested by the layer alone at the first attach when the app suggested nothing for them (an app that suggests
 // another profile only): the Quest's own profile, and the one every runtime must offer.
@@ -2233,7 +2253,8 @@ const PointerProfile* pointerProfile(const std::string& profile) {
 }
 
 // What an app binding's path means for holding back (kHold*): a hand's trigger (or the simple controller's select),
-// or the left controller's menu button. Anything else: 0. A trigger's touch (the finger resting on it) is no press.
+// the left controller's menu button, or (D8.10.6) the left thumbstick: the stick itself, an axis, its click or a dpad
+// direction made of it (XR_EXT_dpad_binding). Anything else: 0. A touch (a finger resting on it) is no press.
 uint32_t holdBitsFor(const std::string& path) {
   static const std::string left = "/user/hand/left/input/", right = "/user/hand/right/input/";
   const bool l = path.rfind(left, 0) == 0, r = path.rfind(right, 0) == 0;
@@ -2241,6 +2262,7 @@ uint32_t holdBitsFor(const std::string& path) {
   const std::string rest = path.substr(l ? left.size() : right.size());
   if (rest == "trigger" || rest == "trigger/value" || rest == "trigger/click" || rest == "select" || rest == "select/click") return l ? kHoldLeftTrigger : kHoldRightTrigger;
   if (l && (rest == "menu" || rest == "menu/click")) return kHoldLeftMenu;
+  if (l && (rest == "thumbstick" || (rest.rfind("thumbstick/", 0) == 0 && rest != "thumbstick/touch"))) return kHoldLeftStick;
   return 0;
 }
 
@@ -2280,14 +2302,21 @@ bool ensurePointerSet(const Next& n, XrInstance instance) {
   if (XR_FAILED(r)) return fail("xrCreateAction(castcade_aim)", r);
   r = action("castcade_menu", "Castcade: the match menu", XR_ACTION_TYPE_BOOLEAN_INPUT, g_ptr.menu);
   if (XR_FAILED(r)) return fail("xrCreateAction(castcade_menu)", r);
+  // D8.10.6: the left stick's axes and click (bound on the left hand only).
+  r = action("castcade_stick_x", "Castcade: menu left and right", XR_ACTION_TYPE_FLOAT_INPUT, g_ptr.stickX);
+  if (XR_FAILED(r)) return fail("xrCreateAction(castcade_stick_x)", r);
+  r = action("castcade_stick_y", "Castcade: menu up and down", XR_ACTION_TYPE_FLOAT_INPUT, g_ptr.stickY);
+  if (XR_FAILED(r)) return fail("xrCreateAction(castcade_stick_y)", r);
+  r = action("castcade_stick_click", "Castcade: choose in the menu", XR_ACTION_TYPE_BOOLEAN_INPUT, g_ptr.stickClick);
+  if (XR_FAILED(r)) return fail("xrCreateAction(castcade_stick_click)", r);
   g_ptr.ok = true;
-  logLine("pointer: the layer's action set is made (each hand's aim pose and trigger, the left menu button); it rides with VPX's");
+  logLine("pointer: the layer's action set is made (each hand's aim pose and trigger, the left menu button, the left thumbstick); it rides with VPX's");
   return true;
 }
 
-// The layer's bindings for one profile (under g_ptr.m, the set made). Empty when the layer knows no such profile or
-// a path does not resolve.
-std::vector<XrActionSuggestedBinding> pointerBindings(const Next& n, XrInstance instance, const PointerProfile& p) {
+// The layer's bindings for one profile (under g_ptr.m, the set made), with the left stick's (D8.10.6) when `stick` and
+// the profile has one. Empty when the layer knows no such profile or a path does not resolve.
+std::vector<XrActionSuggestedBinding> pointerBindings(const Next& n, XrInstance instance, const PointerProfile& p, bool stick) {
   std::vector<XrActionSuggestedBinding> out;
   const auto bind = [&](XrAction a, const std::string& path) {
     XrPath x = XR_NULL_PATH;
@@ -2300,6 +2329,10 @@ std::vector<XrActionSuggestedBinding> pointerBindings(const Next& n, XrInstance 
     if (!bind(g_ptr.aim, at + "aim/pose") || !bind(g_ptr.select, at + p.select)) return {};
   }
   if (p.menu && !bind(g_ptr.menu, "/user/hand/left/input/menu/click")) return {};
+  if (stick && p.stick &&
+      (!bind(g_ptr.stickX, "/user/hand/left/input/thumbstick/x") || !bind(g_ptr.stickY, "/user/hand/left/input/thumbstick/y") ||
+       !bind(g_ptr.stickClick, "/user/hand/left/input/thumbstick/click")))
+    return {};
   return out;
 }
 
@@ -2314,27 +2347,38 @@ void pointerOwnSuggestions(const Next& n, XrInstance instance) {
     const PointerProfile* pp = pointerProfile(profile);
     XrPath path = XR_NULL_PATH;
     if (!pp || XR_FAILED(n.stringToPath(instance, profile, &path))) continue;
-    std::vector<XrActionSuggestedBinding> b = pointerBindings(n, instance, *pp);
-    if (b.empty()) continue;
-    XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
-    sb.interactionProfile = path;
-    sb.countSuggestedBindings = static_cast<uint32_t>(b.size());
-    sb.suggestedBindings = b.data();
-    const XrResult r = n.suggestInteractionProfileBindings(instance, &sb);
+    // D8.10.6: with the stick first; refused, the 0.9 bindings without it.
+    XrResult r = XR_ERROR_VALIDATION_FAILURE;
+    for (const bool stick : {true, false}) {
+      if (!stick && !pp->stick) break;
+      std::vector<XrActionSuggestedBinding> b = pointerBindings(n, instance, *pp, stick);
+      if (b.empty()) continue;
+      XrInteractionProfileSuggestedBinding sb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+      sb.interactionProfile = path;
+      sb.countSuggestedBindings = static_cast<uint32_t>(b.size());
+      sb.suggestedBindings = b.data();
+      r = n.suggestInteractionProfileBindings(instance, &sb);
+      if (XR_SUCCEEDED(r)) {
+        if (!stick) g_ptr.noStick.push_back(profile);
+        break;
+      }
+    }
     if (XR_SUCCEEDED(r)) g_ptr.own.push_back(profile);
     logLine(std::string("pointer: VPX suggested nothing for ") + profile + (XR_SUCCEEDED(r) ? "; the layer suggested its own bindings for it" : "; the layer's own suggestion for it was refused (" + resultName(n, instance, r) + ")"));
   }
 }
 
 // After a sync of the app's that carried the layer's set: each hand's trigger against the panel (pointer.h), the menu
-// button, which of the app's inputs VPX must read as let go until the next sync, and the clicks to send.
+// button, the left stick against the open menu (D8.10.6), which of the app's inputs VPX must read as let go until the
+// next sync, and the clicks and moves to send.
 void pointerAfterSync(Session& s, XrResult synced) {
   const Control c = panelPipeControl();
-  XrAction select = XR_NULL_HANDLE, menu = XR_NULL_HANDLE;
+  XrAction select = XR_NULL_HANDLE, menu = XR_NULL_HANDLE, stickX = XR_NULL_HANDLE, stickY = XR_NULL_HANDLE, stickClick = XR_NULL_HANDLE;
   XrPath hand[2] = {XR_NULL_PATH, XR_NULL_PATH};
   {
     std::lock_guard<std::mutex> lk(g_ptr.m);
     select = g_ptr.select, menu = g_ptr.menu, hand[0] = g_ptr.hand[0], hand[1] = g_ptr.hand[1];
+    stickX = g_ptr.stickX, stickY = g_ptr.stickY, stickClick = g_ptr.stickClick;
     g_ptr.syncs++;
   }
   // Not focused: every action reads inactive (the runtime's menu is up); a press then is nobody's.
@@ -2346,6 +2390,15 @@ void pointerAfterSync(Session& s, XrResult synced) {
     XrActionStateBoolean st{XR_TYPE_ACTION_STATE_BOOLEAN};
     return focused && XR_SUCCEEDED(s.next.getActionStateBoolean(s.handle, &gi, &st)) && st.isActive == XR_TRUE && st.currentState == XR_TRUE;
   };
+  const auto axis = [&](XrAction a, XrPath sub) {
+    XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+    gi.action = a;
+    gi.subactionPath = sub;
+    XrActionStateFloat st{XR_TYPE_ACTION_STATE_FLOAT};
+    return focused && a != XR_NULL_HANDLE && XR_SUCCEEDED(s.next.getActionStateFloat(s.handle, &gi, &st)) && st.isActive == XR_TRUE ? st.currentState : 0.0f;
+  };
+  // D8.10.6: the left stick is the menu's while the companion says the menu is open (with the pointer on).
+  const bool menuOpen = c.pointer && c.menu;
   uint32_t bits = 0;
   std::vector<std::string> out;
   {
@@ -2366,8 +2419,17 @@ void pointerAfterSync(Session& s, XrResult synced) {
       logLine("pointer: the left menu button (the match menu)");
     }
     s.menuDown = menuNow;
+    const bool clickNow = stickClick != XR_NULL_HANDLE && held(stickClick, hand[0]);
+    const StickStepResult sr = stickStep(s.stick, menuOpen, menuOpen ? axis(stickX, hand[0]) : 0.0f, menuOpen ? axis(stickY, hand[0]) : 0.0f, clickNow, GetTickCount64());
+    if (sr.key != StickKey::None) out.push_back(std::string("{\"kind\":\"nav\",\"key\":\"") + stickKeyName(sr.key) + "\"}");
+    if (sr.choose) {
+      out.push_back("{\"kind\":\"nav\",\"key\":\"choose\"}");
+      logLine("pointer: the left thumbstick's click (choose in the menu)");
+    }
+    if (sr.key != StickKey::None) logOnce("pointer_stick_first", std::string("pointer: the first push of the left thumbstick in the menu (") + stickKeyName(sr.key) + ")");
   }
   if (c.pointer) bits |= kHoldLeftMenu;
+  if (menuOpen) bits |= kHoldLeftStick;
   g_holdBits.store(bits);
   for (const std::string& m : out) pointerOutbox().push(m, false);
 }
@@ -2379,7 +2441,7 @@ bool holdsBack(XrAction action, XrPath sub, uint32_t bits) {
   const auto it = g_ptr.holds.find(action);
   if (it == g_ptr.holds.end()) return false;
   uint32_t m = it->second;
-  if (sub == g_ptr.hand[0]) m &= kHoldLeftTrigger | kHoldLeftMenu;
+  if (sub == g_ptr.hand[0]) m &= kHoldLeftTrigger | kHoldLeftMenu | kHoldLeftStick;
   else if (sub == g_ptr.hand[1]) m &= kHoldRightTrigger;
   else if (sub != XR_NULL_PATH) return false;
   return m != 0 && (m & ~bits) == 0;
@@ -3107,7 +3169,7 @@ XrResult XRAPI_CALL Hook_xrSuggestInteractionProfileBindings(XrInstance instance
   if (!inst || !inst->next.suggestInteractionProfileBindings) return XR_ERROR_HANDLE_INVALID;
   const Next& n = inst->next;
   if (g_disabled.load() || !inst->pointer || !sb || (sb->countSuggestedBindings > 0 && !sb->suggestedBindings)) return n.suggestInteractionProfileBindings(instance, sb);
-  std::vector<XrActionSuggestedBinding> merged;
+  std::vector<XrActionSuggestedBinding> merged, fallback;
   std::string profile;
   try {
     std::lock_guard<std::mutex> lk(g_ptr.m);
@@ -3120,24 +3182,43 @@ XrResult XRAPI_CALL Hook_xrSuggestInteractionProfileBindings(XrInstance instance
     }
     const PointerProfile* p = pointerProfile(profile);
     if (p && ensurePointerSet(n, instance)) {
-      std::vector<XrActionSuggestedBinding> ours = pointerBindings(n, instance, *p);
+      std::vector<XrActionSuggestedBinding> ours = pointerBindings(n, instance, *p, true);
       if (!ours.empty()) {
         merged.assign(sb->suggestedBindings, sb->suggestedBindings + sb->countSuggestedBindings);
         merged.insert(merged.end(), ours.begin(), ours.end());
+      }
+      // D8.10.6: the 0.9 bindings without the stick, for a runtime that refuses the stick's on this profile.
+      if (p->stick) {
+        ours = pointerBindings(n, instance, *p, false);
+        if (!ours.empty()) {
+          fallback.assign(sb->suggestedBindings, sb->suggestedBindings + sb->countSuggestedBindings);
+          fallback.insert(fallback.end(), ours.begin(), ours.end());
+        }
       }
     }
   } catch (...) {
     disable("a fault while adding the pointer's bindings to VPX's");
     merged.clear();
+    fallback.clear();
   }
   if (!merged.empty()) {
     XrInteractionProfileSuggestedBinding ours = *sb;
     ours.countSuggestedBindings = static_cast<uint32_t>(merged.size());
     ours.suggestedBindings = merged.data();
-    const XrResult r = n.suggestInteractionProfileBindings(instance, &ours);
+    XrResult r = n.suggestInteractionProfileBindings(instance, &ours);
+    bool stick = true;
+    if (XR_FAILED(r) && !fallback.empty()) {
+      logLine("pointer: the runtime refused the left thumbstick's bindings for " + profile + " (" + resultName(n, instance, r) + "); the pointer there without the stick");
+      ours.countSuggestedBindings = static_cast<uint32_t>(fallback.size());
+      ours.suggestedBindings = fallback.data();
+      r = n.suggestInteractionProfileBindings(instance, &ours);
+      stick = false;
+      merged.swap(fallback);
+    }
     if (XR_SUCCEEDED(r)) {
       std::lock_guard<std::mutex> lk(g_ptr.m);
       g_ptr.merged.push_back(profile);
+      if (!stick) g_ptr.noStick.push_back(profile);
       logLine("pointer: VPX's bindings for " + profile + " carry the layer's (" + std::to_string(sb->countSuggestedBindings) + " of VPX's, " +
               std::to_string(merged.size() - sb->countSuggestedBindings) + " of the layer's)");
       return r;
@@ -3263,6 +3344,24 @@ XrResult XRAPI_CALL Hook_xrGetActionStateFloat(XrSession session, const XrAction
   return r;
 }
 
+// D8.10.6: the app's vector actions (a whole thumbstick) read as at rest while the left stick is the open menu's.
+XrResult XRAPI_CALL Hook_xrGetActionStateVector2f(XrSession session, const XrActionStateGetInfo* getInfo, XrActionStateVector2f* state) {
+  const auto s = findSession(session);
+  const Next n = s ? s->next : anyNext();
+  if (!n.getActionStateVector2f) return XR_ERROR_HANDLE_INVALID;
+  const XrResult r = n.getActionStateVector2f(session, getInfo, state);
+  const uint32_t bits = g_holdBits.load();
+  if ((bits & kHoldLeftStick) == 0 || XR_FAILED(r) || !getInfo || !state || g_disabled.load()) return r;
+  try {
+    if ((state->currentState.x != 0.0f || state->currentState.y != 0.0f) && holdsBack(getInfo->action, getInfo->subactionPath, bits)) {
+      state->currentState = {0.0f, 0.0f};
+      state->changedSinceLastSync = XR_FALSE;
+    }
+  } catch (...) {
+  }
+  return r;
+}
+
 XrResult XRAPI_CALL Hook_xrGetInstanceProcAddr(XrInstance instance, const char* name, PFN_xrVoidFunction* function) {
   if (!name || !function) return XR_ERROR_VALIDATION_FAILURE;
   if (std::strcmp(name, "xrGetInstanceProcAddr") == 0) {
@@ -3270,7 +3369,7 @@ XrResult XRAPI_CALL Hook_xrGetInstanceProcAddr(XrInstance instance, const char* 
     return XR_SUCCESS;
   }
   PFN_xrGetInstanceProcAddr next = nullptr;
-  bool hooked = false, pointer = false;
+  bool hooked = false, pointer = false, vector2f = false;
   {
     std::lock_guard<std::mutex> lk(g_mutex);
     auto it = g_instances.find(instance);
@@ -3278,6 +3377,7 @@ XrResult XRAPI_CALL Hook_xrGetInstanceProcAddr(XrInstance instance, const char* 
       next = it->second->next.getInstanceProcAddr;
       hooked = it->second->hooked;
       pointer = it->second->pointer;
+      vector2f = it->second->next.getActionStateVector2f != nullptr;
     } else {
       next = g_lastNextGipa;
     }
@@ -3299,6 +3399,8 @@ XrResult XRAPI_CALL Hook_xrGetInstanceProcAddr(XrInstance instance, const char* 
     else if (pointer && std::strcmp(name, "xrSyncActions") == 0) mine = reinterpret_cast<PFN_xrVoidFunction>(&Hook_xrSyncActions);
     else if (pointer && std::strcmp(name, "xrGetActionStateBoolean") == 0) mine = reinterpret_cast<PFN_xrVoidFunction>(&Hook_xrGetActionStateBoolean);
     else if (pointer && std::strcmp(name, "xrGetActionStateFloat") == 0) mine = reinterpret_cast<PFN_xrVoidFunction>(&Hook_xrGetActionStateFloat);
+    // D8.10.6: the left stick held back from VPX while the menu is open.
+    else if (pointer && vector2f && std::strcmp(name, "xrGetActionStateVector2f") == 0) mine = reinterpret_cast<PFN_xrVoidFunction>(&Hook_xrGetActionStateVector2f);
     if (mine) {
       *function = mine;
       return XR_SUCCESS;
@@ -3369,6 +3471,8 @@ void onInstanceCreated(XrInstance handle, PFN_xrGetInstanceProcAddr nextGipa, co
       inst->pointer = all && n.pointerFns();
       if (!inst->pointer) logLine("pointer: an OpenXR input function is missing below this layer; no controller pointer");
       if (!nextFn(n, handle, "xrGetCurrentInteractionProfile", n.getCurrentInteractionProfile)) n.getCurrentInteractionProfile = nullptr;
+      // D8.10.6: optional; without it the app's vector actions on the left stick are not held back while the menu is open.
+      if (!nextFn(n, handle, "xrGetActionStateVector2f", n.getActionStateVector2f)) n.getActionStateVector2f = nullptr;
       // D7.3.3: the build id names the exact dll (a release tag or a commit), so an older one kept by a running VPX shows.
       logLine(std::string(kLayerName) + " " CASTCADE_VR_LAYER_VERSION " build " CASTCADE_BUILD_ID " (OpenXR headers " CASTCADE_OPENXR_SDK_TAG ") loaded in " + exeName());
       panelPipeStart();

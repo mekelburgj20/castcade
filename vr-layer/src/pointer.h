@@ -15,7 +15,9 @@
 //     (the "hold"). The owner plays the flippers with the Quest controllers, so the trigger also reaches VPX; a press
 //     that began on the panel is the panel's until it is let go, and while the ray rests on the panel the trigger is
 //     held back from VPX, unless a press that began off the panel (a flipper held up) is still down: that one stays
-//     VPX's until it is let go, so a flipper never drops because the ray crossed the panel.
+//     VPX's until it is let go, so a flipper never drops because the ray crossed the panel;
+//   - stickStep (D8.10.6, layer 0.10.0): the left thumbstick while the menu is open: which push moves the menu's
+//     cursor, when a held push repeats, and which click chooses.
 //
 // Conventions (OpenXR's, as scoreboard_place.h): +X right, +Y up, -Z ahead; a quad's front is its +Z, its width along X
 // and its height along Y. Everything here is in one space (the layer uses VIEW space: the panel is head-locked there).
@@ -185,6 +187,100 @@ constexpr uint64_t kPointerNeverSyncedMs = 2000;
 inline bool pointerSelfSyncDue(uint64_t now, uint64_t attachedAt, uint64_t lastAppSync) {
   if (lastAppSync == 0) return now > attachedAt && now - attachedAt > kPointerNeverSyncedMs;
   return now > lastAppSync && now - lastAppSync > kPointerAppQuietMs;
+}
+
+// D8.10.6 (2026-12-06, layer 0.10.0, pipe protocol 7): the left thumbstick in the menu. The owner after the match night
+// of 2026-12-06: "use the Quest controller's left joystick to move the items in the pop up menu scroll up or down -
+// rather than pointing". While the control says the menu is open ("menu": true), the left stick pushed up or down
+// moves the menu's cursor a line, and again while it is held (after kStickRepeatFirstMs, then every kStickRepeatMs);
+// pushed left or right it is the menu's Left / Right (a volume line's − and +); pressed in (its click) it chooses the
+// line. All of it is held back from VPX while the menu is open, and VPX's as ever when it is closed.
+//   - A push counts from kStickOnAt of full deflection and lasts until it falls under kStickOffAt (hysteresis: a stick
+//     resting near the line does not chatter). The larger of the two axes decides the direction; up wins a tie.
+//   - When the menu opens, the stick is not the menu's until it has been near the centre once: a stick held over for a
+//     nudge when the menu came up moves nothing. A click held down then is no press either (only a new one counts).
+constexpr float kStickOnAt = 0.6f;
+constexpr float kStickOffAt = 0.35f;
+constexpr uint64_t kStickRepeatFirstMs = 450;
+constexpr uint64_t kStickRepeatMs = 160;
+
+enum class StickKey { None = 0, Up, Down, Left, Right };
+
+struct PointerStick {
+  bool open = false;      // the menu was open at the last step
+  bool armed = false;     // the stick has been near the centre since the menu opened
+  StickKey dir = StickKey::None;  // the push being held
+  uint64_t repeatAt = 0;  // when the held push moves again
+  bool clickDown = false; // the stick's click was down at the last step
+};
+
+struct StickStepResult {
+  StickKey key = StickKey::None;  // a move to send now (a push, or its repeat)
+  bool choose = false;            // the click went down: choose the line
+};
+
+inline const char* stickKeyName(StickKey k) {
+  switch (k) {
+    case StickKey::Up: return "up";
+    case StickKey::Down: return "down";
+    case StickKey::Left: return "left";
+    case StickKey::Right: return "right";
+    default: return "";
+  }
+}
+
+// How far the stick is pushed towards `k` (negative: the other way). OpenXR's thumbstick: +y up (forward), +x right.
+inline float stickAlong(StickKey k, float x, float y) {
+  switch (k) {
+    case StickKey::Up: return y;
+    case StickKey::Down: return -y;
+    case StickKey::Left: return -x;
+    case StickKey::Right: return x;
+    default: return 0.0f;
+  }
+}
+
+// One step of the left stick (at every input sync): `menuOpen` (the control's "menu", with the pointer on), the stick's
+// `x`, `y` (-1..1) and its `click`, at `now` (ms).
+inline StickStepResult stickStep(PointerStick& s, bool menuOpen, float x, float y, bool click, uint64_t now) {
+  StickStepResult r;
+  if (!(x == x)) x = 0.0f;  // not a number: at rest
+  if (!(y == y)) y = 0.0f;
+  if (!menuOpen) {
+    s.open = s.armed = false;
+    s.dir = StickKey::None;
+    s.clickDown = click;
+    return r;
+  }
+  if (!s.open) {
+    s.open = true;
+    s.armed = false;
+    s.dir = StickKey::None;
+  }
+  r.choose = click && !s.clickDown;
+  s.clickDown = click;
+  const float ax = std::fabs(x), ay = std::fabs(y);
+  if (!s.armed) {
+    if (ax < kStickOffAt && ay < kStickOffAt) s.armed = true;
+    return r;
+  }
+  if (s.dir != StickKey::None && stickAlong(s.dir, x, y) < kStickOffAt) s.dir = StickKey::None;
+  if (s.dir != StickKey::None) {
+    if (now >= s.repeatAt) {
+      r.key = s.dir;
+      s.repeatAt = now + kStickRepeatMs;
+    }
+    return r;
+  }
+  StickKey k = StickKey::None;
+  if (ay >= kStickOnAt && ay >= ax) k = y > 0.0f ? StickKey::Up : StickKey::Down;
+  else if (ax >= kStickOnAt) k = x > 0.0f ? StickKey::Right : StickKey::Left;
+  if (k != StickKey::None) {
+    s.dir = k;
+    s.repeatAt = now + kStickRepeatFirstMs;
+    r.key = k;
+  }
+  return r;
 }
 
 }  // namespace castcade

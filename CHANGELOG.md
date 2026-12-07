@@ -18,6 +18,14 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
   (`HELLO_ACK.order`, `PARTICIPANT_UPDATE.orderMove`); opposite a lobby's PC of 0.2.51 to 0.2.59 the list shows
   without arrows and says why. Design `docs/design/alpha-match.md` §11.14; the check on rigs is A17.17.1.
 
+- **The Quest controller's left thumbstick moves through the headset menu** (D8.10.6; the owner after the match night
+  of 2026-12-06: "use the Quest controller's left joystick to move the items in the pop up menu scroll up or down -
+  rather than pointing"). While the menu is open, the left stick pushed up or down moves the highlighted line (again
+  while held), left and right are a volume line's − and +, and pressing the stick in chooses the line; the stick is
+  held back from VPX only while the menu is open. **OpenXR layer 0.10.0, pipe protocol 7** (the control's `menu`,
+  `CVP1` `nav`; a new hook on `xrGetActionStateVector2f`), so VPX is restarted once; the companion still speaks
+  protocol 6 to a 0.9.x layer (pointing and the trigger as before, no stick). The match protocol is unchanged.
+
 ### Fixed
 
 - **A watcher sees the player's PuP screen as the player sees it** (I11.5.2.7, castcade-video **0.3.1**; match night
