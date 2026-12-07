@@ -51,6 +51,20 @@ unmutes those sessions and puts the levelled ones back to their recorded volume 
 held a mute or a level (a crash, Task Manager) leaves nothing changed past its next start. The companion passes
 `<userData>/castcade-audio-state.txt`.
 
+**Leftovers (0.3.1, D2.8.6).** Windows keeps an app's mute and volume in its mixer per program file, and a new process
+of that file starts with what the last one ended with. A VPX that exits while the helper holds it muted (a table
+reopened, VPX quit or crashed during another player's turn) therefore leaves every later start of the same exe muted,
+with Castcade or without it, and taking the mute back on the dead session does not change that (Krobs, 2026-12-06: the
+Castcade VPX build silent from then on, his other VPX fine; reproduced on the owner's PC with a copy of
+`powershell.exe` playing silence). So the helper checks at every rescan whether the process of each session it holds
+still runs; one that has exited becomes a leftover of its program file (`left-mute <exe>`, `left-level <previous>
+<set> <exe>` in the state file, the path in lower case). The first running process of that file it sees afterwards has
+each of its sessions unmuted if it is muted, and put back to the earlier volume if it is exactly at the one the helper
+set (a volume the player moved is theirs); then the leftover is done, for that process and in the state file. The log
+says both: `… exited while muted for another player's turn …` and `unmuted a session of … that Windows started as
+Castcade left an earlier process of it`. `src/leftover.h` holds the rule; `tools/leftover_test.cpp` checks it in every
+build. A session the player muted themselves is still left alone: the rule touches only a program the helper left.
+
 Exit codes: 0 normal (also after `quit` or stdin EOF); 2 COM or the CoreAudio device enumerator did not start; 64 bad
 arguments. Nothing after start-up exits non-zero.
 

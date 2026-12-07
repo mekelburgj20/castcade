@@ -2,7 +2,18 @@
  * D2.8.5 (2026-12-05): the send level that undoes "my table while I play", and the per-turn lines on the main side.
  */
 import { describe, expect, it } from 'vitest';
-import { createTablePostCounter, createTapMeter, dbfs, dbfsText, pcmSamples, scalePcm, TABLE_LOG_MS, TAP_GAIN_MAX, tapGainFor } from './table-sound-stats.js';
+import {
+  createTableLimiter,
+  createTablePostCounter,
+  createTapMeter,
+  dbfsText,
+  LIMIT_CEILING,
+  pcmSamples,
+  scalePcm,
+  TABLE_LOG_MS,
+  TAP_GAIN_MAX,
+  tapGainFor,
+} from './table-sound-stats.js';
 
 /** A frame of float32 samples as the helper sends it. */
 const frame = (...xs: number[]): Uint8Array => new Uint8Array(new Float32Array(xs).buffer);
@@ -17,13 +28,12 @@ const rms = (pcm: Uint8Array): number => {
   return Math.sqrt(s.reduce((a, x) => a + x * x, 0) / s.length);
 };
 
-describe('tapGainFor (D2.8.5)', () => {
-  it('undoes the measured session-volume curve: amplitude v², so the gain is 1 / v²', () => {
+describe('tapGainFor (D2.8.7)', () => {
+  it("undoes the session volume as VPX's tap followed it on 2026-12-06: amplitude v, so the gain is 1 / v", () => {
     expect(tapGainFor(100)).toBe(1);
-    expect(tapGainFor(50)).toBe(4);
-    expect(tapGainFor(75)).toBeCloseTo(1 / 0.5625, 10);
-    expect(tapGainFor(25)).toBe(16);
-    expect(tapGainFor(10)).toBeCloseTo(100, 10);
+    expect(tapGainFor(50)).toBe(2);
+    expect(tapGainFor(25)).toBe(4);
+    expect(tapGainFor(10)).toBe(10);
   });
 
   it('none in force, 100 % or more, or not a number: 1; 0 or less: silence, never infinity; capped below 10 %', () => {
@@ -35,20 +45,54 @@ describe('tapGainFor (D2.8.5)', () => {
     expect(tapGainFor(-5)).toBe(0);
     expect(tapGainFor(1)).toBe(TAP_GAIN_MAX);
     expect(tapGainFor(5)).toBe(TAP_GAIN_MAX);
+    expect(TAP_GAIN_MAX).toBe(10);
+  });
+});
+
+describe('the table limiter (D2.8.7)', () => {
+  const peak = (pcm: Uint8Array): number => pcmSamples(pcm).reduce((a, x) => Math.max(a, Math.abs(x)), 0);
+
+  it('passes a frame untouched at gain 1, and scales a quiet one exactly', () => {
+    const l = createTableLimiter();
+    const f = sine(0.5);
+    expect(l.process(f, 1)).toEqual({ out: f, lowest: 1 });
+    const r = l.process(sine(0.1), 2);
+    expect(rms(r.out)).toBeCloseTo(rms(sine(0.2)), 6);
+    expect(r.lowest).toBe(2);
   });
 
-  it('known PCM in, the table at 100 % out: a -20 dBFS sine tapped at 50 % (-12 dB) goes out at -20 dBFS again', () => {
-    // What the helper measured on the rig at "my table while I play" 50 %: the tone's amplitude times 0.25.
-    const played = sine(0.1);
-    const tapped = scalePcm(played, 0.25);
-    expect(dbfs(rms(tapped)) - dbfs(rms(played))).toBeCloseTo(-12, 0);
-    const sent = scalePcm(tapped, tapGainFor(50));
-    expect(rms(sent)).toBeCloseTo(rms(played), 6);
-    expect(dbfs(rms(sent))).toBeCloseTo(-23, 0); // a sine at amplitude 0.1: RMS 0.0707, -23.0 dBFS
-    // At 10 %, -40 dB tapped, +40 dB sent.
-    expect(rms(scalePcm(scalePcm(played, 0.01), tapGainFor(10)))).toBeCloseTo(rms(played), 6);
-    // At 0 %, silence.
-    expect(rms(scalePcm(tapped, tapGainFor(0)))).toBe(0);
+  it("Krobs' night: a frame at -15.8 dBFS peak x10 never reaches 0 dBFS; it is held at the ceiling, not clipped", () => {
+    const l = createTableLimiter();
+    const tapped = sine(0.162);
+    const r = l.process(tapped, tapGainFor(10));
+    expect(peak(r.out)).toBeLessThanOrEqual(LIMIT_CEILING + 1e-6);
+    expect(peak(r.out)).toBeGreaterThan(LIMIT_CEILING - 0.01);
+    // A sine stays a sine: its RMS about its peak over √2 (10 ms holds 4.4 cycles); x10 clipped at 1 was RMS ~0.9.
+    expect(rms(r.out)).toBeCloseTo(peak(r.out) / Math.SQRT2, 1);
+    expect(rms(r.out)).toBeLessThan(0.7);
+    expect(r.lowest).toBeCloseTo(LIMIT_CEILING / 0.162, 2);
+    // The input is untouched.
+    expect(peak(tapped)).toBeCloseTo(0.162, 5);
+  });
+
+  it('gives the gain back slowly after a loud frame, and never past the target', () => {
+    const l = createTableLimiter();
+    l.process(sine(0.8), 4); // held at about 1.11
+    const quiet = sine(0.01);
+    const after = l.process(quiet, 4);
+    // 12 dB a second: one 10 ms frame gives back about 0.12 dB, nowhere near x4.
+    expect(peak(after.out) / 0.01).toBeLessThan(1.2);
+    let r = after;
+    for (let i = 0; i < 400; i++) r = l.process(quiet, 4);
+    expect(peak(r.out) / 0.01).toBeCloseTo(4, 2);
+    // reset: a new turn starts at its own target.
+    l.reset();
+    expect(peak(l.process(quiet, 2).out) / 0.01).toBeCloseTo(2, 3);
+  });
+
+  it('a gain of 0 sends silence', () => {
+    const l = createTableLimiter();
+    expect(rms(l.process(sine(0.5), tapGainFor(0)).out)).toBe(0);
   });
 });
 

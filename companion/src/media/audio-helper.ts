@@ -20,14 +20,15 @@
  *   - D2.8.5 (2026-12-05): the session volume sits before the tap, so a level lowered what the others heard as well
  *     (amplitude v², table-sound-stats.ts). Once the helper says `leveled`, the frames go out scaled by `tapGainFor`
  *     of that level, so the others get the table at 100 %; a line per turn (and every 30 s) says what was tapped and
- *     sent (`tapLine`).
+ *     sent (`tapLine`). D2.8.7 (2026-12-07): the gain is 1 / v and a limiter keeps every frame under -1 dBFS (x100
+ *     clipped Krobs' table to a square wave on 2026-12-06; table-sound-stats.ts says what was measured).
  * Nothing here ever blocks a match: every failure is a status.
  */
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { TableAudioStatus } from './match-media-types.js';
-import { createTapMeter, scalePcm, tapGainFor } from './table-sound-stats.js';
+import { createTableLimiter, createTapMeter, tapGainFor } from './table-sound-stats.js';
 
 export const AUDIO_HELPER_EXE = 'castcade-audio.exe';
 export const AUDIO_FRAME_MAGIC = 'CAU1';
@@ -228,7 +229,10 @@ export function createTableAudioHelper(opts: TableAudioHelperOptions): TableAudi
   let missingSaid = false;
   /** D2.8.5: what was tapped and sent, for the per-turn line. */
   const meter = createTapMeter(now());
+  /** D2.8.7: the send side's limiter; its held gain is forgotten at every turn's end. */
+  const limiter = createTableLimiter();
   const meterEnd = (): void => {
+    limiter.reset();
     const line = meter.end(now());
     if (line) opts.log(line);
   };
@@ -381,8 +385,8 @@ export function createTableAudioHelper(opts: TableAudioHelperOptions): TableAudi
         if (!tapping) return;
         // D2.8.5: the table at 100 %, whatever this player hears of it.
         const gain = tapGainFor(appliedPercent);
-        const sent = scalePcm(o.pcm, gain);
-        meter.add(o.pcm, sent, appliedPercent, gain);
+        const { out: sent, lowest } = limiter.process(o.pcm, gain);
+        meter.add(o.pcm, sent, appliedPercent, gain, lowest);
         for (const l of [...frameListeners]) {
           try {
             l(sent);
