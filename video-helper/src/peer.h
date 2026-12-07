@@ -248,8 +248,12 @@ class Peer final : public webrtc::PeerConnectionObserver, public webrtc::DataCha
   // the answerer adds a track the offer's video m-line of the same position pairs with), VP8 only, `balanced`,
   // inactive until SetExtraActive; the receiver's track gets that track's sink.
   bool AddExtraTrack(int t, std::string* error);
-  // Signaling thread, after each description is applied: the extra m-lines' mids (stats tell the tracks apart by them).
+  // Signaling thread, after each description is applied: the extra m-lines' mids (stats tell the tracks apart by them),
+  // then each extra sender's wanted state applied again (0.3.1: an answerer's sender has no encoding to switch on
+  // until the offer is applied, and a source that went live before that was otherwise never sent).
   void CacheMids();
+  // The wanted state of extra track t onto its sender; quiet when there is nothing to change yet.
+  void ApplyExtraActive(int t);
 
   PeerFactory& pf_;
   const std::string id_;
@@ -267,6 +271,7 @@ class Peer final : public webrtc::PeerConnectionObserver, public webrtc::DataCha
     webrtc::scoped_refptr<webrtc::VideoTrackInterface> rx_track;
     std::unique_ptr<ExtraReceiveSink> rx;
     std::atomic<bool> ready{false};  // AddExtraTrack finished: SetExtraActive (also called from that source's thread) may read the above
+    std::atomic<bool> want{false};   // 0.3.1: the last SetExtraActive; applied again after each description (CacheMids)
     std::string mid;                 // under mu_
   } extra_[kExtraTracks];
   std::mutex extra_mu_;  // the extra senders against Close() (SetExtraActive runs on several threads)

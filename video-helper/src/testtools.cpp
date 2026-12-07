@@ -9,6 +9,10 @@
 //       one JSON line at the end: frames, the sizes seen, and how many frames were mostly magenta (the backglass test
 //       window's colour), mostly cyan (the DMD test window's) or neither, from a 16x16 sample grid of each frame.
 //   (--test-window --noise: a drifting colour field with a noise block instead, for measuring the PuP encoder.)
+//   (--test-window --stack <title2>: a PuP pack's screen stack (0.3.1): the window named <title> is made and left
+//   hidden, as PinUP leaves an idle screen, and a second window of this process titled <title2> is shown at its place
+//   and draws the colour, as a pop-up screen of the pack placed over it; with --stack-half the second window is half
+//   as wide and high, centred, so the rest of the hidden window's place must be sent black.)
 #include <windows.h>
 
 #include <algorithm>
@@ -111,7 +115,8 @@ LRESULT CALLBACK TestWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 }  // namespace
 
-int RunTestWindow(const std::string& title, int seconds, int width, int height, int r, int g, int b, bool noise, const std::string& cls, bool left) {
+int RunTestWindow(const std::string& title, int seconds, int width, int height, int r, int g, int b, bool noise, const std::string& cls, bool left,
+                  const std::string& stack, bool stack_half) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   const HINSTANCE inst = GetModuleHandleW(nullptr);
   const std::wstring wcls = WideFromUtf8(cls.empty() ? "CastcadeTestPupWindow" : cls);
@@ -129,7 +134,9 @@ int RunTestWindow(const std::string& title, int seconds, int width, int height, 
   st.color = RGB(r, g, b);
   st.noise = noise;
   const DWORD style = WS_POPUP;  // no frame: the client area is the window
-  const DWORD ex = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+  // Topmost, as PinUP's screens are: a PuP source captures the place on the monitor (0.3.1), so a window of another
+  // program over the test window would be in the picture.
+  const DWORD ex = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
   RECT work{};
   SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
   const int x = left ? work.left + 16 : work.right - width - 16, y = work.bottom - height - 16;
@@ -139,9 +146,23 @@ int RunTestWindow(const std::string& title, int seconds, int width, int height, 
     fprintf(stderr, "castcade-video: CreateWindowEx failed\n");
     return 1;
   }
-  ShowWindow(h, SW_SHOWNOACTIVATE);
-  SetTimer(h, 1, 33, nullptr);
-  printf("test-window: \"%s\" %dx%d at %d,%d colour %d,%d,%d for %d s\n", title.c_str(), width, height, x, y, r, g, b, seconds);
+  HWND top = nullptr;
+  if (stack.empty()) {
+    ShowWindow(h, SW_SHOWNOACTIVATE);
+    SetTimer(h, 1, 33, nullptr);
+  } else {
+    const std::wstring wt2 = WideFromUtf8(stack);
+    const int sw = stack_half ? width / 2 : width, sh = stack_half ? height / 2 : height;
+    top = CreateWindowExW(ex | WS_EX_TOPMOST, wc.lpszClassName, wt2.c_str(), style, x + (width - sw) / 2, y + (height - sh) / 2, sw, sh, nullptr, nullptr, inst, &st);
+    if (!top) {
+      fprintf(stderr, "castcade-video: CreateWindowEx failed\n");
+      return 1;
+    }
+    ShowWindow(top, SW_SHOWNOACTIVATE);
+    SetTimer(top, 1, 33, nullptr);
+  }
+  printf("test-window: \"%s\" %dx%d at %d,%d colour %d,%d,%d for %d s%s\n", title.c_str(), width, height, x, y, r, g, b, seconds,
+         stack.empty() ? "" : (" (hidden; \"" + stack + "\" shown over " + (stack_half ? "its middle" : "it") + ")").c_str());
   fflush(stdout);
   const int64_t end = NowUs() + static_cast<int64_t>(seconds) * 1000000;
   MSG m;
@@ -153,6 +174,7 @@ int RunTestWindow(const std::string& title, int seconds, int width, int height, 
     }
     MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
   }
+  if (top) DestroyWindow(top);
   DestroyWindow(h);
   return 0;
 }
