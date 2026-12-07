@@ -7,6 +7,19 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A watcher sees the player's PuP screen as the player sees it** (I11.5.2.7, castcade-video **0.3.1**; match night
+  of 2026-12-06: "when that mode ended, pup video went to some other screen"). A PuP pack draws one screen as several
+  windows (Die Hard Trilogy's mode videos are a pop-up screen over its DMD screen; Blood Machines plays on screens 11 to
+  15), and 0.3.0 sent only the one named window, and only when it was visible: watchers got the background layer, or
+  nothing and their own idle PuP. The backglass and DMD sources now find the window as VPX does (hidden too) and send
+  its place on the monitor with everything over it, as the player's own headset shows it; nothing is sent while
+  nothing of PuP's is shown there, and what of that place no PuP window covers is sent black, so a player's desktop
+  never goes out. The desktop watcher's PuP window is kept out of
+  screen captures. Also: an answering PC whose backglass or DMD came up before the connection was negotiated never
+  sent it. Protocol, companion and fork unchanged; a 0.3.0 helper and a 0.3.1 helper exchange both pictures.
+
 ## [0.2.59] — 2026-12-06
 
 Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.58, and opposite one of those the table video

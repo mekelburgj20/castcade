@@ -32,8 +32,9 @@ struct SourceConfig {
   // D10.6 `wgc` (source_wgc.h): the window's process (0: any) and the title words it must contain.
   int pid = 0;
   std::string title;
-  // I11.5.2 `pupsource wgc`: the windows by name instead (FindNamedWindow: the first of these found as an exact
-  // window title, case-insensitive, then as an exact class name). Non-empty = this mode; pid and title are unused.
+  // I11.5.2 `pupsource wgc`: a screen by name instead (FindNamedScreen, 0.3.1: the first of these found as an exact
+  // window title, case-insensitive, then as an exact class name, hidden or not; its rectangle cut out of a capture of
+  // its monitor, as VPX shows it). Non-empty = this mode; pid and title are unused.
   std::vector<std::string> titles;
 };
 const char* SourceKindName(SourceConfig::Kind k);

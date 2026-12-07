@@ -16,16 +16,18 @@ player up to each watcher.
 
 - **The window:** the same list, in the same order, that VPX 10.8 `CapturePUP` searches (`captureExt.cpp:14-18` in
   the fork): `PUPSCREEN2`, `Form1`, `B2S Backglass Server`, `B2S Background`, `B2S DMD`; each matched as a window
-  title, then as a window class. One window, the first found. This iteration sends the backglass only: no topper
+  title, then as a window class. One window, the first found; from castcade-video 0.3.1 hidden or not, as VPX's
+  `FindWindow`, and what is sent is its **place** on the monitor with every window over it (§8). This iteration sends the backglass only: no topper
   (`PUPSCREEN0`), no PuP DMD screen (`PUPSCREEN1`/`PUPSCREEN5`; I11.5.2.5).
 - **When:** while this PC is the player up (`send on`, the same switch as the main track) and the window exists.
   Nothing is sent otherwise; a PC with no PuP and no B2S sends nothing on the second track.
 - **Size and rate:** fit inside 1280x720, aspect kept, never upscaled; 24 fps at most; 1500 kbps at most. No ladder:
   libwebrtc's own adaptation may lower it (degradation `balanced` on this track only); the main track's ladder and
   controller are untouched and keep first claim on the link.
-- **Capture:** Windows Graphics Capture, by the helper, as the desktop sender already does (`source_wgc.cpp`): the
-  window need not be in front. (VPX's own `CapturePUP` uses desktop duplication and needs the window on a monitor;
-  ours does not.)
+- **Capture:** Windows Graphics Capture, by the helper (`source_wgc.cpp`). As built in 0.3.0 it captured the one
+  window, which need not be in front; that was wrong for PuP packs (§8). From 0.3.1 it captures the window's monitor
+  and cuts out the window's rectangle, as VPX's own `CapturePUP` copies it out of a desktop duplicate: the window
+  must be on a monitor, as it must be for the player's own headset.
 
 ## 2. The video helper (`castcade-video.exe`, I11.5.2.1)
 
@@ -178,3 +180,44 @@ Helper: `drive-pup.mjs` with a test window for each track (distinct colours): ea
 frames, the main sink only main frames; 0.2.1 in both roles. Fork: `match-test.ps1` with a feed on both rings:
 DMD frames drawn in each watch phase through the new texture, none after, I11.5.1's script DMD still drawn in a
 watch with no DMD feed. Companion: `npm run check`. Rig: I11.5.2.4 adds "each sees the other's score on the DMD".
+
+## 8. What the match night of 2026-12-06 showed, and the fix (I11.5.2.7, castcade-video 0.3.1)
+
+Owner, three players in the headset (owner on the fork d8b9558, Krobs on 32c0746, Chuck on d8b9558): "When another
+player was up, the other two players just got their pup video attract loop playing. However, when that player
+triggered a mode, this triggered the pup video that corresponded to it. When that mode ended however, pup video went
+to some other screen that wasn't the initial attract. Then when my turn came back up, my pup video reset back."
+
+**What the watchers saw** (the owner's `companion.log` and `vpx-stream-match.log`, Krobs' bundle):
+
+- Not their own PinUP reacting: a watcher's script is held for the whole watch (state-stream-in-match.md §2), so its
+  PinUP gets no command; it only plays on what it was playing.
+- The **streamed picture of one window**. On Die Hard Trilogy (the night's PuP table) every PC's backglass source said
+  `pup source missing` all evening, and the DMD source captured `PUPSCREEN5` (Krobs: 800x450); the owner's fork drew it
+  (`dmd: the watched player's DMD is shown, 800x450`, 1,773 to 2,386 frames a watch). Die Hard's pack (option
+  "Single Screen - Desktop - VR") puts everything on screen 5: the background loops and the score labels on
+  `PUPSCREEN5` itself (32 triggers), and 78 triggers, the mode and event videos, on screen 12 `FullSizeVids`, a
+  **separate window** PinUP places over screen 5 (`CustomPos "5,0,0,100,100"`). The player's VPX shows that stack (its
+  `CaptureExternalDMD` copies the rectangle out of a desktop duplicate); the helper captured `PUPSCREEN5` alone. So a
+  watcher saw the player's background loop and labels, the clips that play on screen 5 itself, and none of the
+  screen-12 videos over it: "some other screen", not what the player saw.
+- **Nothing** where the named window was hidden: Die Hard's screen 2 (unused in that option), both of Blood Machines'
+  screens (its VR option plays on screens 11 to 15 over screen 5; `pup source missing` and `dmd source missing` on the
+  owner's PC for every Blood Machines game), and, most likely for the same reason (Chuck's logs were not collected),
+  Chuck's Die Hard DMD (no `dmd from ChuckRibbits` on Die Hard; `the watched DMD picture 0, this table's DMD texture
+  11781` in the owner's fork while Chuck was up): the watcher then had its own idle PuP, the "attract loop".
+- Krobs' fork was **32c0746**, which predates the `pup` and `dmd` rings (`WARNING the player runs build
+  10.8.0.9999.castcade-32c0746` in the owner's log): whatever reached his PC, his headset showed his own PuP.
+
+**The fix** (castcade-video 0.3.1, `video-helper/README.md` "What 0.3.1 changes"): a source finds the named window by
+VPX's rule (title, then class, hidden or not), takes its rectangle kept inside its monitor, and captures that
+**monitor**, cropped to the rectangle on the GPU, so every window PinUP stacks there comes too. A hidden named window
+with no shown window of its program over its place sends nothing: its rectangle would be the player's desktop (the
+owner's `PUPSCREEN2` is a whole monitor); where shown windows of its program cover only part of the place, the rest is
+sent black. The `pupsink` window of a desktop watcher sits over the same place and is
+kept out of screen captures. Also fixed on the way: an answering helper whose source went live before the offer was
+applied never switched that track's sender on (now applied again after each description). Proved on the desktop with
+a stack (`--test-window PUPSCREEN5 --stack PUPSCREEN12`: the hidden window found, the pop-up's colour captured;
+with `--stack-half` the corner outside the pop-up came out black) and
+`drive-pup.mjs` (default, `--by-class`, `--window` three times, and against the released 0.3.0 in both roles: the
+backglass and DMD flow both ways). The fork and the companion do not change. The rig check is I11.5.2.8.

@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <cwctype>
 #include <mutex>
 #include <thread>
@@ -149,47 +150,124 @@ struct NamedCandidate {
   int pid;
   std::wstring title, cls;  // lower case
   std::string title_utf8;
-  int w, h;
+  bool shown;               // visible, not minimised, not cloaked, with a client area
+  RECT rect;                // GetWindowRect (physical pixels: the thread is per-monitor aware)
 };
 
-BOOL CALLBACK EnumNamedProc(HWND h, LPARAM l) {
+bool Shown(HWND h) {
+  if (!IsWindowVisible(h) || IsIconic(h) || Cloaked(h)) return false;
+  RECT r{};
+  return GetClientRect(h, &r) && r.right - r.left >= 1 && r.bottom - r.top >= 1;
+}
+
+// Every top-level window of another process, shown or hidden, in z-order (top first: EnumWindows' order).
+BOOL CALLBACK EnumAllProc(HWND h, LPARAM l) {
   auto* all = reinterpret_cast<std::vector<NamedCandidate>*>(l);
-  if (!IsWindowVisible(h) || IsIconic(h) || Cloaked(h)) return TRUE;
   DWORD pid = 0;
   GetWindowThreadProcessId(h, &pid);
   if (pid == GetCurrentProcessId()) return TRUE;  // never our own window (the PuP window sink sits over this name)
-  RECT r{};
-  if (!GetClientRect(h, &r) || r.right - r.left < 1 || r.bottom - r.top < 1) return TRUE;
+  RECT wr{};
+  if (!GetWindowRect(h, &wr)) return TRUE;
   wchar_t buf[512];
   const int n = GetWindowTextW(h, buf, 512);
   wchar_t cls[256];
   const int c = GetClassNameW(h, cls, 256);
   const std::wstring title(buf, n > 0 ? n : 0);
-  all->push_back(NamedCandidate{h, static_cast<int>(pid), Lower(title), Lower(std::wstring(cls, c > 0 ? c : 0)), Utf8FromWide(title.c_str()),
-                                static_cast<int>(r.right - r.left), static_cast<int>(r.bottom - r.top)});
+  all->push_back(NamedCandidate{h, static_cast<int>(pid), Lower(title), Lower(std::wstring(cls, c > 0 ? c : 0)), Utf8FromWide(title.c_str()), Shown(h), wr});
   return TRUE;
 }
+
+int64_t Area(const RECT& r) { return static_cast<int64_t>(std::max(0L, r.right - r.left)) * std::max(0L, r.bottom - r.top); }
 }  // namespace
 
-bool FindNamedWindow(const std::vector<std::string>& names, WgcWindow* out, std::string* matched) {
+bool FindNamedScreen(const std::vector<std::string>& names, ScreenRegion* out, std::string* matched) {
   DpiAware();
   std::vector<NamedCandidate> all;
-  EnumWindows(EnumNamedProc, reinterpret_cast<LPARAM>(&all));
+  EnumWindows(EnumAllProc, reinterpret_cast<LPARAM>(&all));
+  const NamedCandidate* best = nullptr;
   for (const std::string& name : names) {
     const std::wstring want = Lower(WideFromUtf8(name));
     if (want.empty()) continue;
-    for (int pass = 0; pass < 2; pass++) {  // the title first, then the class name
-      const NamedCandidate* best = nullptr;
-      for (const NamedCandidate& c : all)
-        if ((pass == 0 ? c.title : c.cls) == want && (!best || static_cast<int64_t>(c.w) * c.h > static_cast<int64_t>(best->w) * best->h)) best = &c;
-      if (best) {
-        *out = WgcWindow{reinterpret_cast<uintptr_t>(best->hwnd), best->pid, best->title_utf8, best->w, best->h};
-        if (matched) *matched = name;
-        return true;
+    for (int pass = 0; pass < 2 && !best; pass++) {  // the title first, then the class name
+      for (const NamedCandidate& c : all) {
+        if ((pass == 0 ? c.title : c.cls) != want || Area(c.rect) < 1) continue;
+        if (!best || (c.shown && !best->shown) || (c.shown == best->shown && Area(c.rect) > Area(best->rect))) best = &c;
       }
     }
+    if (best) {
+      if (matched) *matched = name;
+      break;
+    }
   }
-  return false;
+  if (!best) return false;
+  // The rectangle as VPX copies it (captureExt.cpp): the window's rectangle, kept inside the monitor it is on.
+  const HMONITOR mon = MonitorFromRect(&best->rect, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof mi;
+  if (!mon || !GetMonitorInfoW(mon, &mi)) return false;
+  const RECT& m = mi.rcMonitor;
+  const int mw = m.right - m.left, mh = m.bottom - m.top;
+  ScreenRegion s;
+  s.hwnd = reinterpret_cast<uintptr_t>(best->hwnd);
+  s.pid = best->pid;
+  s.title = best->title_utf8;
+  s.named_visible = best->shown;
+  s.monitor = reinterpret_cast<uintptr_t>(mon);
+  s.mon_x = m.left;
+  s.mon_y = m.top;
+  s.width = std::min<int>(best->rect.right - best->rect.left, mw);
+  s.height = std::min<int>(best->rect.bottom - best->rect.top, mh);
+  s.x = std::clamp<int>(best->rect.left, m.left, m.right - s.width);
+  s.y = std::clamp<int>(best->rect.top, m.top, m.bottom - s.height);
+  const RECT region{s.x, s.y, s.x + s.width, s.y + s.height};
+  for (const NamedCandidate& c : all) {  // z-order: the topmost shown window of the same program over the region first
+    if (c.pid != s.pid || !c.shown) continue;
+    RECT in{};
+    if (!IntersectRect(&in, &region, &c.rect)) continue;
+    if (s.shown_by.empty()) s.shown_by = c.title_utf8.empty() ? "(untitled)" : c.title_utf8;
+    s.cover.push_back(ScreenRegion::Box{in.left - s.x, in.top - s.y, in.right - in.left, in.bottom - in.top});
+    if (EqualRect(&in, &region)) s.covered_all = true;
+  }
+  *out = s;
+  return true;
+}
+
+void MaskUncovered(uint8_t* bgra, int stride, int w, int h, int rw, int rh, const std::vector<ScreenRegion::Box>& cover, std::vector<uint8_t>* keep) {
+  if (w < 1 || h < 1 || rw < 1 || rh < 1) return;
+  const size_t n = static_cast<size_t>(w) * h;
+  if (keep->size() != n) {
+    keep->assign(n, 0);
+    for (const auto& b : cover) {  // the box in the picture's pixels, rounded outwards
+      const int x0 = std::max(0, static_cast<int>(static_cast<int64_t>(b.x) * w / rw));
+      const int y0 = std::max(0, static_cast<int>(static_cast<int64_t>(b.y) * h / rh));
+      const int x1 = std::min(w, static_cast<int>((static_cast<int64_t>(b.x + b.w) * w + rw - 1) / rw));
+      const int y1 = std::min(h, static_cast<int>((static_cast<int64_t>(b.y + b.h) * h + rh - 1) / rh));
+      for (int y = y0; y < y1; y++) std::fill(keep->begin() + static_cast<size_t>(y) * w + x0, keep->begin() + static_cast<size_t>(y) * w + x1, uint8_t{1});
+    }
+  }
+  for (int y = 0; y < h; y++) {
+    uint32_t* row = reinterpret_cast<uint32_t*>(bgra + static_cast<size_t>(y) * stride);
+    const uint8_t* k = keep->data() + static_cast<size_t>(y) * w;
+    for (int x = 0; x < w; x++)
+      if (!k[x]) row[x] = 0xFF000000u;
+  }
+}
+
+static bool SameCover(const ScreenRegion& a, const ScreenRegion& b) {
+  if (a.covered_all != b.covered_all || a.cover.size() != b.cover.size()) return false;
+  for (size_t i = 0; i < a.cover.size(); i++) {
+    const auto &p = a.cover[i], &q = b.cover[i];
+    if (p.x != q.x || p.y != q.y || p.w != q.w || p.h != q.h) return false;
+  }
+  return true;
+}
+
+std::string ScreenWords(const ScreenRegion& s) {
+  std::string w = "\"" + s.title + "\"" + (s.named_visible ? "" : " (hidden)") + " " + std::to_string(s.width) + "x" + std::to_string(s.height) + " at " +
+                  std::to_string(s.x) + "," + std::to_string(s.y) + " (pid " + std::to_string(s.pid) + ")";
+  if (s.shown() && s.shown_by != s.title) w += ", shown there: \"" + s.shown_by + "\" on top";
+  if (s.shown() && !s.covered_all) w += ", partly covered by its program (the rest sent black)";
+  return w;
 }
 
 bool WgcSupported(std::string* why) {
@@ -214,6 +292,9 @@ struct WgcCapture::Impl {
   std::mutex mu;
   bool stopped = false;
   HWND hwnd = nullptr;
+  // StartMonitor: the whole monitor, cropped to `crop` (monitor-relative; guarded by mu).
+  bool monitor_mode = false;
+  RECT monitor_crop{};
   FrameFn on_frame;
   ComPtr<ID3D11Device> dev;
   ComPtr<ID3D11DeviceContext> ctx;
@@ -248,9 +329,17 @@ struct WgcCapture::Impl {
     // The pool's buffers keep their size until recreated: a window that changed size fills part of this one.
     const int cw = std::min<int>(content.Width, static_cast<int>(td.Width));
     const int ch = std::min<int>(content.Height, static_cast<int>(td.Height));
+    RECT crop{};
     if (cw >= 1 && ch >= 1) {
-      const RECT crop = ClientRectIn(hwnd, cw, ch);
-      const int w = crop.right - crop.left, h = crop.bottom - crop.top;
+      if (!monitor_mode) {
+        crop = ClientRectIn(hwnd, cw, ch);
+      } else {
+        const RECT all{0, 0, cw, ch};
+        if (!IntersectRect(&crop, &monitor_crop, &all)) crop = RECT{};
+      }
+    }
+    const int w = crop.right - crop.left, h = crop.bottom - crop.top;
+    if (w >= 1 && h >= 1) {
       if (!staging || staging_w != w || staging_h != h) {
         D3D11_TEXTURE2D_DESC sd{};
         sd.Width = w;
@@ -290,10 +379,24 @@ struct WgcCapture::Impl {
 WgcCapture::WgcCapture() = default;
 WgcCapture::~WgcCapture() { Stop(); }
 
-bool WgcCapture::Start(uintptr_t hwnd, FrameFn on_frame, std::string* err) {
+bool WgcCapture::Start(uintptr_t hwnd, FrameFn on_frame, std::string* err) { return StartItem(hwnd, 0, 0, 0, 0, 0, std::move(on_frame), err); }
+
+bool WgcCapture::StartMonitor(uintptr_t hmonitor, int crop_x, int crop_y, int crop_w, int crop_h, FrameFn on_frame, std::string* err) {
+  return StartItem(0, hmonitor, crop_x, crop_y, crop_w, crop_h, std::move(on_frame), err);
+}
+
+void WgcCapture::SetCrop(int x, int y, int w, int h) {
+  if (!impl_) return;
+  std::lock_guard<std::mutex> l(impl_->mu);
+  impl_->monitor_crop = RECT{x, y, x + w, y + h};
+}
+
+bool WgcCapture::StartItem(uintptr_t hwnd, uintptr_t hmonitor, int crop_x, int crop_y, int crop_w, int crop_h, FrameFn on_frame, std::string* err) {
   Stop();
   auto im = std::make_shared<Impl>();
   im->hwnd = reinterpret_cast<HWND>(hwnd);
+  im->monitor_mode = hmonitor != 0;
+  im->monitor_crop = RECT{crop_x, crop_y, crop_x + crop_w, crop_y + crop_h};
   im->on_frame = std::move(on_frame);
   HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &im->dev, nullptr, &im->ctx);
   if (FAILED(hr)) {
@@ -313,14 +416,19 @@ bool WgcCapture::Start(uintptr_t hwnd, FrameFn on_frame, std::string* err) {
     *err = "no GraphicsCaptureItem factory (" + Hex(hr) + ")";
     return false;
   }
-  if (FAILED(hr = interop->CreateForWindow(im->hwnd, IID_PPV_ARGS(&im->item)))) {
+  if (im->monitor_mode) {
+    if (FAILED(hr = interop->CreateForMonitor(reinterpret_cast<HMONITOR>(hmonitor), IID_PPV_ARGS(&im->item)))) {
+      *err = "GraphicsCaptureItem::CreateForMonitor failed (" + Hex(hr) + ")";
+      return false;
+    }
+  } else if (FAILED(hr = interop->CreateForWindow(im->hwnd, IID_PPV_ARGS(&im->item)))) {
     *err = "GraphicsCaptureItem::CreateForWindow failed (" + Hex(hr) + ")";
     return false;
   }
   SizeInt32 size{};
   im->item->get_Size(&size);
   if (size.Width < 1 || size.Height < 1) {
-    *err = "the window has no size";
+    *err = im->monitor_mode ? "the monitor has no size" : "the window has no size";
     return false;
   }
   ComPtr<WGC::IDirect3D11CaptureFramePoolStatics2> pools;
@@ -422,49 +530,158 @@ void Source::RunWgc(SourceConfig cfg, uint64_t gen) {
   const int64_t period_us = 1000000 / std::max(1, std::min(120, cfg.fps));
   std::string last_err;
   const char* who = name_.c_str();
+  int64_t due_us = 0;
+  std::vector<uint8_t> scaled;
+  // The screen path's cover (FindNamedScreen): what of the named window's rectangle its program's shown windows
+  // cover; the rest of a frame is sent black. Written by the once-a-second check, read on the capture thread.
+  struct {
+    std::mutex mu;
+    bool on = false;  // false: send the frame as it is (the window path, or a rectangle covered whole)
+    std::vector<ScreenRegion::Box> cover;
+    int rw = 0, rh = 0;
+    std::vector<uint8_t> keep;  // the cached mask, rebuilt when the cover or the frame size changes
+    int kw = 0, kh = 0;
+    std::vector<uint8_t> copy;
+  } mask;
+  auto set_mask = [&](const ScreenRegion& s) {
+    std::lock_guard<std::mutex> l(mask.mu);
+    mask.on = !s.covered_all;
+    mask.cover = s.cover;
+    mask.rw = s.width;
+    mask.rh = s.height;
+    mask.keep.clear();
+  };
+  // One captured frame (BGRA rows, already cropped) onto the track: the push clock, the fit, the conversion.
+  auto push = [&](const uint8_t* bgra, int stride, int w, int h) {
+    // The push clock: the window renders at its own rate; one frame per period goes on (the nearest after it is
+    // due), whether or not sending; a window that paused restarts the clock from its next frame.
+    const int64_t now = NowUs();
+    if (due_us == 0) due_us = now;
+    if (now < due_us - period_us / 4) return;
+    due_us = std::max(due_us + period_us, now + period_us / 2);
+    int dw, dh;
+    FitBox(w, h, cfg.width, cfg.height, &dw, &dh);
+    {
+      std::lock_guard<std::mutex> l(mu_);  // the size it is (or would be) sent at, for the source events
+      out_w_ = dw;
+      out_h_ = dh;
+    }
+    if (!enabled_) {
+      Count(0);
+      return;
+    }
+    const int64_t t0 = NowUs();
+    {
+      std::lock_guard<std::mutex> l(mask.mu);
+      if (mask.on) {  // a copy (the mapped frame is read-only), with what no PuP window covers made black
+        if (mask.kw != w || mask.kh != h) mask.keep.clear();
+        mask.kw = w;
+        mask.kh = h;
+        mask.copy.resize(static_cast<size_t>(w) * 4 * h);
+        for (int y = 0; y < h; y++) std::memcpy(mask.copy.data() + static_cast<size_t>(y) * w * 4, bgra + static_cast<size_t>(y) * stride, static_cast<size_t>(w) * 4);
+        MaskUncovered(mask.copy.data(), w * 4, w, h, mask.rw, mask.rh, mask.cover, &mask.keep);
+        bgra = mask.copy.data();
+        stride = w * 4;
+      }
+    }
+    auto buf = webrtc::NV12Buffer::Create(dw, dh);
+    if (dw == w && dh == h) {
+      ConvertBgraToNv12(bgra, stride, w, h, buf.get());
+    } else {
+      scaled.resize(static_cast<size_t>(dw) * 4 * dh);
+      libyuv::ARGBScale(bgra, stride, w, h, scaled.data(), dw * 4, dw, dh, libyuv::kFilterBilinear);
+      ConvertBgraToNv12(scaled.data(), dw * 4, dw, dh, buf.get());
+    }
+    Count(NowUs() - t0);
+    on_frame_(buf, now);
+  };
+
+  if (!cfg.titles.empty()) {
+    // I11.5.2 (0.3.1): a PuP / B2S / DMD screen by name, captured as the player's VPX shows it (FindNamedScreen): the
+    // rectangle of the named window, hidden or not, cut out of a capture of its monitor, so every pop-up screen the
+    // pack draws over it comes too. Nothing is sent while nothing of the named window's program is shown there.
+    std::string last_why;
+    auto not_now = [&](const std::string& why) {
+      if (why != last_why) {
+        LogLine("%s: wgc: %s", who, why.c_str());
+        last_why = why;
+      }
+      SetState("missing");
+      wait(1000);
+    };
+    while (live()) {
+      ScreenRegion scr;
+      std::string matched;
+      if (!FindNamedScreen(cfg.titles, &scr, &matched)) {
+        not_now("no window of that name");
+        continue;
+      }
+      if (!scr.shown()) {
+        not_now("\"" + scr.title + "\" is there but hidden, and nothing of its program is shown over its place: nothing to send");
+        continue;
+      }
+      WgcCapture cap;
+      std::string err;
+      due_us = 0;
+      set_mask(scr);
+      if (!cap.StartMonitor(scr.monitor, scr.x - scr.mon_x, scr.y - scr.mon_y, scr.width, scr.height, push, &err)) {
+        not_now(ScreenWords(scr) + ": " + err);
+        continue;
+      }
+      last_why.clear();
+      LogLine("%s: wgc: capturing the screen of %s, as VPX shows it, into a %dx%d box at %d fps (matched \"%s\")", who, ScreenWords(scr).c_str(), cfg.width,
+              cfg.height, cfg.fps, matched.c_str());
+      SetWindow(ScreenWords(scr));
+      {
+        std::lock_guard<std::mutex> l(mu_);
+        matched_ = matched;
+      }
+      SetState("ok");
+      std::string gone;
+      int ticks = 0;
+      while (live() && gone.empty()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (cap.closed()) {
+          gone = "its monitor is gone";
+          break;
+        }
+        if (++ticks % 10) continue;
+        // Once a second: the window may have moved, closed, or been left with nothing shown over it.
+        ScreenRegion now;
+        std::string now_matched;
+        if (!FindNamedScreen(cfg.titles, &now, &now_matched)) gone = "closed";
+        else if (!now.shown()) gone = "hidden, with nothing of its program shown over its place";
+        else if (now.monitor != scr.monitor || now.hwnd != scr.hwnd) gone = "moved to another monitor or replaced";
+        else if (now.x != scr.x || now.y != scr.y || now.width != scr.width || now.height != scr.height || now.shown_by != scr.shown_by ||
+                 !SameCover(now, scr)) {
+          set_mask(now);
+          cap.SetCrop(now.x - now.mon_x, now.y - now.mon_y, now.width, now.height);
+          LogLine("%s: wgc: now %s", who, ScreenWords(now).c_str());
+          scr = now;
+          SetWindow(ScreenWords(scr));
+        }
+      }
+      cap.Stop();
+      SetWindow("");
+      if (!gone.empty() && live()) {
+        LogLine("%s: wgc: the window is %s; looking again", who, gone.c_str());
+        SetState("missing");
+      }
+    }
+    return;
+  }
+
   while (live()) {
     WgcWindow win;
-    std::string matched;
-    const bool found = cfg.titles.empty() ? FindWgcWindow(cfg.pid, cfg.title, &win) : FindNamedWindow(cfg.titles, &win, &matched);
-    if (!found) {
+    if (!FindWgcWindow(cfg.pid, cfg.title, &win)) {
       SetState("missing");
       wait(1000);
       continue;
     }
-    int64_t due_us = 0;
-    std::vector<uint8_t> scaled;
+    due_us = 0;
     WgcCapture cap;
     std::string err;
-    const bool started = cap.Start(win.hwnd, [&](const uint8_t* bgra, int stride, int w, int h) {
-      // The push clock: the window renders at its own rate; one frame per period goes on (the nearest after it is
-      // due), whether or not sending; a window that paused restarts the clock from its next frame.
-      const int64_t now = NowUs();
-      if (due_us == 0) due_us = now;
-      if (now < due_us - period_us / 4) return;
-      due_us = std::max(due_us + period_us, now + period_us / 2);
-      int dw, dh;
-      FitBox(w, h, cfg.width, cfg.height, &dw, &dh);
-      {
-        std::lock_guard<std::mutex> l(mu_);  // the size it is (or would be) sent at, for the source events
-        out_w_ = dw;
-        out_h_ = dh;
-      }
-      if (!enabled_) {
-        Count(0);
-        return;
-      }
-      const int64_t t0 = NowUs();
-      auto buf = webrtc::NV12Buffer::Create(dw, dh);
-      if (dw == w && dh == h) {
-        ConvertBgraToNv12(bgra, stride, w, h, buf.get());
-      } else {
-        scaled.resize(static_cast<size_t>(dw) * 4 * dh);
-        libyuv::ARGBScale(bgra, stride, w, h, scaled.data(), dw * 4, dw, dh, libyuv::kFilterBilinear);
-        ConvertBgraToNv12(scaled.data(), dw * 4, dw, dh, buf.get());
-      }
-      Count(NowUs() - t0);
-      on_frame_(buf, now);
-    }, &err);
+    const bool started = cap.Start(win.hwnd, push, &err);
     if (!started) {
       if (err != last_err) {
         LogLine("%s: wgc: %s: %s", who, WindowWords(win).c_str(), err.c_str());
@@ -475,13 +692,8 @@ void Source::RunWgc(SourceConfig cfg, uint64_t gen) {
       continue;
     }
     last_err.clear();
-    LogLine("%s: wgc: capturing %s into a %dx%d box at %d fps%s", who, WindowWords(win).c_str(), cfg.width, cfg.height, cfg.fps,
-            matched.empty() ? "" : (" (matched \"" + matched + "\")").c_str());
+    LogLine("%s: wgc: capturing %s into a %dx%d box at %d fps", who, WindowWords(win).c_str(), cfg.width, cfg.height, cfg.fps);
     SetWindow(WindowWords(win));
-    {
-      std::lock_guard<std::mutex> l(mu_);
-      matched_ = matched;
-    }
     SetState("ok");
     const char* gone = nullptr;
     while (live() && !gone) {
@@ -517,13 +729,83 @@ bool ParseWgcSource(const Json& c, SourceConfig* cfg, std::string* err) {
 
 // ---------------------------------------------------------------- the selftest
 
-int RunWgcSelftest(int pid, const std::string& title, int seconds) {
+namespace {
+// `--wgc-selftest --screen "A,B"`: what a `pupsource` with those titles finds and sends.
+int RunScreenSelftest(const std::string& names_csv, int seconds) {
+  std::vector<std::string> names;
+  size_t pos = 0;
+  while (pos <= names_csv.size()) {
+    size_t comma = names_csv.find(',', pos);
+    if (comma == std::string::npos) comma = names_csv.size();
+    if (comma > pos) names.push_back(names_csv.substr(pos, comma - pos));
+    pos = comma + 1;
+  }
+  ScreenRegion scr;
+  std::string matched;
+  if (!FindNamedScreen(names, &scr, &matched)) {
+    printf("wgc-selftest: no window named %s\n", names_csv.c_str());
+    return 1;
+  }
+  printf("screen: matched \"%s\": %s; %s\n", matched.c_str(), ScreenWords(scr).c_str(),
+         scr.shown() ? "it would be sent" : "hidden with nothing of its program shown over it: nothing would be sent");
+  fflush(stdout);
+  if (!scr.shown()) return 1;
+  std::mutex mu;
+  int last_w = 0, last_h = 0;
+  uint32_t centre = 0, corner = 0;
+  std::vector<uint8_t> copy, keep;
+  WgcCapture cap;
+  std::string err;
+  if (!cap.StartMonitor(scr.monitor, scr.x - scr.mon_x, scr.y - scr.mon_y, scr.width, scr.height, [&](const uint8_t* bgra, int stride, int w, int h) {
+        std::lock_guard<std::mutex> l(mu);
+        if (!scr.covered_all) {  // as RunWgc sends it: what no window of the program covers, black
+          if (w != last_w || h != last_h) keep.clear();
+          copy.resize(static_cast<size_t>(w) * 4 * h);
+          for (int y = 0; y < h; y++) memcpy(copy.data() + static_cast<size_t>(y) * w * 4, bgra + static_cast<size_t>(y) * stride, static_cast<size_t>(w) * 4);
+          MaskUncovered(copy.data(), w * 4, w, h, scr.width, scr.height, scr.cover, &keep);
+          bgra = copy.data();
+          stride = w * 4;
+        }
+        last_w = w;
+        last_h = h;
+        auto rgb = [&](int x, int y) {
+          const uint8_t* p = bgra + static_cast<size_t>(y) * stride + static_cast<size_t>(x) * 4;
+          return (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[1]) << 8) | p[0];
+        };
+        centre = rgb(w / 2, h / 2);
+        corner = rgb(w / 16, h / 16);
+      }, &err)) {
+    printf("wgc-selftest: skipped: no capture session (%s)\n", err.c_str());
+    return 0;
+  }
+  int64_t prev = 0;
+  for (int s = 1; s <= seconds; s++) {
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    const int64_t n = cap.frames();
+    std::lock_guard<std::mutex> l(mu);
+    printf("%d: %lld frames (%lld this second), %dx%d, centre rgb %u,%u,%u, corner rgb %u,%u,%u\n", s, static_cast<long long>(n), static_cast<long long>(n - prev),
+           last_w, last_h, (centre >> 16) & 255, (centre >> 8) & 255, centre & 255, (corner >> 16) & 255, (corner >> 8) & 255, corner & 255);
+    fflush(stdout);
+    prev = n;
+  }
+  const int64_t frames = cap.frames();
+  cap.Stop();
+  printf("wgc-selftest: frames=%lld size=%dx%d centre_rgb=%u,%u,%u corner_rgb=%u,%u,%u screen=%s (%d s)\n", static_cast<long long>(frames), last_w, last_h,
+         (centre >> 16) & 255, (centre >> 8) & 255, centre & 255, (corner >> 16) & 255, (corner >> 8) & 255, corner & 255, ScreenWords(scr).c_str(), seconds);
+  fflush(stdout);
+  return frames > 0 ? 0 : 1;
+}
+}  // namespace
+
+int RunWgcSelftest(int pid, const std::string& title, int seconds, const std::string& names) {
   RoInit ro;
   std::string why;
   if (!WgcSupported(&why)) {
     printf("wgc-selftest: skipped: no capture session (%s)\n", why.c_str());
     return 0;
   }
+  DpiAware();
+  if (!names.empty()) return RunScreenSelftest(names, seconds);
   WgcWindow win;
   bool found;
   const bool named = pid > 0 || !title.empty();
