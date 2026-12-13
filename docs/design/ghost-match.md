@@ -181,11 +181,25 @@ the recorded `finalScore` and `shootAgain`; after its last turn, GAME_OVER. It s
 
 **5.3 What a member that is not a peer must not cause** (each is an edit, §8):
 
-1. No voice, video or tunnel connection to it: filtered once, in `mediaPeersOf` (`main/match-host.ts:1402-1429`).
-2. No 45 s first-start wait for its 3D connection: its caps are given to the 3D machine when it is created.
-3. No 20-minute ball-end pause in a long recorded ball: `ballEndTimeoutMs` is set above the longest recorded turn.
-4. Never a host hand-over target; never AWAY (its link cannot drop).
-5. The lobby's member limit counts it; the lobby's rows name it as a ghost with the recorded player's name.
+1. No video or tunnel connection to it: `mediaPeersOf` (`main/match-host.ts`) leaves out the ids in `LocalMembers`
+   (`ghost/local-members.ts`; `MatchHost.setLocalMembers`, called before the ghost joins). **Voice is opened elsewhere**,
+   by `MatchController.syncVoice` (`match/controller.ts:2393-2409`): the media adapter the controller is given must
+   ignore `addPeer` / `removePeer` for a local member (A19.6's wiring).
+2. No 45 s first-start wait for its 3D connection: `Stream3dHost.setLocalPeer(id, {port, caps})` gives the machine its
+   caps and keeps giving them, because `Stream3d.setPeers` drops the caps of ids not listed and `reset()` clears them
+   (`match/stream3d.ts:463, 547`). The machine's `decide()` compares the table identity only; the same-build rule
+   lives in the preflight alone.
+3. No 20-minute ball-end pause in a long recorded ball: `ghostLobbyOptions(turns)` gives a `ballEndTimeoutMs` above
+   the longest recorded turn. `HostMatch` reads it once, in its constructor (`host.ts:701`): **the lobby must be opened
+   for the ghost**; a lobby that already exists cannot take one.
+4. Never a host hand-over target (`transferHost` throws in a lobby, `host.ts:1877`); never AWAY (its link cannot drop).
+5. The lobby's member limit counts it. Its id is `ghost.<ghost id>` and its name `<recorded name> (ghost)`
+   (`ghostPlayerId`, `ghostDisplayName`, `isGhostPlayerId`): the mark the lobby's rows can show, with no protocol change.
+6. **The restart record** (`main/match-resume.ts`) saves the ghost's row like any member's and, after a restart, waits
+   for a HELLO signed with that row's key (`host.ts:785-857, 2449`). A ghost lobby is not resumed in version 1: the
+   record leaves it out (A19.6).
+7. The ghost sends GAME_OVER only while the engine still counts it as playing (a recording shorter than the match):
+   the engine rejects one from a player already finished (`host.ts:3749`).
 
 **5.4 The replay.** A loopback listener in a worker thread. `Stream3dDeps.aim(peer)` (`match/stream3d.ts:312`; wired to
 `tunnel.watch` in `main/stream3d-host.ts:403`) returns the replay server's port for the ghost's id, so the fork is told
