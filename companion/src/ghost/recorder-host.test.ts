@@ -382,8 +382,9 @@ describe('the recorder against a player on loopback', () => {
     p.pause();
     expect(result.usedArrivalTime).toBe(true);
     const { index, chunks } = expectWhole(file, p, result, { stamps: false });
-    // 60 frames at 2 ms and more: far past what the stamps (1 µs a frame) would give.
-    expect(index.durationUs).toBeGreaterThan(60_000);
+    // 60 frames, three every 2 ms and more (about 40 ms where timers are exact, more on Windows' 15.6 ms tick): far past
+    // what the stamps (1 µs a frame, 60 µs in all) would give.
+    expect(index.durationUs).toBeGreaterThan(20_000);
     expect(chunks.filter((c) => c.type === MSG_KEYFRAME)[1]!.timeUs).toBe(turn.startUs);
   });
 
