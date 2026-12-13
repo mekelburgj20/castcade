@@ -151,6 +151,8 @@ export function installBridge(
     match: api({ status: ok(match), benchClips: ok([]) }, match),
     launch: api({ status: ok(oneStep), tables: ok(o.tables === false ? [] : TABLES), browse: ok([]), pick: o.pick === 'wait' ? () => new Promise(() => undefined) : o.pick ? () => Promise.reject(new Error(o.pick as string)) : ok(match) }),
     watch: api({ status: ok(WATCH), pickTable: ok(null) }),
+    // No ghost status: the Match tab shows nothing of ghosts (`ghostShows`), as before there were any.
+    ghost: api({ status: ok(null) }),
   });
   Object.defineProperty(window, 'castcade', { value: bridge });
 }

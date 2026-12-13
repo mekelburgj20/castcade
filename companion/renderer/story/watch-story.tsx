@@ -176,6 +176,7 @@ const bridge = api({
   match: api({ status: ok(match), benchClips: ok([]) }),
   launch: api({ status: ok(oneStep), tables: ok([{ path: String.raw`C:\VPX\tables\${TABLE}`, name: 'Nudge Test and Calibration', rom: null, lastPlayedAt: null, imported: false }]), browse: ok([]) }),
   watch: api({ status: ok(watch), pickTable: ok(null) }),
+  ghost: api({ status: ok(null) }),
 }) as unknown as CastcadeBridge;
 Object.defineProperty(window, 'castcade', { value: bridge });
 
