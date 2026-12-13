@@ -84,8 +84,11 @@ settles as the player's own game with the table unlocked (`companion/src/match/c
 - It writes the player's HELLO, the KEYFRAME and every FRAME into one `.castrec` per game. **BYE is never stored.**
 - **Chunk times come from each message's own stamp** (the first u64 of the payload, inflated when flag bit 0 is set),
   as `stamp − the first KEYFRAME's stamp`, not from when Node read the socket; the HELLO has no stamp and is written
-  with that KEYFRAME, at 0. Every stamp is the fork's one physics clock, which never goes back across connections
-  (`PhysicsStamp`, `CastcadeStream.cpp:1933-1941`; `PlayStamp::Stamp`, `CastcadeTimeline.h:85-100`). A player whose
+  with that KEYFRAME, at 0. Every stamp is the fork's one physics clock (`PhysicsStamp`, `CastcadeStream.cpp:1933-1941`).
+  The fork's working tree clamps it so it never goes back (`PlayStamp::Stamp`, `CastcadeTimeline.h:85-100`), but no
+  build in the field has that yet: on df9d3bd, 9e78aef and the hand-off build a KEYFRAME and the FRAME of the same
+  tick can be stamped 1 µs apart the wrong way (1 to 5 joins in 13). The recorder writes such a FRAME at the
+  KEYFRAME's time and counts it (`timesHeld`), so a turn's `startUs` is always exactly its KEYFRAME's chunk time. A player whose
   HELLO lacks the features bit (a fork older than the physics stamps) is recorded on arrival times instead, and the
   result says so (`usedArrivalTime`).
 - **The recorder is started close to the game's start**, not at table load: turn 0 holds everything from the
@@ -346,7 +349,31 @@ once, no failure); Skip mid-turn (`state playing` 16 ms after `play`); a turn th
 (`state failed stalled` 3,014 ms after the last frame: the 3 s limit, confirmed). A second turn that follows on showed
 starved 2: the 100 ms end hold plus the round trip is just over the fork's 100 ms buffer.
 
-Not run: a ROM table, a headset, a recording whose HELLO has the physics-stamps bit.
+Not run: a ROM table, a headset.
+
+### 9.2 Measured: the recorder against a real fork (A19.3, 2026-12-12, one PC, Nudge Test table, no headset)
+
+`companion/scripts/ghost-replay-harness.ps1 -Harness ghost-record-harness.mjs -Ports 48400-48499` (two real forks: one
+plays with keys fired inside VPX, the recorder watches it, the stitched file is replayed into the other). Builds
+`castcade-df9d3bd` (the testers'), `castcade-9e78aef` and the hand-off build; all three send the physics-stamps bit.
+
+| What | Result (df9d3bd) |
+|---|---|
+| The real fork takes the TypeScript watcher, and a second one beside it | first try; recording 45 ms after the start |
+| 12 boundaries, 13 turns, 66 s | one HELLO, a KEYFRAME at every turn start, FRAME seqs 1..4294 with no break, every KEYFRAME's seq = the FRAME before it; lost frames 0, repairs 0 |
+| A boundary asked → its KEYFRAME in the file | 16 to 20 ms; two asked at once 16 ms apart |
+| Size | 3.4 MB a minute at 65 fps; a KEYFRAME 0.8 to 1.0 kB (1.2 kB inflated: this table has little state) |
+| The player's frame time | with the recorder against without: median 15.5 / 15.5 ms, p99 16.3 / 16.3, max 16.7 / 16.7; at a rotation no frame of 25 ms or more (0 of 155), the stream's own part at most 0.9 ms |
+| Replayed into a second fork | 13 of 13 turns, `state watching` in 55 to 62 ms, starved 0 over the whole hand-overs |
+| The fork's own `castcade-replay.ps1 -List` | reads the file: 4,294 frames, closed, playable |
+| The table closed while recording | the recording ends by itself (`bye`) with a closed, readable file |
+| VPX killed while recording | the recording fails with a plain reason and a readable file |
+| Recorded on df9d3bd, replayed in 9e78aef, and the reverse | both clean |
+
+**Open from these runs.** A turn that follows on the open connection (shoot-again) starves about 2 frames at the join
+(7 to 9 over 4 joins in every run): the 100 ms end hold plus the round trip of BALL_END and the next grant is longer
+than the fork's 100 ms buffer (WORK A19.15). The cost of a rotation on a table with a large state (a keyframe of
+hundreds of kB) is not measured: Nudge Test only.
 
 ## 10. Not settled by reading
 
