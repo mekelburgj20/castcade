@@ -2,12 +2,12 @@
  * Sandboxed preload (CommonJS: Electron's sandboxed preloads cannot be ESM, hence `.cts`).
  * Exposes `window.castcade` (see `../main/ipc-types.ts` for the shape; `renderer/src/castcade.d.ts`
  * mirrors it). Every call is `ipcMain.handle`-backed; the pushes are `witness:status`, `tables:progress`, `stream:statusEvent`,
- * `stream:previewEvent`, `match:statusEvent`, `launch:statusEvent`, `watch:statusEvent` and `app:update:statusEvent`.
+ * `stream:previewEvent`, `match:statusEvent`, `launch:statusEvent`, `watch:statusEvent`, `ghost:statusEvent` and `app:update:statusEvent`.
  * The two versions and the edition (E10) arrive on argv via `webPreferences.additionalArguments` (see main/index.ts).
  */
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import electron = require('electron');
-import type { CastcadeApi, EngineStatus, MatchStatus, OneStepStatus, PreviewStatus, UpdateStatus, WatchStatus, WitnessStatus, TablesProgress } from '../main/ipc-types.js';
+import type { CastcadeApi, EngineStatus, GhostStatus, MatchStatus, OneStepStatus, PreviewStatus, UpdateStatus, WatchStatus, WitnessStatus, TablesProgress } from '../main/ipc-types.js';
 
 // Channel names are duplicated here on purpose: a sandboxed preload cannot load `../main/ipc-types.js`
 // at runtime, and `import type` is erased. Keep in step with `IPC` in that file.
@@ -102,11 +102,22 @@ const CH = {
   watchPlay: 'watch:play',
   watchWatch: 'watch:watch',
   watchPickTable: 'watch:pickTable',
+  ghostStatus: 'ghost:status',
+  ghostOpen: 'ghost:open',
+  ghostDismiss: 'ghost:dismiss',
+  ghostStart: 'ghost:start',
+  ghostPlayAnyway: 'ghost:playAnyway',
+  ghostSkip: 'ghost:skip',
+  ghostArm: 'ghost:arm',
+  ghostSave: 'ghost:save',
+  ghostDiscard: 'ghost:discard',
+  ghostRecordVoice: 'ghost:recordVoice',
   witnessStatusEvent: 'witness:status',
   streamStatusEvent: 'stream:statusEvent',
   streamPreviewEvent: 'stream:previewEvent',
   matchStatusEvent: 'match:statusEvent',
   watchStatusEvent: 'watch:statusEvent',
+  ghostStatusEvent: 'ghost:statusEvent',
 } as const;
 
 function argValue(flag: string): string {
@@ -270,6 +281,25 @@ const castcade: CastcadeApi = {
       ipcRenderer.on(CH.watchStatusEvent, listener);
       return () => {
         ipcRenderer.removeListener(CH.watchStatusEvent, listener);
+      };
+    },
+  },
+  ghost: {
+    status: () => ipcRenderer.invoke(CH.ghostStatus),
+    open: () => ipcRenderer.invoke(CH.ghostOpen),
+    dismiss: () => ipcRenderer.invoke(CH.ghostDismiss),
+    start: () => ipcRenderer.invoke(CH.ghostStart),
+    playAnyway: () => ipcRenderer.invoke(CH.ghostPlayAnyway),
+    skip: () => ipcRenderer.invoke(CH.ghostSkip),
+    arm: (on) => ipcRenderer.invoke(CH.ghostArm, on),
+    save: (id, opts) => ipcRenderer.invoke(CH.ghostSave, id, opts),
+    discard: (id) => ipcRenderer.invoke(CH.ghostDiscard, id),
+    recordVoice: (on) => ipcRenderer.invoke(CH.ghostRecordVoice, on),
+    onStatus(cb) {
+      const listener = (_e: Electron.IpcRendererEvent, s: GhostStatus): void => cb(s);
+      ipcRenderer.on(CH.ghostStatusEvent, listener);
+      return () => {
+        ipcRenderer.removeListener(CH.ghostStatusEvent, listener);
       };
     },
   },

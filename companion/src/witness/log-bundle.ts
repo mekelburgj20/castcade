@@ -56,18 +56,19 @@ export function tarName(name: string): string {
   return clean.length <= 100 ? clean : clean.slice(clean.length - 100);
 }
 
-function header(e: TarEntry): Uint8Array {
+/** One ustar header block for a regular file of `size` bytes. Also the header of the ghost package's streaming writer (`ghost/package.ts`). */
+export function tarHeader(name: string, size: number, mtimeMs: number): Uint8Array {
   const h = new Uint8Array(BLOCK);
   const put = (text: string, at: number): void => {
     for (let i = 0; i < text.length; i++) h[at + i] = text.charCodeAt(i) & 0x7f;
   };
   const octal = (n: number, width: number): string => Math.max(0, Math.floor(n)).toString(8).padStart(width - 1, '0').slice(-(width - 1)) + '\0';
-  put(tarName(e.name), 0);
+  put(tarName(name), 0);
   put(octal(0o644, 8), 100);
   put(octal(0, 8), 108);
   put(octal(0, 8), 116);
-  put(octal(e.data.length, 12), 124);
-  put(octal(e.mtimeMs / 1000, 12), 136);
+  put(octal(size, 12), 124);
+  put(octal(mtimeMs / 1000, 12), 136);
   put('        ', 148); // the checksum field counts as spaces while summing
   put('0', 156); // a regular file
   put('ustar\0', 257);
@@ -84,7 +85,7 @@ export function tarArchive(entries: readonly TarEntry[]): Uint8Array {
   const out = new Uint8Array(entries.reduce((n, e) => n + BLOCK + padded(e.data.length), 0) + 2 * BLOCK);
   let at = 0;
   for (const e of entries) {
-    out.set(header(e), at);
+    out.set(tarHeader(e.name, e.data.length, e.mtimeMs), at);
     out.set(e.data, at + BLOCK);
     at += BLOCK + padded(e.data.length);
   }

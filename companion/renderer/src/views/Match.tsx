@@ -7,6 +7,7 @@ import { inviteFromText } from '../invite-text.js';
 import { LobbyTable, OneStepCard, TablePicker, useOneStep } from './OneStep.js';
 import { TestBench } from './TestBench.js';
 import { WatchCard, useWatch, watchHoldsRoom } from './Watch3D.js';
+import { GhostLobbyCard, GhostPlayCard, inGhostLobby, useGhost } from './Ghost.js';
 
 /**
  * A6 + C3 (docs/design/alpha-match.md §1, §3, 2026-10-30): the Match page. Host a match (the invite string to send the
@@ -55,6 +56,8 @@ export function Match({ state }: { state: CastcadeState }) {
   const one = useOneStep(bridge);
   // I11.4.1: the 3D watch session holds this PC's ArcAid room while it is on: Host and Join a match wait for it.
   const watch3d = useWatch(bridge);
+  // Ghost match (ADR 0016): play against a recorded game, record one's own (`Ghost.tsx`).
+  const ghost = useGhost(bridge);
   const [copied, setCopied] = useState(false);
   // A13: the two host actions that ask first: a start with a table that cannot report ball ends, and Pass the turn.
   // `pass` remembers whose ball was asked about: if the turn moves on meanwhile, the question is withdrawn.
@@ -300,12 +303,19 @@ export function Match({ state }: { state: CastcadeState }) {
 
   // The lobby's panel: what the lobby is (its code, how to bring somebody in, who is here, its table).
   const lobbyPanel = st.lobby && (
-    <Panel wide title={`Lobby ${st.code ?? ''}`.trim()}>
-      <p className="cc-help">
-        {st.lobby.members.length} of 4 here · opened by {st.hostId === st.localId ? 'you' : nameOf(st, st.hostId)}
-        {st.path ? ` · ${st.path}` : ''}
-      </p>
-      <LobbyInvite bridge={bridge} st={st} one={one} />
+    <Panel wide title={inGhostLobby(ghost) ? 'Lobby' : `Lobby ${st.code ?? ''}`.trim()}>
+      {/* Ghost match: a ghost's lobby is this PC's alone: no code, no invite, nobody to bring in. */}
+      {inGhostLobby(ghost) ? (
+        <p className="cc-help">You and a recorded game · this lobby is on this PC only</p>
+      ) : (
+        <>
+          <p className="cc-help">
+            {st.lobby.members.length} of 4 here · opened by {st.hostId === st.localId ? 'you' : nameOf(st, st.hostId)}
+            {st.path ? ` · ${st.path}` : ''}
+          </p>
+          <LobbyInvite bridge={bridge} st={st} one={one} />
+        </>
+      )}
       {roster}
       {/* A17 step 10: the lobby's table, and its change by anyone. */}
       <LobbyTable bridge={bridge} st={st} tableOpen={tableOpen} />
@@ -457,6 +467,9 @@ export function Match({ state }: { state: CastcadeState }) {
                 </Panel>
               </>
             )}
+
+            {/* Ghost match (ADR 0016): a match against a recorded game, alone. */}
+            <GhostPlayCard bridge={bridge} g={ghost} blocked={watchHoldsRoom(watch3d) ? 'Leave the 3D watch session below to play a ghost.' : null} />
 
             {/* I11.4.1: the 3D watch session, apart from any match. */}
             <WatchCard bridge={bridge} st={watch3d} />
@@ -887,6 +900,9 @@ export function Match({ state }: { state: CastcadeState }) {
             </Panel>
 
             {lobbyPanel}
+
+            {/* Ghost match: in a ghost's lobby its turn line and Skip; alone in one's own lobby, Record a ghost. */}
+            <GhostLobbyCard bridge={bridge} g={ghost} st={st} />
 
             {st.lobby?.lastMatch && !st.lobby.match && (
               <Panel title={st.lobby.lastMatch.abandoned !== null ? `Match ended · game ${st.lobby.lastMatch.abandoned} not finished` : `Match over after ${st.lobby.lastMatch.games} game${st.lobby.lastMatch.games === 1 ? '' : 's'}`}>

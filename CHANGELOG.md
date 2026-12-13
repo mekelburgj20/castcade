@@ -7,6 +7,14 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+- **Ghost match** (A19, ADR 0016; protocol 7 unchanged, no change to the Castcade VPX build): a game played alone in a
+  lobby can be recorded as a ghost (the table's state stream with a keyframe at every ball, the table's sound and, if
+  the player turns it on, their voice) and saved as one `.castghost` file; another player opens the file and plays a
+  match against it with nobody online: they play a ball, then their own VPX shows the recorded ball in 3D with its
+  sound, to a result. Without the Castcade VPX build or the same table file the recorded balls show as scores on the
+  scoreboard. Built and tested (the recorder and the replay against real fork builds on one PC); not yet played in the
+  app or in a headset (A19.8).
+
 ## [0.2.60] — 2026-12-07
 
 Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.59; the order of play rides on two optional keys,

@@ -52,6 +52,7 @@ import { BrowserWindow, desktopCapturer, ipcMain, powerSaveBlocker, screen, sess
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Logger } from '../main/log.js';
+import { GHOST_START_WAIT_MS, ghostRecordEventFrom, ghostStartedFrom, type GhostRecOrder, type GhostRecordEvent, type GhostSoundPort, type GhostTakeStarted } from './ghost-sound.js';
 import { CoverGate, fitWarning, matchScreenSource, sameCrop, screenCropFor, type ScreenDisplay, type ScreenTarget } from './capture-crop.js';
 import { isVpxExe, type FocusChange, type FocusWatch } from './focus-watch.js';
 import { cameraEyeFor, cameraEyesWords, cameraFrameEyes, cameraRequestFor, cameraStopReason, cameraViewWords, cameraWatch, createFrameSlot, decideCamera, LAYER_CAMERA_EYE_HEIGHT, type CameraDecision, type CameraDecisionInput, type CameraEyesSetting, type CameraSourceSetting, type CameraViewSetting } from './layer-camera.js';
@@ -191,6 +192,12 @@ export interface RtcHost extends MatchMedia {
   /** D2.8 (2026-11-01): table sound on the page (MatchMedia); here always present. */
   setTableAudio(flags: TableAudioFlags): void;
   pushTableAudio(pcm: Uint8Array): void;
+  /**
+   * Ghost match (WORK A19.5, media/ghost-sound.ts): a ghost's sound on the page: the takes of a recording (the
+   * table's sound from `pushTableAudio`, the microphone), and a recorded turn's files played back. All of it needs
+   * an attached page; without one a take starts with no track and nothing plays.
+   */
+  ghostSound: GhostSoundPort;
   capturePid(): number | null;
   /** D2.10 (2026-11-05): the playback volumes (MatchMedia); kept for a new page, sent live to one that is up, the note only live. */
   setVolume(volume: PanelVolume): void;
@@ -822,6 +829,35 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
     // Never logged (SDP and candidates carry addresses); the engine validates the shape.
     signalling.send(m.to, m.signal);
   });
+  // Ghost match (WORK A19.5): the page's recorders. Whether it can record at all is said once a run, at the first
+  // page; a take's start is awaited by `ghostSound.recordStart`; the pieces of its files go to whoever listens.
+  let ghostCan: boolean | null = null;
+  let ghostCanSaid = false;
+  let ghostWait: { take: number; done: (s: GhostTakeStarted) => void } | null = null;
+  const ghostListeners = new Set<(e: GhostRecordEvent) => void>();
+  const ghostStarted = (s: GhostTakeStarted): void => {
+    const w = ghostWait;
+    if (!w || w.take !== s.take) return;
+    ghostWait = null;
+    w.done(s);
+  };
+  const ghostEvent = (ev: GhostRecordEvent | null): void => {
+    if (ev) for (const l of [...ghostListeners]) l(ev);
+  };
+  ipcMain.on(PANEL_CHANNELS.ghostCan, (e, can: unknown) => {
+    if (!fromPanel(e)) return;
+    ghostCan = can === true;
+    if (ghostCanSaid) return;
+    ghostCanSaid = true;
+    if (ghostCan) log.info('media: ghost sound: this PC can record sound for a ghost (Opus in WebM)');
+    else log.warn('media: ghost sound: this PC cannot record sound for a ghost (no Opus in WebM recorder); a ghost recorded here has no sound');
+  });
+  ipcMain.on(PANEL_CHANNELS.ghostRecStarted, (e, m: unknown) => {
+    const st = fromPanel(e) ? ghostStartedFrom(m) : null;
+    if (st) ghostStarted(st);
+  });
+  ipcMain.on(PANEL_CHANNELS.ghostRecData, (e, m: unknown) => ghostEvent(fromPanel(e) ? ghostRecordEventFrom('data', m) : null));
+  ipcMain.on(PANEL_CHANNELS.ghostRecEnd, (e, m: unknown) => ghostEvent(fromPanel(e) ? ghostRecordEventFrom('end', m) : null));
   // D2.9: the page's own lines (ICE restarts and their outcome, the candidate pair: types and protocol, no address).
   ipcMain.on(PANEL_CHANNELS.log, (e, line: unknown) => {
     const l = fromPanel(e) ? panelLogLine(line) : null;
@@ -1607,6 +1643,8 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
     signalling = null;
     if (readyTimer) clearTimeout(readyTimer);
     readyTimer = null;
+    // Ghost match: a take that waits for the page's word has none to come.
+    if (ghostWait) ghostStarted({ take: ghostWait.take, table: null, voice: null, error: 'the panel closed' });
     const w = win;
     win = null;
     if (w && !w.isDestroyed()) {
@@ -1825,18 +1863,20 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
       if (attached) toPage(PANEL_CHANNELS.microphone, deviceId);
     },
     setTableAudio(flags) {
-      if (tableFlags && tableFlags.send === flags.send && tableFlags.hear === flags.hear) return;
+      const record = flags.record === true;
+      if (tableFlags && tableFlags.send === flags.send && tableFlags.hear === flags.hear && (tableFlags.record === true) === record) return;
       // D2.8.5: the end of this rig's sending is the end of its turn: what reached the page, said once.
       if (tableFlags?.send && !flags.send) {
         const line = tablePosts.end(Date.now());
         if (line) log.info(line);
       }
-      tableFlags = { send: flags.send, hear: flags.hear };
+      tableFlags = { send: flags.send, hear: flags.hear, record };
       if (attached) toPage(PANEL_CHANNELS.tableAudio, tableFlags);
     },
     pushTableAudio(pcm) {
       // Straight to a ready page, never queued: a frame that cannot go now is useless later (100 a second).
-      const why = !tableFlags?.send ? 'not sending' : !attached ? 'no panel' : !ready || !attachSent ? 'page not ready' : null;
+      // Ghost match: frames also go to the page while it records this rig's table for a ghost; it sends nothing of them.
+      const why = !tableFlags?.send && !tableFlags?.record ? 'not sending' : !attached ? 'no panel' : !ready || !attachSent ? 'page not ready' : null;
       if (why) tablePosts.dropped(why);
       else {
         post(PANEL_CHANNELS.tablePcm, pcm);
@@ -1844,6 +1884,39 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
       }
       const line = tablePosts.due(Date.now());
       if (line) log.info(line);
+    },
+    ghostSound: {
+      canRecord: () => ghostCan,
+      recordStart(o) {
+        // One take waits at a time: a take asked for over one that has not answered takes its place.
+        if (ghostWait) ghostStarted({ take: ghostWait.take, table: null, voice: null, error: 'another take was started' });
+        if (!attached) return Promise.resolve({ take: o.take, table: null, voice: null, error: 'no panel' });
+        if (ghostCan === false) return Promise.resolve({ take: o.take, table: null, voice: null, error: 'unsupported' });
+        return new Promise<GhostTakeStarted>((resolve) => {
+          const timer = setTimeout(() => ghostStarted({ take: o.take, table: null, voice: null, error: 'the page did not answer' }), GHOST_START_WAIT_MS);
+          ghostWait = {
+            take: o.take,
+            done: (st) => {
+              clearTimeout(timer);
+              resolve(st);
+            },
+          };
+          toPage(PANEL_CHANNELS.ghostRec, { op: 'start', take: o.take, voice: o.voice } satisfies GhostRecOrder);
+        });
+      },
+      recordStop() {
+        if (attached) toPage(PANEL_CHANNELS.ghostRec, { op: 'stop' } satisfies GhostRecOrder);
+      },
+      onRecord(cb) {
+        ghostListeners.add(cb);
+        return () => void ghostListeners.delete(cb);
+      },
+      play(o) {
+        if (attached) toPage(PANEL_CHANNELS.ghostPlay, o);
+      },
+      stopPlay() {
+        if (attached) toPage(PANEL_CHANNELS.ghostStop);
+      },
     },
     capturePid: () => (attached ? capturePidNow : null),
     setVolume(v) {

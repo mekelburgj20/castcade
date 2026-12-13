@@ -16,6 +16,7 @@ import type { PanelVolume } from './match-media-types.js';
 import { tallyText } from './scoreboard-page.js';
 import { kitCss } from './aw-kit.js';
 import { IN_JPEG_QUALITY } from './frame-clip.js';
+import { GHOST_SOUND, ghostFilePos, ghostStartPlan, ghostSyncStep } from './ghost-sound.js';
 import { negotiationSource } from './rtc-signaling.js';
 import { TABLE_LOG_MS } from './table-sound-stats.js';
 
@@ -78,6 +79,16 @@ export const PANEL_CHANNELS = {
   bench: 'castcade-panel:bench',
   /** D7.6: one bench frame (`PanelBenchFrame`), one in flight: main sends the next after `benchAck`. */
   benchFrame: 'castcade-panel:bench-frame',
+  /**
+   * Ghost match (WORK A19.5, media/ghost-sound.ts): `GhostRecOrder`: start a take of this rig's table sound (and the
+   * microphone, when asked) for a ghost's recording, one file per track and turn; the take that runs ends in the same
+   * step. `{ op: 'stop' }` ends it.
+   */
+  ghostRec: 'castcade-panel:ghost-rec',
+  /** Ghost match: `GhostPlayOrder`: play a recorded turn's sound from where the turn's clock stands; what plays stops first. */
+  ghostPlay: 'castcade-panel:ghost-play',
+  /** Ghost match: fade out and stop a recorded turn's sound (the turn's end, Skip, the lobby's end). */
+  ghostStop: 'castcade-panel:ghost-stop',
   // page -> main
   ready: 'castcade-panel:ready',
   send: 'castcade-panel:send',
@@ -101,6 +112,14 @@ export const PANEL_CHANNELS = {
    * pressed, a volume line's − or + pressed.
    */
   menuPoint: 'castcade-panel:menu-point',
+  /** Ghost match: at page load, whether `MediaRecorder` writes Opus in WebM here (a boolean); main logs it once. */
+  ghostCan: 'castcade-panel:ghost-can',
+  /** Ghost match: `GhostTakeStarted`: the take's recorders run, and when each started on the wall clock. */
+  ghostRecStarted: 'castcade-panel:ghost-rec-started',
+  /** Ghost match: `{ take, kind, bytes: Uint8Array }`: a piece of a take's file, as it was cut, in order. */
+  ghostRecData: 'castcade-panel:ghost-rec-data',
+  /** Ghost match: `{ take, kind, error }`: a take's file is whole (every piece before this); `error`: why it ended early. */
+  ghostRecEnd: 'castcade-panel:ghost-rec-end',
 } as const;
 
 /** D8.10.3: a `PanelMenuPoint` from the page, or null when it is not one (the page is ours, but its words are data). */
@@ -388,6 +407,16 @@ export function videoPeer(s: PanelState): MatchPlayerId | 'self' | null {
   if (s.phase !== 'playing' && s.phase !== 'paused') return null;
   if (s.myTurn) return 'self';
   return s.playerUp;
+}
+
+/**
+ * Ghost match (docs/design/ghost-match.md §5.4): the player who is up is a recorded one (their id begins `ghost.`,
+ * `ghost/ghost-player.ts` `ghostPlayerId`): no picture ever comes from them. The stage is then taken away and the
+ * scores have its room, on the desktop panel and in the headset's panel alike (the "radio" view): the header says
+ * who is up, the line under the scores whose recorded ball it is.
+ */
+export function recordedUp(s: PanelState | null): boolean {
+  return !!s && (s.phase === 'playing' || s.phase === 'paused') && !s.myTurn && typeof s.playerUp === 'string' && s.playerUp.indexOf('ghost.') === 0;
 }
 
 /** The line over an empty stage. */
@@ -1479,7 +1508,7 @@ export function tableWorkletSource(): string {
   ].join('\n');
 }
 
-const HELPERS = [cameraCapture, isCameraCapture, cameraFrameSize, eyesKey, stereoSignal, videoBitrateFor, shortName, headerText, scoreText, stripRows, watchingText, tallyText, micText, videoPeer, stageText, videoCropRect, coverLookOf, paintFrame, stereoOf, feedSize, stallStep, trackRole, tablePlays, volumeGains, tableRtpOf, tableRtpDelta, levelWords, tableHeardText, tableInLine, tableOutLine, outgoingSdp, preferH264, bitrateHintsFor, withBitrateHints, icePairInfo, icePairText, iceUfrag, iceWatchStep, iceRestartName, noPathText, iceRoundStart, iceRoundSeen, iceCandidateIds, iceRoundLine, iceRoundOver, iceRoundSparse, iceRoundLook, iceRoundCandidate];
+const HELPERS = [cameraCapture, isCameraCapture, cameraFrameSize, eyesKey, stereoSignal, videoBitrateFor, shortName, headerText, scoreText, stripRows, watchingText, tallyText, micText, videoPeer, recordedUp, ghostFilePos, ghostStartPlan, ghostSyncStep, stageText, videoCropRect, coverLookOf, paintFrame, stereoOf, feedSize, stallStep, trackRole, tablePlays, volumeGains, tableRtpOf, tableRtpDelta, levelWords, tableHeardText, tableInLine, tableOutLine, outgoingSdp, preferH264, bitrateHintsFor, withBitrateHints, icePairInfo, icePairText, iceUfrag, iceWatchStep, iceRestartName, noPathText, iceRoundStart, iceRoundSeen, iceCandidateIds, iceRoundLine, iceRoundOver, iceRoundSparse, iceRoundLook, iceRoundCandidate];
 
 /** The page. `vr`: drawn offscreen for the headset (960x640) rather than as a 480x720 desktop window; same layout. */
 export function panelPageHtml(opts: { vr: boolean }): string {
@@ -1522,6 +1551,10 @@ export function panelPageHtml(opts: { vr: boolean }): string {
   #idle { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
     padding: 4vmin; font-size: 4.5vmin; letter-spacing: 0.04em; color: var(--dim); }
   #strip { display: grid; gap: 0.6vmin; }
+  /* Ghost match: a recorded player is up and sends no picture: no stage, and the scores, larger, in its room. */
+  #stage.radio { display: none; }
+  #strip.radio { grid-row: 2 / 4; align-self: center; gap: 1.2vmin; }
+  #strip.radio .row { font-size: 6.4vmin; padding: 1.6vmin 2vmin; }
   .row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 2vmin; align-items: baseline; padding: 0.6vmin 1.5vmin;
     background: var(--panel); border: 0.2vmin solid var(--line); border-radius: 0.8vmin; font-size: 4.8vmin; }
   /* The player who is up: the kit's current row, its light across the row, and an outline that reads in a headset. */
@@ -1608,6 +1641,7 @@ const ICE_ROUND_LOOK = ${JSON.stringify(ICE_ROUND_LOOK)};
 const TABLE_WORKLET = ${JSON.stringify(tableWorkletSource())};
 const SAVE_QUALITY = ${IN_JPEG_QUALITY};
 const VOLUME_NOTE_MS = ${VOLUME_NOTE_MS};
+const GHOST = ${JSON.stringify(GHOST_SOUND)};
 ${helpers}
 ${negotiationSource()}
 ${PAGE_SCRIPT}
@@ -1788,6 +1822,10 @@ function render() {
   const hasVideo = !!stream && stream.getVideoTracks().some((t) => t.readyState === 'live' && (who === 'self' || !t.muted));
   $('idle').textContent = bench ? (bench.drawn > 0 && stream ? '' : 'WAITING FOR FRAMES') : stageText(panel, hasVideo, voiceUp());
   const strip = $('strip');
+  // Ghost match: a recorded player is up: no picture comes, so the stage goes and the scores have its room.
+  const radio = !bench && recordedUp(panel);
+  $('stage').className = radio ? 'radio' : '';
+  strip.className = radio ? 'radio' : '';
   strip.replaceChildren();
   for (const row of panel ? stripRows(panel) : []) {
     const el = document.createElement('div');
@@ -1994,6 +2032,8 @@ async function openMic(deviceId) {
     }
     localStream.addTrack(t);
     for (const r of remote.values()) attachAudio(r);
+    // Ghost match: a voice recording that runs moves to the new track.
+    ghostWireVoice();
     micState = muted ? 'muted' : 'open';
   } catch (e) {
     micState = 'unavailable';
@@ -2822,6 +2862,9 @@ function detach() {
   volumeNote = null;
   menu = null;
   stopBench();
+  // Ghost match: a take that runs ends (main has its pieces so far), and a recorded turn's sound stops.
+  ghostRecStop();
+  ghostPlayStop();
   // D2.8: the table track outlives an attach (one AudioContext per page); it goes quiet until main says send again.
   setTableSend(false);
   report();
@@ -3243,6 +3286,7 @@ function ensureTableTrack() {
     void Promise.resolve(tableCtx.audioWorklet.addModule(url)).then(() => {
       tableNode = new AudioWorkletNode(tableCtx, 'castcade-table-ring', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
       tableNode.connect(tableDest);
+      ghostWireTable();
     }).catch((e) => { localError = 'Table sound could not start (' + errText(e) + ').'; report(); });
   } catch (e) {
     tableTrack = null;
@@ -3332,10 +3376,12 @@ ipcRenderer.on(C.tableAudio, (_e, f) => {
   tableHear = !(f && f.hear === false);
   setTableSend(!!(f && f.send));
   routeTable();
+  ghostVolume();
 });
 ipcRenderer.on(C.tablePcm, (_e, pcm) => {
   if (!pcm || !pcm.byteLength) return;
-  if (!tableSend || !tableNode) {
+  // Ghost match: the ring is fed while a ghost is recorded too, whether or not anything is sent.
+  if (!(tableSend || ghostRec) || !tableNode) {
     if (tableOut) {
       tableOut.dropped++;
       tableOut.why = !tableSend ? 'not sending' : 'the table sound player has not started';
@@ -3522,6 +3568,7 @@ function applyVolume() {
     routeVoice(r);
     routeTableOf(id, r);
   }
+  ghostVolume();
 }
 ipcRenderer.on(C.volume, (_e, v) => {
   gains = volumeGains(v);
@@ -3538,7 +3585,239 @@ ipcRenderer.on(C.volume, (_e, v) => {
   }
   render();
 });
+/**
+ * Ghost match (ADR 0016, docs/design/ghost-match.md §3.4 and §5.5; the numbers and the arithmetic: media/ghost-sound.ts).
+ *
+ * Recording (the recorded player's PC): two record-only destinations in the page's one context, apart from the track
+ * the others are sent: the table ring's output (whatever tableSend says and whoever receives it) and a source on the
+ * microphone's current track (ghostWireVoice; openMic replaces the track on a device change). A muted microphone is a
+ * disabled track, which a source reads as silence: the voice file follows the player's mute, and never holds the
+ * room. One MediaRecorder per track and per turn (a "take"): main starts a take at each turn boundary, the take
+ * before ends in the same step, and each piece goes to main as it is cut (GHOST.sliceMs), in order; main writes the
+ * files. A take says when each of its recorders started on the wall clock.
+ *
+ * Playing (the challenger's PC): main hands over a recorded turn's files with where the turn's clock stands. Each
+ * plays from an element of its own through a fade gain and a level gain (the table's and the voice's volumes, as a
+ * live player's sound, and "Hear the other table"), starts where ghostFilePos says (ghostStartPlan) and is kept
+ * there (ghostSync, ghostSyncStep). A turn's end and Skip fade it out.
+ */
+const ghostCanRecord = typeof MediaRecorder === 'function' && typeof MediaRecorder.isTypeSupported === 'function' && !!MediaRecorder.isTypeSupported(GHOST.mime);
+let ghostRec = null;
+let ghostTableDest = null;
+let ghostTableWired = false;
+let ghostVoiceDest = null;
+let ghostVoiceSource = null;
+let ghostVoiceTrack = null;
+const ghostKindWords = (kind) => (kind === 'table' ? 'table sound' : 'voice');
+function ghostDests() {
+  const ctx = ensureAudioCtx();
+  if (!ctx || typeof ctx.createMediaStreamDestination !== 'function') return false;
+  if (!ghostTableDest) {
+    ghostTableDest = ctx.createMediaStreamDestination();
+    try { ghostTableDest.channelCount = 2; } catch (e) { /* fixed on some engines */ }
+  }
+  if (!ghostVoiceDest) {
+    ghostVoiceDest = ctx.createMediaStreamDestination();
+    try { ghostVoiceDest.channelCount = 1; } catch (e) { /* fixed on some engines */ }
+  }
+  return true;
+}
+function ghostWireTable() {
+  if (ghostTableWired || !tableNode || !ghostTableDest) return;
+  tableNode.connect(ghostTableDest);
+  ghostTableWired = true;
+}
+function ghostWireVoice() {
+  const track = ghostRec && ghostRec.voice ? micTrack : null;
+  if (track === ghostVoiceTrack) return;
+  try { if (ghostVoiceSource) ghostVoiceSource.disconnect(); } catch (e) { /* gone */ }
+  ghostVoiceSource = null;
+  ghostVoiceTrack = null;
+  if (!track || !tableCtx || !ghostVoiceDest) return;
+  try {
+    ghostVoiceSource = tableCtx.createMediaStreamSource(new MediaStream([track]));
+    ghostVoiceSource.connect(ghostVoiceDest);
+    ghostVoiceTrack = track;
+  } catch (e) {
+    logLine('ghost sound: the microphone could not be recorded (' + errText(e) + ')');
+  }
+}
+function ghostRecorder(kind, stream, take) {
+  const rec = new MediaRecorder(stream, { mimeType: GHOST.mime, audioBitsPerSecond: kind === 'table' ? GHOST.tableBps : GHOST.voiceBps });
+  // The pieces reach main in the order they were cut: each waits for the one before it, and the file's end for them all.
+  let sent = Promise.resolve();
+  let failed = null;
+  rec.ondataavailable = (e) => {
+    const blob = e && e.data;
+    if (!blob || !blob.size) return;
+    sent = sent.then(() => blob.arrayBuffer()).then((buf) => {
+      ipcRenderer.send(C.ghostRecData, { take: take, kind: kind, bytes: new Uint8Array(buf) });
+    }).catch((err) => { if (!failed) failed = errText(err); });
+  };
+  rec.onerror = (e) => { if (!failed) failed = e && e.error ? errText(e.error) : 'the recorder failed'; };
+  rec.onstop = () => { void sent.then(() => ipcRenderer.send(C.ghostRecEnd, { take: take, kind: kind, error: failed })); };
+  rec.start(GHOST.sliceMs);
+  return { kind: kind, rec: rec, at: Date.now() };
+}
+function ghostRecStop() {
+  const g = ghostRec;
+  ghostRec = null;
+  if (!g) return;
+  for (const t of g.tracks) {
+    try { if (t.rec.state !== 'inactive') t.rec.stop(); } catch (e) { /* it had stopped */ }
+  }
+  ghostWireVoice();
+}
+function ghostRecStart(o) {
+  // A turn's own files: the take before ends here, in the same step, so no sound falls between two turns.
+  ghostRecStop();
+  const reply = { take: o.take, table: null, voice: null, error: null };
+  const g = { take: o.take, voice: false, tracks: [] };
+  try {
+    if (!ghostCanRecord) throw new Error('unsupported');
+    if (!ghostDests()) throw new Error('no audio context');
+    if (tableCtx.state !== 'running') void Promise.resolve(tableCtx.resume()).catch(() => undefined);
+    ghostRec = g;
+    if (ensureTableTrack()) {
+      ghostWireTable();
+      const t = ghostRecorder('table', ghostTableDest.stream, o.take);
+      g.tracks.push(t);
+      reply.table = t.at;
+    } else reply.error = 'the table sound player did not start';
+    if (o.voice && micTrack) {
+      g.voice = true;
+      ghostWireVoice();
+      const v = ghostRecorder('voice', ghostVoiceDest.stream, o.take);
+      g.tracks.push(v);
+      reply.voice = v.at;
+    } else if (o.voice) reply.error = (reply.error ? reply.error + '; ' : '') + 'no microphone';
+  } catch (e) {
+    reply.error = (reply.error ? reply.error + '; ' : '') + errText(e);
+  }
+  if (g.tracks.length === 0) ghostRec = null;
+  ipcRenderer.send(C.ghostRecStarted, reply);
+}
+ipcRenderer.on(C.ghostRec, (_e, o) => {
+  if (o && o.op === 'start' && typeof o.take === 'number') ghostRecStart(o);
+  else ghostRecStop();
+});
+
+let ghostPlay = null;
+function ghostLevel(kind) {
+  return kind === 'table' ? (tableHear ? gains.table : 0) : gains.voice;
+}
+function ghostLag(kind) {
+  return kind === 'table' ? GHOST.tableLagMs : GHOST.voiceLagMs;
+}
+function ghostVolume() {
+  if (!ghostPlay) return;
+  for (const t of ghostPlay.tracks) {
+    if (t.level) t.level.gain.value = ghostLevel(t.kind);
+    else t.el.volume = Math.min(1, ghostLevel(t.kind));
+  }
+}
+/** The turn's clock stood at o.positionMs when the wall clock said o.at (main's word); it runs on with the wall clock. */
+function ghostTurnPos(o) {
+  return o.positionMs + (Date.now() - o.at);
+}
+function ghostTrack(o, kind, f) {
+  const el = new Audio();
+  const t = { kind: kind, el: el, url: URL.createObjectURL(new Blob([f.bytes], { type: 'audio/webm' })), offsetMs: f.offsetMs, src: null, fade: null, level: null, timer: null, playing: false, gone: false };
+  el.preload = 'auto';
+  el.src = t.url;
+  const ctx = ensureAudioCtx();
+  if (ctx && typeof ctx.createMediaElementSource === 'function' && typeof ctx.createGain === 'function') {
+    try {
+      const fade = ctx.createGain();
+      const level = ctx.createGain();
+      fade.connect(level);
+      level.connect(ctx.destination);
+      t.src = ctx.createMediaElementSource(el);
+      t.src.connect(fade);
+      t.fade = fade;
+      t.level = level;
+      if (ctx.state !== 'running') void Promise.resolve(ctx.resume()).catch(() => undefined);
+    } catch (e) {
+      /* no Web Audio for this element: it plays by itself, at the volume capped at 100 % */
+    }
+  }
+  const start = () => {
+    t.timer = null;
+    if (t.gone) return;
+    const plan = ghostStartPlan(ghostFilePos(ghostTurnPos(o), t.offsetMs, ghostLag(kind), GHOST.watchDelayMs), GHOST.seekOverMs);
+    if (plan.waitMs > 0) {
+      t.timer = setTimeout(start, plan.waitMs);
+      return;
+    }
+    if (plan.seekMs > 0) {
+      try { el.currentTime = plan.seekMs / 1000; } catch (e) { /* it starts at 0; the sync step puts it in place */ }
+    }
+    t.playing = true;
+    void Promise.resolve(el.play()).catch((e) => logLine('ghost sound: the ' + ghostKindWords(kind) + ' of recorded turn ' + (o.turn + 1) + ' did not play (' + errText(e) + ')'));
+  };
+  start();
+  return t;
+}
+/** Every GHOST.syncMs: each playing file against the turn's clock; one that is off plays a little faster or slower until it is back. */
+function ghostSync() {
+  const g = ghostPlay;
+  if (!g) return;
+  const pos = ghostTurnPos(g.order);
+  for (const t of g.tracks) {
+    if (!t.playing || t.el.paused || t.el.ended) continue;
+    const want = ghostFilePos(pos, t.offsetMs, ghostLag(t.kind), GHOST.watchDelayMs);
+    const step = ghostSyncStep(want - t.el.currentTime * 1000, GHOST);
+    if (step.seek && want >= 0) {
+      try { t.el.currentTime = want / 1000; } catch (e) { /* the next look tries again */ }
+    }
+    if (t.el.playbackRate !== step.rate) t.el.playbackRate = step.rate;
+  }
+}
+function ghostPlayStop() {
+  const g = ghostPlay;
+  ghostPlay = null;
+  if (!g) return;
+  clearInterval(g.sync);
+  for (const t of g.tracks) {
+    t.gone = true;
+    if (t.timer) clearTimeout(t.timer);
+    // A short fade, then the element stops: no click at a turn's end or at Skip.
+    if (t.fade && tableCtx) {
+      try { t.fade.gain.setTargetAtTime(0, tableCtx.currentTime, GHOST.fadeMs / 4000); } catch (e) { /* it stops at once */ }
+    }
+    setTimeout(() => {
+      try { t.el.pause(); } catch (e) { /* gone */ }
+      try {
+        if (t.src) t.src.disconnect();
+        if (t.level) t.level.disconnect();
+      } catch (e) { /* gone */ }
+      if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(t.url);
+    }, t.fade ? GHOST.fadeMs : 0);
+  }
+}
+function ghostPlayStart(o) {
+  ghostPlayStop();
+  if (!o || typeof o.at !== 'number' || typeof o.positionMs !== 'number') return;
+  const g = { order: o, tracks: [], sync: null };
+  for (const kind of ['table', 'voice']) {
+    const f = o[kind];
+    if (!f || !f.bytes || !f.bytes.byteLength || typeof f.offsetMs !== 'number') continue;
+    try {
+      g.tracks.push(ghostTrack(o, kind, f));
+    } catch (e) {
+      logLine('ghost sound: the ' + ghostKindWords(kind) + ' of recorded turn ' + (o.turn + 1) + ' could not be played (' + errText(e) + ')');
+    }
+  }
+  if (g.tracks.length === 0) return;
+  ghostPlay = g;
+  ghostVolume();
+  g.sync = setInterval(ghostSync, GHOST.syncMs);
+  logLine('ghost sound: recorded turn ' + (o.turn + 1) + ': ' + g.tracks.map((t) => ghostKindWords(t.kind) + ' (recorder started ' + t.offsetMs + ' ms after the turn)').join(', ') + '; the turn stood at ' + Math.round(ghostTurnPos(o)) + ' ms');
+}
+ipcRenderer.on(C.ghostPlay, (_e, o) => ghostPlayStart(o));
+ipcRenderer.on(C.ghostStop, () => ghostPlayStop());
 setInterval(report, 2000);
 render();
+ipcRenderer.send(C.ghostCan, ghostCanRecord);
 ipcRenderer.send(C.ready);
 `;

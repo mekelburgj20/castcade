@@ -23,6 +23,13 @@
  * game of the match is played (a watcher who was playing alone when it started). They keep their own table's sound
  * until that game ends (the caller sets `initialsHold` for it too, which keeps the table unmuted), and here the
  * table of the player who is up is not played over it.
+ *
+ * Ghost match (WORK A19.5, docs/design/ghost-match.md §3.4): `now.recording`: a game on this PC is being recorded as
+ * a ghost. The tap is then on for the whole recording, in every phase and whoever is up (the lobby of one a ghost is
+ * recorded in is `idle`, where nothing else taps), and the page records what it brings (`recordMine`). Nothing else
+ * changes: the tap only listens (a process loopback beside VPX's own output), so the player hears their table as
+ * before, at its own volume; what is sent to other players still follows `tapMine` alone; and the helper's state
+ * file, which is about what it muted, has nothing to remember of a tap.
  */
 import type { MatchPlayerId, PanelState } from './match-media-types.js';
 
@@ -44,6 +51,11 @@ export interface TableAudioPlan {
   playTableOf: MatchPlayerId | null;
   /** D2.10: the percent to set my VPX's sessions to while I am up, or null for untouched. */
   levelMine: number | null;
+  /**
+   * Ghost match: this rig's table is tapped for a ghost's recording, whatever the turn: the helper taps and the page
+   * records, and nothing more is sent to anybody than `tapMine` says. Absent unless a recording runs.
+   */
+  recordMine?: true;
 }
 
 export const NO_TABLE_AUDIO: TableAudioPlan = { muteMine: false, tapMine: false, playTableOf: null, levelMine: null };
@@ -51,12 +63,23 @@ export const NO_TABLE_AUDIO: TableAudioPlan = { muteMine: false, tapMine: false,
 export function tableAudioPlan(
   panel: Pick<PanelState, 'phase' | 'myTurn' | 'playerUp'> | null,
   s: TableAudioSettings,
-  now: { initialsHold?: boolean; ownGame?: boolean } = {},
+  now: { initialsHold?: boolean; ownGame?: boolean; recording?: boolean } = {},
 ): TableAudioPlan {
+  const plan = turnPlan(panel, s, now);
+  // Ghost match: the recording holds the tap on over whatever the turn says.
+  return now.recording ? { ...plan, recordMine: true } : plan;
+}
+
+function turnPlan(panel: Pick<PanelState, 'phase' | 'myTurn' | 'playerUp'> | null, s: TableAudioSettings, now: { initialsHold?: boolean; ownGame?: boolean }): TableAudioPlan {
   if (!panel || (panel.phase !== 'playing' && panel.phase !== 'paused')) return NO_TABLE_AUDIO;
   if (panel.myTurn) return { muteMine: false, tapMine: s.tableSendMine, playTableOf: null, levelMine: levelFor(s.myTableWhileUp) };
   // A16.2.2: an initials hold keeps my own table audible to me; everything else follows the turn.
   return { muteMine: s.tableMuteMine && !now.initialsHold, tapMine: false, playTableOf: s.tableHearOthers && !now.ownGame ? panel.playerUp : null, levelMine: null };
+}
+
+/** Whether the helper taps this rig's VPX: to send its sound to the others, or to record it for a ghost. */
+export function tapWanted(plan: TableAudioPlan): boolean {
+  return plan.tapMine || plan.recordMine === true;
 }
 
 /** D2.10: the level to ask for from the setting: a whole percent in 10–99, else null (100 and above, or no setting, is untouched). */

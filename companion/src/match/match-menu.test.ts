@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_MATCH_SETTINGS, patchMatchSettings } from '../main/match-setup.js';
 import { DEFAULT_VR_VIEW, vrViewMode } from './controller.js';
-import { MENU_CHANGED_NOTE, MENU_CLOSED, MENU_TABLES_MAX, awayQuestionLine, menuAdjusts, menuDrawn, menuLobbyOf, cleanShortcut, endBallQuestion, menuItems, menuPoint, menuPress, menuSettle, menuView, tablesNote, readMenuKey, shortcutWords, steppedVolume, type MenuFacts, type MenuKey, type MenuLobby, type MenuState } from './match-menu.js';
+import { MENU_CHANGED_NOTE, MENU_CLOSED, MENU_TABLES_MAX, awayQuestionLine, menuAdjusts, menuDrawn, menuLobbyOf, cleanShortcut, endBallQuestion, menuItems, menuPoint, skipRecordedQuestion, menuPress, menuSettle, menuView, tablesNote, readMenuKey, shortcutWords, steppedVolume, type MenuFacts, type MenuKey, type MenuLobby, type MenuState } from './match-menu.js';
 
 const facts = (over: Partial<MenuFacts> = {}): MenuFacts => ({
   role: 'host',
@@ -749,5 +749,58 @@ describe('A17.17: the order of play in the headset menu', () => {
     const players = [{ id: 'h', name: 'H', me: true }, { id: 'c', name: 'C', me: false }];
     expect(menuLobbyOf({ ...l, order: { players, off: null, kept: true } }, true).order).toEqual({ players: [{ id: 'h', name: 'H' }, { id: 'c', name: 'C' }], off: null });
     expect(menuLobbyOf({ ...l, order: { players, off: 'x', kept: false } }, true)).not.toHaveProperty('order');
+  });
+});
+
+describe('Ghost match: Skip this recorded ball in the menu (WORK A19.6)', () => {
+  const lobby = (over: Partial<MenuLobby> = {}): MenuLobby => ({ opener: true, stance: 'play', start: { label: 'Start match', off: null }, announced: null, newMatch: null, end: 'everyone', giveUp: false, waitedFor: null, awayQuestion: null, game: 'GHOSTA-1/1/game', ...over });
+  const ghostUp = (line: string | null = "Krobs' recorded ball 2", l: Partial<MenuLobby> = {}, f: Partial<MenuFacts> = {}): MenuFacts => facts({ role: 'host', phase: 'playing', lobby: lobby(l), skipRecorded: line === null ? null : { line }, ...f });
+  const ids = (f: MenuFacts) => menuItems(f).map((i) => i.id);
+  const to = (f: MenuFacts, id: string): MenuKey[] => ['menu', ...Array.from({ length: ids(f).indexOf(id as never) }, () => 'down' as const)];
+
+  it('the line is there only while a recorded player is up, where End my ball stands on this player`s own ball', () => {
+    expect(ids(ghostUp())).toEqual(['stance', 'voice', 'theirTable', 'myTable', 'mic', 'skipRecorded', 'endMatchAll', 'closeLobby', 'close']);
+    expect(menuItems(ghostUp()).find((i) => i.id === 'skipRecorded')).toEqual({
+      id: 'skipRecorded',
+      label: 'Skip this recorded ball',
+      value: null,
+      off: null,
+      confirm: "Choose again to skip Krobs' recorded ball 2: it ends now, with the score it was recorded with",
+      subject: "GHOSTA-1/1/game|Krobs' recorded ball 2",
+    });
+    // No score of the ghost is in the question.
+    expect(skipRecordedQuestion("Krobs' recorded ball 2")).not.toMatch(/\d{3}/);
+    // Nobody recorded is up: this player's own ball, the lobby, the result.
+    expect(ids(ghostUp(null))).not.toContain('skipRecorded');
+    const mine = facts({ role: 'host', phase: 'playing', lobby: lobby(), endBall: { ball: 1, score: 500, grantSeq: 2 } });
+    expect(ids(mine)).toContain('endBall');
+    expect(ids(mine)).not.toContain('skipRecorded');
+    expect(ids(ghostUp("Krobs' recorded ball 3", { over: true }, { phase: 'over' }))).not.toContain('skipRecorded');
+    // A menu with no word of ghosts is as it was.
+    expect(ids(facts({ role: 'host', phase: 'playing' }))).not.toContain('skipRecorded');
+  });
+
+  it('it asks once, then skips: the effect the match host hands to the ghost, and the menu closes', () => {
+    const f = ghostUp();
+    const asked = run(f, to(f, 'skipRecorded').concat('choose'));
+    expect(asked.effects).toEqual([]);
+    expect(asked.state).toMatchObject({ open: true, at: 'skipRecorded', confirming: 'skipRecorded', note: "Choose again to skip Krobs' recorded ball 2: it ends now, with the score it was recorded with" });
+    const done = menuPress(asked.state, menuItems(f), f, 'choose');
+    expect(done.effect).toEqual({ kind: 'skipRecorded' });
+    expect(done.state).toEqual(MENU_CLOSED);
+  });
+
+  it('a question asked about one recorded ball is not answered for the next: it is asked again, and closed when the ball is over', () => {
+    const f = ghostUp();
+    const asked = run(f, to(f, 'skipRecorded').concat('choose')).state;
+    // The ball ended by itself and the ghost shot again: another recorded ball is up by the second choose.
+    const next = ghostUp("Krobs' recorded ball 3");
+    const again = menuPress(asked, menuItems(next), next, 'choose');
+    expect(again.effect).toBeNull();
+    expect(again.state).toMatchObject({ confirming: 'skipRecorded', confirmSubject: "GHOSTA-1/1/game|Krobs' recorded ball 3" });
+    // The question goes when its ball has: the line is gone (this player is up), or it is about another ball.
+    expect(menuSettle(asked, menuItems(ghostUp(null)))).toMatchObject({ open: true, confirming: null, note: null });
+    expect(menuSettle(asked, menuItems(next))).toMatchObject({ open: true, at: 'skipRecorded', confirming: null });
+    expect(menuSettle(asked, menuItems(f))).toBe(asked);
   });
 });

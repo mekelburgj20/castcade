@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PanelState } from './match-media-types.js';
-import { levelFor, NO_TABLE_AUDIO, tableAudioPid, tableAudioPlan, type TableAudioSettings } from './table-audio-policy.js';
+import { levelFor, NO_TABLE_AUDIO, tableAudioPid, tableAudioPlan, tapWanted, type TableAudioSettings } from './table-audio-policy.js';
 
 const ON: TableAudioSettings = { tableMuteMine: true, tableSendMine: true, tableHearOthers: true };
 const p = (phase: PanelState['phase'], myTurn: boolean, playerUp: string | null) => ({ phase, myTurn, playerUp });
@@ -65,6 +65,40 @@ describe('tableAudioPlan (D2.8)', () => {
     expect(tableAudioPlan(p('playing', false, 'krobs'), { ...ON, tableMuteMine: false })).toEqual({ muteMine: false, tapMine: false, playTableOf: 'krobs', levelMine: null });
     expect(tableAudioPlan(p('playing', false, 'krobs'), { ...ON, tableHearOthers: false })).toEqual({ muteMine: true, tapMine: false, playTableOf: null, levelMine: null });
     expect(tableAudioPlan(p('playing', true, 'me'), { ...ON, tableSendMine: false })).toEqual(NO_TABLE_AUDIO);
+  });
+});
+
+describe('tableAudioPlan while a ghost is recorded (WORK A19.5)', () => {
+  const rec = { recording: true };
+
+  it('the lobby of one a ghost is recorded in: the tap is on, and nothing else is touched', () => {
+    const plan = tableAudioPlan(p('idle', false, null), ON, rec);
+    expect(plan).toEqual({ muteMine: false, tapMine: false, playTableOf: null, levelMine: null, recordMine: true });
+    expect(tapWanted(plan)).toBe(true);
+    // The player hears their own table as before: never muted, never turned down, with any setting.
+    const quiet = tableAudioPlan(p('idle', false, null), { tableMuteMine: true, tableSendMine: false, tableHearOthers: false, myTableWhileUp: 40 }, rec);
+    expect(quiet).toMatchObject({ muteMine: false, levelMine: null, recordMine: true });
+    // No match at all (the panel is not up yet), and the result of one: the same.
+    expect(tapWanted(tableAudioPlan(null, ON, rec))).toBe(true);
+    expect(tapWanted(tableAudioPlan(p('over', false, null), ON, rec))).toBe(true);
+  });
+
+  it('without a recording nothing is tapped in the lobby, and the plan has no word of one', () => {
+    expect(tapWanted(tableAudioPlan(p('idle', false, null), ON))).toBe(false);
+    expect(tapWanted(tableAudioPlan(p('idle', false, null), ON, { recording: false }))).toBe(false);
+    expect(tableAudioPlan(p('idle', false, null), ON, { recording: false })).toEqual(NO_TABLE_AUDIO);
+    expect(tapWanted(tableAudioPlan(p('playing', true, 'me'), ON))).toBe(true);
+    expect(tapWanted(tableAudioPlan(p('playing', false, 'krobs'), ON))).toBe(false);
+  });
+
+  it('in a match (Rally): the tap stays on through every turn; what is sent, muted and played follows the turn as before', () => {
+    // My ball with "Send my table's sound" off: tapped for the recording, and still not sent.
+    const mine = tableAudioPlan(p('playing', true, 'me'), { ...ON, tableSendMine: false }, rec);
+    expect(mine).toEqual({ muteMine: false, tapMine: false, playTableOf: null, levelMine: null, recordMine: true });
+    expect(tapWanted(mine)).toBe(true);
+    // Their ball: mine is muted and theirs plays, as without a recording; the tap is held on.
+    expect(tableAudioPlan(p('playing', false, 'krobs'), ON, rec)).toEqual({ muteMine: true, tapMine: false, playTableOf: 'krobs', levelMine: null, recordMine: true });
+    expect(tableAudioPlan(p('playing', true, 'me'), { ...ON, myTableWhileUp: 40 }, rec)).toEqual({ muteMine: false, tapMine: true, playTableOf: null, levelMine: 40, recordMine: true });
   });
 });
 

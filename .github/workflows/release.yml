@@ -106,6 +106,9 @@ jobs:
           if ($text -notmatch 'journal-pipe ok') { throw 'Castcade.exe --smoke did not print journal-pipe ok' }
           # The Arcaid look: the kit the headset's pages carry inside themselves, read from inside the asar (media/aw-kit.ts).
           if ($text -notmatch 'kit ok') { throw 'Castcade.exe --smoke did not print kit ok (the headset pages would draw without the Arcaid kit)' }
+          # A19 (ghost match): the recorder's and the replay's worker threads load from inside the asar (main/ghost-smoke.ts).
+          # The sound line is not required: a runner without an audio device answers `ghost-sound unknown`, and FAILED exits 1.
+          if ($text -notmatch 'ghost-workers ok') { throw 'Castcade.exe --smoke did not print ghost-workers ok (a ghost could be neither recorded nor replayed)' }
       - name: Create the pre-release first (electron-builder's parallel uploads race to create it otherwise)
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash

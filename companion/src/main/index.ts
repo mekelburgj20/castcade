@@ -65,17 +65,20 @@ import { createOverlayServer, overlayStateFrom, type OverlayServer } from '../me
 import { resolveFfmpeg } from '../media/ffmpeg-path.js';
 import { createStreamHost, type StreamHost } from './stream-host.js';
 import { createMatchHost, type MatchHost } from './match-host.js';
-import { readAbout, readAwayAnswer, readEndMatch, readOrderMove, readPlayer, readStance } from './match-ipc.js';
-import { matchSignalling } from './match-setup.js';
+import { readAbout, readAwayAnswer, readEndMatch, readGhostArm, readGhostId, readGhostSave, readGhostVoice, readOrderMove, readPlayer, readStance } from './match-ipc.js';
+import { matchSignalling, parseMatchIdentity } from './match-setup.js';
 import { linkFromArgv, linkIsTrusted, looksLikePastedLink, registerLinkProtocol } from './deep-link.js';
 import { askLeave, askQuit, oneAtATime, type QuitAnswer } from './quit-question.js';
 import { createOneStep, type OneStep } from './one-step.js';
-import { createRecentTables, listKnownTables, listTableFiles } from '../launch/known-tables.js';
+import { createRecentTables, listKnownTables, listTableFiles, type KnownTable } from '../launch/known-tables.js';
 import { createTableHasher } from '../launch/table-hash.js';
 import { createTableObjects, objectsDisagreeLine } from '../launch/table-objects.js';
 import { askVpxWindowToClose, createVpxCloser } from '../launch/vpx-close.js';
 import { createVpxLauncher } from '../launch/vpx-launch.js';
 import { createWatchHost, type WatchHost } from './watch-host.js';
+import { createGhostHost, type GhostHost } from './ghost-host.js';
+import { smokeGhostWorkers } from './ghost-smoke.js';
+import { smokeGhostSound } from '../media/ghost-sound-smoke.js';
 import { createStream3dHost, type ForkQuit, type Stream3dHost } from './stream3d-host.js';
 import { createTunnelEnd, freeLoopbackPort } from '../watch/tunnel-end.js';
 import { HiddenVpx } from '../witness/hidden-vpx.js';
@@ -164,6 +167,8 @@ let oneStep: OneStep | null = null;
 let watch3d: WatchHost | null = null;
 /** I11.4.2: the state stream inside a match (the control port the VPX fork connects to, the tunnel, 3D or 2D). */
 let stream3d: (Stream3dHost & ForkQuit) | null = null;
+/** Ghost match (ADR 0016): play against a recorded game, record one; null when matches are off this run. */
+let ghostHost: GhostHost | null = null;
 /** I11.4.1: a PC is in one ArcAid room at a time: a match is refused while a 3D watch session is on. */
 const WATCH_BLOCKS_MATCH = 'Leave the 3D watch session first: a PC is in one ArcAid room at a time.';
 /** A14: the renderer's word on whether the Match tab is showing (`launch:viewing`). */
@@ -190,7 +195,19 @@ if (argv.includes('--smoke')) {
     smokeEnded = true;
     clearTimeout(smokeGiveUp);
     process.stdout.write(`journal-pipe ${ok ? 'ok' : 'FAILED'} ${detail}\n`);
-    app.exit(ok && kit.ok ? 0 : 1);
+    // Ghost match (A19.6): the replay's and the recorder's worker threads start from this build (inside the asar when
+    // packaged), do one small job on loopback and a temporary folder of their own, and end. Full edition only.
+    const ghosts = features.match ? smokeGhostWorkers().catch((err: unknown) => ({ ok: false, detail: `(${err instanceof Error ? err.message : String(err)})` })) : Promise.resolve(null);
+    // Ghost match (A19.5): a ghost's sound is recorded by a page's MediaRecorder as Opus in WebM: asked of one hidden
+    // page of this build (`media/ghost-sound-smoke.ts`). `ghost-sound ok`; `FAILED` (a page said no) fails the smoke;
+    // `unknown` (no page could be asked) is printed and fails nothing: the app asks again at its first panel page.
+    void ghosts
+      .then(async (g) => ({ g, sound: features.match ? await smokeGhostSound() : null }))
+      .then(({ g, sound }) => {
+        if (g) process.stdout.write(`ghost-workers ${g.ok ? 'ok' : 'FAILED'} ${g.detail}\n`);
+        if (sound) process.stdout.write(`ghost-sound ${sound.ok === null ? 'unknown' : sound.ok ? 'ok' : 'FAILED'} ${sound.detail}\n`);
+        app.exit(ok && kit.ok && (g?.ok ?? true) && sound?.ok !== false ? 0 : 1);
+      });
   };
   const smokeGiveUp = setTimeout(() => smokeDone(false, '(no answer within 30 s)'), 30_000);
   void smokeJournalPipe().then(
@@ -375,6 +392,8 @@ async function quit(host: WitnessHost, install = false): Promise<void> {
   await overlay?.stop();
   await stream?.stop().catch(() => undefined);
   oneStep?.stop();
+  // Ghost match: a recording that runs is given up, and a ghost lobby's replay thread ends (the lobby itself closes with the match, below).
+  await ghostHost?.stop().catch(() => undefined);
   await watch3d?.stop().catch(() => undefined); // I11.4.1: leaves the 3D watch session; a VPX it started stays open
   // Forfeits a match in progress and removes the turn lock. A15: not when Castcade restarts itself for an update: the
   // match is kept and rejoined at the next start.
@@ -600,6 +619,10 @@ function registerIpc(
   const os = (): OneStep => {
     if (!maybeOneStep) throw new Error(features.match ? 'matches are unavailable this run (see the log)' : `matches are ${NOT_IN_WITNESS}`);
     return maybeOneStep;
+  };
+  const gh = (): GhostHost => {
+    if (!ghostHost) throw new Error(features.match ? 'ghosts are unavailable this run (see the log)' : `ghosts are ${NOT_IN_WITNESS}`);
+    return ghostHost;
   };
   const str = (v: unknown, what: string): string => {
     if (typeof v !== 'string') throw new Error(`${what} must be a string`);
@@ -838,6 +861,20 @@ function registerIpc(
     const r = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
     return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0]!;
   });
+  // Ghost match (ADR 0016): the Match tab's ghost presses (main/ghost-host.ts). The dialogs are the host's own.
+  ipcMain.handle(IPC.ghostStatus, () => gh().status());
+  ipcMain.handle(IPC.ghostOpen, () => gh().open());
+  ipcMain.handle(IPC.ghostDismiss, () => gh().dismiss());
+  ipcMain.handle(IPC.ghostStart, () => {
+    noWatch();
+    return gh().start();
+  });
+  ipcMain.handle(IPC.ghostPlayAnyway, () => gh().playAnyway());
+  ipcMain.handle(IPC.ghostSkip, () => gh().skip());
+  ipcMain.handle(IPC.ghostArm, (_e, on: unknown) => gh().arm(readGhostArm(on)));
+  ipcMain.handle(IPC.ghostSave, (_e, id: unknown, opts: unknown) => gh().save(readGhostId(id), readGhostSave(opts)));
+  ipcMain.handle(IPC.ghostDiscard, (_e, id: unknown) => gh().discard(readGhostId(id)));
+  ipcMain.handle(IPC.ghostRecordVoice, (_e, on: unknown) => gh().setRecordVoice(readGhostVoice(on)));
   ipcMain.handle(IPC.appClipboardText, () => clipboard.readText());
   ipcMain.handle(IPC.appPickFolder, async (_e, defaultPath: unknown) => {
     const opts: Electron.OpenDialogOptions = { properties: ['openDirectory'], title: 'Choose a folder' };
@@ -1193,6 +1230,8 @@ async function main(): Promise<void> {
     logger.error(`match: could not set up (${describeError(e)}); matches are off this run`);
   }
 
+  // Ghost match: this PC's tables and their hashes, as one step knows them (set with it, below).
+  let ghostTables: { tables(): Promise<KnownTable[]>; hashTable(vpxPath: string): Promise<string | null> } | null = null;
   // A14: one step to a match. Host with a table starts VPX the way a player does (`-Play`, the exe the witness last
   // saw); a `castcade://join/…` link joins and starts the host's table here. The spawner, the clipboard and the table
   // lists are handed in (one-step.ts imports no Electron); a failure here leaves Host and Join as they were.
@@ -1259,6 +1298,13 @@ async function main(): Promise<void> {
         arcaidBaseUrl: () => store.get().arcaidBaseUrl ?? null,
         log: logger,
       });
+      ghostTables = {
+        tables: async () => {
+          const have = await known();
+          return [...have, ...(await listTableFiles(nodeFs, tables.resolveTablesDir(null), have))];
+        },
+        hashTable: (vpxPath) => tableHasher.hashOf(vpxPath),
+      };
       oneStep.onStatus((st) => {
         if (win && !win.isDestroyed()) win.webContents.send(IPC.launchStatusEvent, st);
         // D8.10.5: the Match tab's Open it is a line of the headset menu too.
@@ -1326,6 +1372,52 @@ async function main(): Promise<void> {
     });
   } catch (e) {
     logger.error(`watch: could not set up (${describeError(e)}); 3D watch is off this run`);
+  }
+
+  // Ghost match (ADR 0016, WORK A19.6): play against a recorded game and record one's own. The lobby of a ghost is
+  // this PC's alone (`MatchHost.hostLocal`), its table is started by one step, and the dialogs are opened here.
+  // A failure only turns ghosts off for this run.
+  if (matchHost) try {
+    const mh = matchHost;
+    const os = oneStep;
+    const keysFile = join(userData, 'match-keys.json');
+    const ghostFilter = [{ name: 'Castcade ghost', extensions: ['castghost'] }];
+    ghostHost = createGhostHost({
+      match: mh,
+      stream3d,
+      witness: host,
+      identity: () => {
+        const id = parseMatchIdentity(existsSync(keysFile) ? readFileSync(keysFile, 'utf8') : null);
+        const st = mh.status();
+        return id ? { displayName: st.settings.displayName ?? st.defaultName, keys: id.keys } : null;
+      },
+      pendingDir: join(userData, 'ghosts', 'pending'),
+      // A19.5: a ghost's sound is recorded and played by the panel page; "Record my voice too" is kept beside the microphone.
+      sound: matchMedia?.ghostSound ?? null,
+      recordVoice: { get: () => mediaSettings.get().ghostRecordVoice, set: (on) => mediaSettings.patch({ ghostRecordVoice: on }) },
+      dialogs: {
+        openGhost: async () => {
+          const opts: Electron.OpenDialogOptions = { properties: ['openFile'], title: 'Play a ghost', filters: ghostFilter };
+          const r = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+          return r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0]!;
+        },
+        saveGhost: async (defaultName) => {
+          const opts: Electron.SaveDialogOptions = { title: 'Save ghost', defaultPath: join(app.getPath('documents'), defaultName), filters: ghostFilter };
+          const r = win && !win.isDestroyed() ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
+          return r.canceled || !r.filePath ? null : r.filePath;
+        },
+      },
+      ...(ghostTables ? { tables: ghostTables.tables, hashTable: ghostTables.hashTable } : {}),
+      // The table is started the way Host starts one (`-Play`, the Castcade VPX build when it is beside VPX).
+      ...(os ? { openLobby: ({ tablePath, displayName, open }) => os.host({ tablePath, startTable: true, ballsPerGame: 3, displayName, via: open }) } : {}),
+      appVersion,
+      log: logger,
+    });
+    ghostHost.onStatus((st) => {
+      if (win && !win.isDestroyed()) win.webContents.send(IPC.ghostStatusEvent, st);
+    });
+  } catch (e) {
+    logger.error(`ghost: could not set up (${describeError(e)}); ghosts are off this run`);
   }
 
   registerIpc(store, host, tables, watch, logger, streamHost, matchHost, oneStep);

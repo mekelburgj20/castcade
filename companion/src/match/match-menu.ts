@@ -74,6 +74,8 @@ export type MenuItemId =
   | 'mic'
   | 'scoreboard'
   | 'endBall'
+  // Ghost match (WORK A19.6): a recorded player is up: their ball that is being replayed ends now, at its recorded score.
+  | 'skipRecorded'
   | 'leave'
   | 'close'
   // A17 step 7: the lobby's lines. A line whose meaning differs has an id of its own (the review of PR 136): the
@@ -135,6 +137,12 @@ export interface MenuFacts {
    * in facts from before it): no such line (it is not this player's ball, or the match is paused).
    */
   endBall?: { ball: number; score: number; grantSeq?: number; tableBall?: boolean } | null;
+  /**
+   * Ghost match (ADR 0016, docs/design/ghost-match.md §5.4): the "Skip this recorded ball" line, as the Match tab's
+   * Skip: a recorded player is up and `line` says whose recorded ball it is ("Krobs' recorded ball 2"). Null or
+   * absent: no such line (nobody recorded is up).
+   */
+  skipRecorded?: { line: string } | null;
   /**
    * A17 step 7: the match is in a lobby: the lines are the lobby's (the file header). Null or absent: no lobby, the
    * menu as it was.
@@ -231,6 +239,11 @@ export function endBallQuestion(b: { score: number; tableBall?: boolean }): stri
   return `Choose again to end your ball at ${b.score.toLocaleString('en-US')}${b.tableBall ? '. The ball on your table is played out first at your next turn' : ''}`;
 }
 
+/** The menu's question before a recorded ball is skipped. No score of a ghost is in it (ADR 0016 decision 2). */
+export function skipRecordedQuestion(line: string): string {
+  return `Choose again to skip ${line}: it ends now, with the score it was recorded with`;
+}
+
 export function menuItems(f: MenuFacts): MenuItem[] {
   const items: MenuItem[] = [];
   if (f.lobby) return lobbyItems(f, f.lobby);
@@ -315,6 +328,8 @@ function commonItems(f: MenuFacts, items: MenuItem[], subject: string | null = n
   }
   // `subject` (a lobby): the match and its game; every match numbers its grants from 1 again.
   if (f.endBall) items.push({ id: 'endBall', label: 'End my ball', value: null, off: null, confirm: endBallQuestion(f.endBall), ...(subject !== null ? { subject } : {}) });
+  // Ghost match: where End my ball stands on this player's own ball. The question is about that one recorded ball.
+  if (f.skipRecorded) items.push({ id: 'skipRecorded', label: 'Skip this recorded ball', value: null, off: null, confirm: skipRecordedQuestion(f.skipRecorded.line), subject: `${subject ?? ''}|${f.skipRecorded.line}` });
 }
 
 /** D8.10.4: the Change table page: Back, this PC's tables (the lobby's own marked, and off), Close menu. */
@@ -357,7 +372,7 @@ function ordinalWord(n: number): string {
 function lobbyItems(f: MenuFacts, l: MenuLobby): MenuItem[] {
   const items: MenuItem[] = [];
   if (l.over) {
-    commonItems({ ...f, endBall: null }, items);
+    commonItems({ ...f, endBall: null, skipRecorded: null }, items);
     items.push({ id: 'close', label: 'Close menu', value: null, off: null, confirm: null });
     return items;
   }
@@ -529,6 +544,8 @@ export type MenuEffect =
   | { kind: 'placeScoreboard' }
   /** A17 step 4: this player's own ball ends now, by hand. */
   | { kind: 'endBall'; grantSeq?: number }
+  /** Ghost match: the recorded ball that is being replayed ends now, as the Match tab's Skip. */
+  | { kind: 'skipRecorded' }
   | { kind: 'leave' }
   /** D8.10.5: Open it, as on the Match tab, for the table the offer named. */
   | { kind: 'openTable'; table: string }
@@ -663,6 +680,8 @@ export function menuPress(state: MenuState, items: readonly MenuItem[], facts: M
       return { state: MENU_CLOSED, effect: { kind: 'placeScoreboard' } };
     case 'endBall':
       return { state: MENU_CLOSED, effect: { kind: 'endBall', ...(asked !== null ? { grantSeq: asked } : {}) } };
+    case 'skipRecorded':
+      return { state: MENU_CLOSED, effect: { kind: 'skipRecorded' } };
     case 'leave':
     case 'leaveGame':
     case 'closeLobby':

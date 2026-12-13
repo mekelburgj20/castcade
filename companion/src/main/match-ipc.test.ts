@@ -3,7 +3,7 @@
  * choices or it is refused; nothing else is read as one of them.
  */
 import { describe, expect, it } from 'vitest';
-import { readAbout, readAwayAnswer, readEndMatch, readPlayer, readStance } from './match-ipc.js';
+import { readAbout, readAwayAnswer, readEndMatch, readGhostArm, readGhostId, readGhostSave, readGhostVoice, readPlayer, readStance } from './match-ipc.js';
 
 describe('the lobby\'s presses, read in the main process', () => {
   it('Play or Watch is one of the two; anything else changes nothing (it is not read as Play, which would put a watcher into the next start)', () => {
@@ -35,5 +35,24 @@ describe('the lobby\'s presses, read in the main process', () => {
     expect(readPlayer({ player: 'p2' }, 'Play on without')).toEqual({ player: 'p2' });
     expect(readPlayer(null, 'Play on without')).toEqual({ player: null });
     expect(() => readPlayer({ player: [] }, 'Play on without')).toThrow('Play on without: not understood, nothing was done');
+  });
+
+  it('ghost match: Record a ghost is a yes or a no, and a recorded game is named by the id the status listed, never by a path', () => {
+    expect(readGhostArm(true)).toBe(true);
+    expect(readGhostArm(false)).toBe(false);
+    for (const v of [undefined, null, 'true', 1, {}]) expect(() => readGhostArm(v)).toThrow('Record a ghost: not understood, nothing was changed');
+    expect(readGhostId('6f1c2c1e-8f0a-4a57-9f0e-2a4f6f0f3c11')).toBe('6f1c2c1e-8f0a-4a57-9f0e-2a4f6f0f3c11');
+    for (const v of [undefined, null, '', 'abc', '..', '../6f1c2c1e', String.raw`C:\ghostsf1c2c1e`, '6f1c2c1e/..', 'x'.repeat(65), 7]) expect(() => readGhostId(v)).toThrow('The recorded game: not understood, nothing was done');
+  });
+
+  it('ghost match: Record my voice too is a yes or a no; Save ghost is with the voice unless it says without', () => {
+    expect(readGhostVoice(true)).toBe(true);
+    expect(readGhostVoice(false)).toBe(false);
+    for (const v of [undefined, null, 'true', 1, {}]) expect(() => readGhostVoice(v)).toThrow('Record my voice too: not understood, nothing was changed');
+    expect(readGhostSave(undefined)).toEqual({ voice: true });
+    expect(readGhostSave(null)).toEqual({ voice: true });
+    expect(readGhostSave({ voice: false })).toEqual({ voice: false });
+    expect(readGhostSave({ voice: true, path: 'C:/elsewhere' })).toEqual({ voice: true });
+    for (const v of ['no', 0, {}, { voice: 'no' }]) expect(() => readGhostSave(v)).toThrow('Save ghost: not understood, nothing was saved');
   });
 });
