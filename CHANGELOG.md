@@ -7,13 +7,57 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
-- **Ghost match** (A19, ADR 0016; protocol 7 unchanged, no change to the Castcade VPX build): a game played alone in a
-  lobby can be recorded as a ghost (the table's state stream with a keyframe at every ball, the table's sound and, if
-  the player turns it on, their voice) and saved as one `.castghost` file; another player opens the file and plays a
-  match against it with nobody online: they play a ball, then their own VPX shows the recorded ball in 3D with its
-  sound, to a result. Without the Castcade VPX build or the same table file the recorded balls show as scores on the
-  scoreboard. Built and tested (the recorder and the replay against real fork builds on one PC); not yet played in the
-  app or in a headset (A19.8).
+## [0.2.61] — 2026-12-12
+
+Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.60. One feature, the **ghost match** (A19,
+ADR 0016, owner rulings 2026-12-12), released on the owner's word ("just release it") **before it was played in the
+app or in a headset**: the recorder and the replay passed against real Castcade VPX builds on one PC (df9d3bd, 9e78aef;
+the Nudge Test table only, `docs/design/ghost-match.md` §9.1 and §9.2); the lobby wiring, the Match tab's cards and all
+of the sound are held by unit tests only. The check in the headset is A19.8, then a ghost sent to Krobs as a file
+(A19.7). Companion-only: the OpenXR layer, the helpers, the hook library and the recipes are unchanged, no table is
+patched again, and **no new Castcade VPX build is needed** (df9d3bd or 9e78aef; both players of a ghost need the same
+build and the same table file for 3D).
+
+Wire / journal: no score parameter, no protocol message and no journal change. New file formats, both local: a
+recording is the fork's own `.castrec` (fixture `fixtures/ghost/nudge-test.castrec`), a ghost is a `.castghost`
+package, format 1 (`docs/design/ghost-match.md` §2, §4).
+
+### Added
+
+- **Record a ghost.** In a lobby where this PC is alone, the Match tab has Record a ghost: the next game played on the
+  lobby's table is recorded whole and still posts as a normal score. The recording is the table's state stream with a
+  keyframe at every ball (the companion watches its own Castcade VPX build, so the build itself is unchanged), the
+  table's sound and, with "Record my voice too" ticked (off until the player ticks it, "Recording your voice" shown
+  while it runs), the player's voice. Save ghost… writes one `.castghost` file (Save without my voice… leaves the voice
+  out); up to three recorded games wait on the PC until they are saved. A game is not recorded, and the card says why,
+  when the table does not run in the Castcade VPX build with 3D watch on, when Castcade cannot read the table's ball
+  ends, or when more than one player was started. `companion/src/ghost/` (`recorder*.ts`, `ghost-recording.ts`,
+  `turn-tracker.ts`, `castrec.ts`, `package.ts`), `main/ghost-host.ts`, `media/ghost-sound.ts`, `media/panel-page.ts`.
+- **Play a ghost.** With no lobby open, Play a ghost… opens a `.castghost` file, shows who recorded it, on which table,
+  when and with how many balls (never a score), and Start opens a lobby on this PC only with the recorded player as its
+  second member. The challenger plays first each round; on the ghost's turn the challenger's own VPX shows the recorded
+  ball in 3D from their own viewpoint, with the recorded table sound and voice, their own table silent, and their own
+  game comes back afterwards; the ghost's score shows only as its ball is replayed. Skip (Match tab) and "Skip this
+  recorded ball" (the in-game menu) end a recorded ball at once with its recorded score. Where 3D cannot be shown
+  (another table file, another Castcade VPX build, no such build, 3D watch off) the card says so and offers Play
+  anyway: the recorded balls then show as scores on the scoreboard, with the sound. A file that fails its hashes or
+  its signature, or comes from a newer Castcade, is refused. `ghost/ghost-player.ts`, `ghost/replay*.ts`,
+  `ghost/preflight.ts`, `main/match-host.ts` (`hostLocal`), `main/stream3d-host.ts` (`setLocalPeer`),
+  `match/match-menu.ts`, `renderer/src/views/Ghost.tsx`.
+
+### Changed
+
+- The packaged app's `--smoke` prints `ghost-workers ok` (the recorder's and the replay's worker threads load from
+  inside the asar) and `ghost-sound ok` or `unknown`; the release workflow requires the first.
+  `main/ghost-smoke.ts`, `media/ghost-sound-smoke.ts`, `.github/workflows/release.yml`.
+
+### Known
+
+- A recorded ball that follows straight on an extra ball loses about 2 frames at the join (A19.15). A ROM table, a
+  table with a large state and a recorded ball of several minutes are untried (A19.16). The two delays that keep the
+  sound in step with the picture (table 60 ms, voice 30 ms) are estimates, to tune by ear in A19.8. A match's final
+  score misses a last-ball bonus that counts for longer than 2 s, and a ghost scores the same way (A20, older than this
+  release).
 
 ## [0.2.60] — 2026-12-07
 
