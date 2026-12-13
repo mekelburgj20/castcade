@@ -114,7 +114,7 @@ import { ForeignVersionError, WsPeerTransport, type ErrorHandler } from '../matc
 import { pausedForPlayerUp } from '../match/controller.js';
 import type { MatchMedia, MediaSignalling, MediaStatus, PanelMenuPoint, PanelState, PanelVolume, VrOverlay, VrOverlayStatus, VrPointerEvent, VrViewMode } from '../media/match-media-types.js';
 import { DEFAULT_MEDIA_SETTINGS, iceServers, type MediaSettingsStore, type PupVideo, type TurnServer, type VideoPath } from '../media/media-settings.js';
-import type { MicDevice } from '../media/panel-page.js';
+import { PANEL_PARTITION, type MicDevice, type OutputDevice, type OutputKind } from '../media/panel-page.js';
 import { scoreboardWanted } from '../media/scoreboard-page.js';
 import { previewAdvice } from '../media/preview-stereo.js';
 import type { NativeVideoHook, RtcHost } from '../media/rtc-host.js';
@@ -305,6 +305,10 @@ export interface MatchStatus {
   microphones: MicDevice[];
   /** Null: the Windows default device. */
   micDeviceId: string | null;
+  /** D2.14: this PC's sound outputs (listed with the microphones) and the saved picks; null: the Windows default. */
+  outputs: OutputDevice[];
+  voiceOutputId: string | null;
+  tableOutputId: string | null;
   muted: boolean;
   /**
    * D2.9 (2026-11-02): the player's own TURN relay from media.json (url and username; the credential only as "set"),
@@ -463,6 +467,8 @@ export interface MatchHost {
   setOpenOffer?(offer: { table: string } | null): void;
   /** Null: the Windows default. Saved in media.json, and switched live while a match runs. */
   setMicrophone(deviceId: string | null): MatchStatus;
+  /** D2.14: where the voices (and the turn sounds), or the others' table sound, play; a short test sound plays there. */
+  setOutput(kind: OutputKind, deviceId: string | null): MatchStatus;
   setMuted(muted: boolean): MatchStatus;
   /**
    * D2.9 (2026-11-02): the TURN relay (saved in media.json, used from the next match on). Null or an empty url clears
@@ -652,7 +658,7 @@ export interface MatchHostOptions {
   /** The pairing facts: the device id is the player id while paired (§3); the label is the default name. */
   device: () => { deviceId: string; deviceLabel: string };
   /** `RtcHost` (D2) in the app; the microphone picker and `setVr` are optional so tests can pass a bare `MatchMedia`. */
-  media?: MatchMedia & Partial<Pick<RtcHost, 'microphones' | 'onMicrophones' | 'setMicrophone' | 'setVr' | 'refreshMicrophones' | 'setPreviewStereo' | 'setCameraLayer' | 'setCameraSource' | 'setCameraView' | 'setCameraEyes' | 'setNativeVideo' | 'saveFrames' | 'startBench' | 'stopBench' | 'benchStatus' | 'onBenchStatus'>>;
+  media?: MatchMedia & Partial<Pick<RtcHost, 'microphones' | 'onMicrophones' | 'setMicrophone' | 'outputs' | 'setOutput' | 'setVr' | 'refreshMicrophones' | 'setPreviewStereo' | 'setCameraLayer' | 'setCameraSource' | 'setCameraView' | 'setCameraEyes' | 'setNativeVideo' | 'saveFrames' | 'startBench' | 'stopBench' | 'benchStatus' | 'onBenchStatus'>>;
   /** `<userData>/media.json`: the microphone and mute choices, kept even when the media layer did not start. */
   mediaSettings?: MediaSettingsStore;
   /** The SteamVR overlay helper (`media/vr-overlay.ts`, D7): the panel in the headset when VPX runs on SteamVR. */
@@ -1197,7 +1203,7 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
   }
 
   // ---- the cue ----
-  const cue = createCue(join(dirname(opts.file), 'match-cue.html'), () => settings.cueVolume, log);
+  const cue = createCue(join(dirname(opts.file), 'match-cue.html'), () => settings.cueVolume, () => opts.mediaSettings?.get().voiceOutputId ?? null, log);
 
   // ---- identity ----
   let identity: MatchIdentity | null = null;
@@ -1323,6 +1329,9 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       vrRuntime: r.runtime,
       microphones: opts.media?.microphones?.() ?? [],
       micDeviceId: opts.mediaSettings?.get().micDeviceId ?? null,
+      outputs: opts.media?.outputs?.() ?? [],
+      voiceOutputId: opts.mediaSettings?.get().voiceOutputId ?? null,
+      tableOutputId: opts.mediaSettings?.get().tableOutputId ?? null,
       muted: opts.mediaSettings?.get().muted ?? false,
       turn: turnView(opts.mediaSettings?.get().turn ?? null),
       videoPath: videoPath(),
@@ -4947,6 +4956,15 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       emit();
       return status();
     },
+    setOutput(kind, deviceId) {
+      const id = typeof deviceId === 'string' && deviceId.trim() !== '' ? deviceId : null;
+      if (opts.media?.setOutput) opts.media.setOutput(kind, id);
+      else opts.mediaSettings?.patch(kind === 'voice' ? { voiceOutputId: id } : { tableOutputId: id });
+      log.info(`match: ${kind === 'voice' ? 'voices' : 'their table sound'} ${id === null ? 'set to the Windows default output' : 'given an output of their own on the Match tab'}`);
+      cue.test(id);
+      emit();
+      return status();
+    },
     setTurn(turn) {
       const store = opts.mediaSettings;
       if (!store) throw new Error('media settings are not available in this build');
@@ -5204,11 +5222,11 @@ function readText(file: string): string | null {
 
 /**
  * §3: a hidden window synthesises the cues (no asset): two rising tones for "your ball", one low tone for "opponent
- * up", a chord for "match over"; D2.10: a short `tick` for a volume key press. It plays on the default output, which
- * in VR is the headset. A file page with node integration, like `stream-host.ts`'s audio page; autoplay allowed so
+ * up", a chord for "match over"; D2.10: a short `tick` for a volume key press. It plays where the voices play (D2.14;
+ * by default the Windows default output, which in VR is the headset); `test` plays on the output just picked. A file page with node integration, like `stream-host.ts`'s audio page; autoplay allowed so
  * the first cue sounds without a click.
  */
-function createCue(page: string, volume: () => number, log: Logger): { play(kind: CueKind | 'tick'): void; destroy(): void } {
+function createCue(page: string, volume: () => number, output: () => string | null, log: Logger): { play(kind: CueKind | 'tick'): void; test(output: string | null): void; destroy(): void } {
   let win: BrowserWindow | null = null;
   let ready: Promise<void> | null = null;
   ipcMain.on(CUE_STATUS_CHANNEL, (e, s: unknown) => {
@@ -5221,7 +5239,8 @@ function createCue(page: string, volume: () => number, log: Logger): { play(kind
       show: false,
       width: 120,
       height: 80,
-      webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' },
+      // D2.14: the panel's partition, so an output has the same id here as in the Match tab's list.
+      webPreferences: { partition: PANEL_PARTITION, nodeIntegration: true, contextIsolation: false, backgroundThrottling: false, autoplayPolicy: 'no-user-gesture-required' },
     });
     win = w;
     ready = new Promise<void>((resolve) => {
@@ -5230,16 +5249,19 @@ function createCue(page: string, volume: () => number, log: Logger): { play(kind
     void w.loadFile(page);
     return ready;
   };
+  const send = (kind: CueKind | 'tick' | 'test', level: number, out: string | null): void => {
+    try {
+      void ensure().then(() => {
+        if (win && !win.isDestroyed()) win.webContents.send(CUE_CHANNEL, kind, level / 100, out);
+      });
+    } catch (e) {
+      log.warn(`match: cue ${kind} failed: ${describeError(e)}`);
+    }
+  };
   return {
-    play(kind) {
-      try {
-        void ensure().then(() => {
-          if (win && !win.isDestroyed()) win.webContents.send(CUE_CHANNEL, kind, volume() / 100);
-        });
-      } catch (e) {
-        log.warn(`match: cue ${kind} failed: ${describeError(e)}`);
-      }
-    },
+    play: (kind) => send(kind, volume(), output()),
+    // Heard even with the turn sounds turned down: it answers "is this the right one?".
+    test: (out) => send('test', Math.max(50, volume()), out),
     destroy() {
       if (win && !win.isDestroyed()) win.destroy();
       win = null;
@@ -5252,6 +5274,19 @@ function cuePage(): string {
   return `<!doctype html><meta charset="utf-8"><title>Castcade cue</title><script>
 const { ipcRenderer } = require('electron');
 let ctx = null;
+// D2.14: one context, moved to the output asked for; one that is not there (unplugged) plays on the Windows default.
+async function openOn(out) {
+  const all = out ? await navigator.mediaDevices.enumerateDevices() : [];
+  const id = all.some((d) => d.kind === 'audiooutput' && d.deviceId === out) ? out : '';
+  if (!ctx) {
+    const c = new AudioContext();
+    // Its device went away: the next cue opens a new one.
+    c.onerror = () => { if (ctx === c) ctx = null; void c.close().catch(() => undefined); };
+    ctx = c;
+  }
+  if ((ctx.sinkId || '') !== id) await ctx.setSinkId(id);
+  if (ctx.state !== 'running') await ctx.resume();
+}
 function tone(freq, start, dur, gain, type) {
   const o = new OscillatorNode(ctx, { type, frequency: freq });
   const g = new GainNode(ctx, { gain: 0 });
@@ -5263,15 +5298,15 @@ function tone(freq, start, dur, gain, type) {
   o.start(t);
   o.stop(t + dur + 0.05);
 }
-ipcRenderer.on('${CUE_CHANNEL}', async (_e, kind, volume) => {
+ipcRenderer.on('${CUE_CHANNEL}', async (_e, kind, volume, out) => {
   try {
-    if (!ctx) ctx = new AudioContext();
-    if (ctx.state !== 'running') await ctx.resume();
+    await openOn(out).catch(() => openOn(null));
     const v = Math.max(0, Math.min(1, Number(volume) || 0)) * 0.6;
     if (v <= 0) return;
     if (kind === 'your_turn') { tone(660, 0, 0.18, v, 'triangle'); tone(990, 0.2, 0.32, v, 'triangle'); }
     else if (kind === 'opponent_turn') { tone(262, 0, 0.4, v * 0.8, 'sine'); }
     else if (kind === 'match_over') { for (const f of [523.25, 659.25, 783.99]) tone(f, 0, 1.3, v * 0.45, 'triangle'); tone(1046.5, 0.12, 1.1, v * 0.3, 'sine'); }
+    else if (kind === 'test') { tone(660, 0, 0.12, v, 'triangle'); tone(880, 0.14, 0.12, v, 'triangle'); tone(660, 0.28, 0.2, v, 'triangle'); }
     else if (kind === 'tick') { tone(880, 0, 0.06, v * 0.7, 'triangle'); }
   } catch (e) { ipcRenderer.send('${CUE_STATUS_CHANNEL}', { error: String(e) }); }
 });

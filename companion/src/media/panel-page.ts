@@ -34,6 +34,8 @@ export const PANEL_CHANNELS = {
   /** D2.5: `true` while VPX is not the foreground window; the page sends a "Paused" frame instead of the crop. */
   cover: 'castcade-panel:cover',
   microphone: 'castcade-panel:microphone',
+  /** D2.14: main -> page, `PanelOutputs`: where the voices and the others' table sound play. */
+  outputs: 'castcade-panel:outputs',
   detach: 'castcade-panel:detach',
   /** D7.4: `true` while the headset's theater mode wants the up player's video; the page then sends it on `video`. */
   videoWant: 'castcade-panel:video-want',
@@ -94,6 +96,8 @@ export const PANEL_CHANNELS = {
   send: 'castcade-panel:send',
   status: 'castcade-panel:status',
   devices: 'castcade-panel:devices',
+  /** D2.14: page -> main, `OutputDevice[]`: the sound outputs of this PC, with every `devices`. */
+  outputDevices: 'castcade-panel:output-devices',
   /** D7.4: `{ width, height, rgba: Uint8Array, stereo: 'mono' | 'sbs' }`, the stage video's pixels. */
   video: 'castcade-panel:video',
   /** D2.9: one line for companion.log (ICE restarts and their outcome, the candidate pair); main prefixes `media: `. */
@@ -236,6 +240,8 @@ export interface PanelAttach {
   ice: IceServer[];
   capture: PanelCapture | null;
   micDeviceId: string | null;
+  /** D2.14: where the voices and the others' table sound play. */
+  outputs: PanelOutputs;
   muted: boolean;
   sending: boolean;
   /**
@@ -285,6 +291,22 @@ export interface MicDevice {
   deviceId: string;
   label: string;
 }
+
+/** D2.14 (2026-12-13): a sound output of this PC, as Chromium lists it. */
+export type OutputDevice = MicDevice;
+
+/** D2.14: which sounds have an output of their own. */
+export type OutputKind = 'voice' | 'table';
+
+/** D2.14: the picked output (`deviceId`) of each; null = the Windows default. */
+export type PanelOutputs = Record<OutputKind, string | null>;
+
+/**
+ * D2.14: the session partition of every page that lists or opens a sound device (the panel, the device list, the turn
+ * cue). Persistent on purpose: Chromium salts `deviceId` per partition, and the salt of an in-memory one is new at every
+ * start, so a saved microphone or output matched nothing after a restart (measured, Electron 44).
+ */
+export const PANEL_PARTITION = 'persist:castcade-panel';
 
 export interface StripRow {
   id: MatchPlayerId;
@@ -1508,7 +1530,7 @@ export function tableWorkletSource(): string {
   ].join('\n');
 }
 
-const HELPERS = [cameraCapture, isCameraCapture, cameraFrameSize, eyesKey, stereoSignal, videoBitrateFor, shortName, headerText, scoreText, stripRows, watchingText, tallyText, micText, videoPeer, recordedUp, ghostFilePos, ghostStartPlan, ghostSyncStep, stageText, videoCropRect, coverLookOf, paintFrame, stereoOf, feedSize, stallStep, trackRole, tablePlays, volumeGains, tableRtpOf, tableRtpDelta, levelWords, tableHeardText, tableInLine, tableOutLine, outgoingSdp, preferH264, bitrateHintsFor, withBitrateHints, icePairInfo, icePairText, iceUfrag, iceWatchStep, iceRestartName, noPathText, iceRoundStart, iceRoundSeen, iceCandidateIds, iceRoundLine, iceRoundOver, iceRoundSparse, iceRoundLook, iceRoundCandidate];
+const HELPERS = [outputDevicesOf, cameraCapture, isCameraCapture, cameraFrameSize, eyesKey, stereoSignal, videoBitrateFor, shortName, headerText, scoreText, stripRows, watchingText, tallyText, micText, videoPeer, recordedUp, ghostFilePos, ghostStartPlan, ghostSyncStep, stageText, videoCropRect, coverLookOf, paintFrame, stereoOf, feedSize, stallStep, trackRole, tablePlays, volumeGains, tableRtpOf, tableRtpDelta, levelWords, tableHeardText, tableInLine, tableOutLine, outgoingSdp, preferH264, bitrateHintsFor, withBitrateHints, icePairInfo, icePairText, iceUfrag, iceWatchStep, iceRestartName, noPathText, iceRoundStart, iceRoundSeen, iceCandidateIds, iceRoundLine, iceRoundOver, iceRoundSparse, iceRoundLook, iceRoundCandidate];
 
 /** The page. `vr`: drawn offscreen for the headset (960x640) rather than as a 480x720 desktop window; same layout. */
 export function panelPageHtml(opts: { vr: boolean }): string {
@@ -1650,14 +1672,24 @@ ${PAGE_SCRIPT}
 `;
 }
 
-/** page -> main: `{ mics: MicDevice[] | null, error: string | null }` from the microphone list page. */
+/**
+ * D2.14: the outputs a player can pick, from `enumerateDevices`. Chromium's own `default` and `communications` entries
+ * are left out: "Windows default" is the pickers' first line. Self-contained: both pages carry its source.
+ */
+export function outputDevicesOf(all: ReadonlyArray<{ kind: string; deviceId: string; label: string }>): OutputDevice[] {
+  return all
+    .filter((d) => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications')
+    .map((d) => ({ deviceId: d.deviceId, label: d.label || 'Sound output' }));
+}
+
+/** page -> main: `{ mics: MicDevice[] | null, outputs?: OutputDevice[], error: string | null }` from the device list page. */
 export const MIC_LIST_CHANNEL = 'castcade-mics:list';
 
 /**
  * B22 (2026-10-31): a hidden page in the panel's partition that lists the microphones before a match, so the Match
  * tab's picker is filled before Host / Join (tester Krobs saw "Windows default" alone). Chromium hides the labels
  * (and the ids) until the page has had the microphone once: then it opens it, stops the track at once and lists
- * again. Same mapping as the panel page's `sendDevices`.
+ * again. Same mapping as the panel page's `sendDevices`. D2.14: the sound outputs are listed with them.
  */
 export function micListPageHtml(): string {
   return `<!doctype html>
@@ -1666,6 +1698,7 @@ export function micListPageHtml(): string {
 'use strict';
 const { ipcRenderer } = require('electron');
 const CH = ${JSON.stringify(MIC_LIST_CHANNEL)};
+${outputDevicesOf.toString()}
 async function inputs() {
   const all = await navigator.mediaDevices.enumerateDevices();
   return all.filter((d) => d.kind === 'audioinput');
@@ -1679,7 +1712,8 @@ async function inputs() {
       found = await inputs();
     }
     const mics = found.filter((d) => d.deviceId).map((d) => ({ deviceId: d.deviceId, label: d.label || 'Microphone' }));
-    ipcRenderer.send(CH, { mics, error: null });
+    const outputs = outputDevicesOf(await navigator.mediaDevices.enumerateDevices());
+    ipcRenderer.send(CH, { mics, outputs, error: null });
   } catch (e) {
     ipcRenderer.send(CH, { mics: null, error: e && e.message ? String(e.message) : String(e) });
   }
@@ -2000,11 +2034,15 @@ async function sendDevices() {
     const all = await navigator.mediaDevices.enumerateDevices();
     const mics = all.filter((d) => d.kind === 'audioinput').map((d) => ({ deviceId: d.deviceId, label: d.label || 'Microphone' }));
     ipcRenderer.send(C.devices, mics);
+    ipcRenderer.send(C.outputDevices, outputDevicesOf(all));
   } catch (e) {
     ipcRenderer.send(C.devices, []);
   }
 }
-navigator.mediaDevices.addEventListener('devicechange', () => void sendDevices());
+navigator.mediaDevices.addEventListener('devicechange', () => {
+  void sendDevices();
+  outputsChanged();
+});
 
 async function getMic(deviceId) {
   const base = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
@@ -2690,7 +2728,13 @@ function closeRemote(peer) {
   clearInterval(r.retry);
   r.audio.srcObject = null;
   r.tableAudio.srcObject = null;
-  // D2.10: the voice graph of this peer goes with it (the AudioContext stays: one per page).
+  dropPlayback(r);
+  try { r.pc.close(); } catch (e) { /* closed */ }
+  if (stageKey === 'peer:' + peer) stageKey = null;
+}
+/** A peer's voice and table graphs are taken down: the connection closed, or (D2.14) an output changed and they are built again. */
+function dropPlayback(r) {
+  // D2.10: the voice graph (the AudioContext stays).
   try { if (r.voiceSource) r.voiceSource.disconnect(); } catch (e) { /* gone */ }
   try { if (r.voiceGain) r.voiceGain.disconnect(); } catch (e) { /* gone */ }
   r.voiceSource = null;
@@ -2704,8 +2748,6 @@ function closeRemote(peer) {
   r.tableGain = null;
   r.tableMeter = null;
   r.tableTrackNow = null;
-  try { r.pc.close(); } catch (e) { /* closed */ }
-  if (stageKey === 'peer:' + peer) stageKey = null;
 }
 
 /** The mesh's factory: a connection to one peer with our tracks on it. */
@@ -2817,6 +2859,7 @@ async function attach(a) {
   // from the join on), and a connection opened before the microphone is there offers without it: a second offer
   // follows, and a PC on 0.2.50 answers the first one many times over.
   waitingPeers = new Set(a.peers);
+  setOutputs(a.outputs);
   await Promise.all([openMic(a.micDeviceId), openCapture(a.capture)]);
   if (mesh !== m) return;
   const peers = waitingPeers;
@@ -2932,6 +2975,7 @@ ipcRenderer.on(C.cover, (_e, on) => {
   paint();
 });
 ipcRenderer.on(C.microphone, (_e, id) => void openMic(id));
+ipcRenderer.on(C.outputs, (_e, o) => setOutputs(o));
 ipcRenderer.on(C.detach, () => detach());
 
 /**
@@ -3253,7 +3297,8 @@ ipcRenderer.on(C.benchFrame, (_e, f) => void drawBench(f));
  */
 let tableSend = false;
 let tableHear = true;
-// The page's one AudioContext (D2.10 plays the voices through it too, routeVoice); null where there is none.
+// The page's AudioContext (D2.10 plays the voices through it too, routeVoice, unless an output is picked: D2.14); null
+// where there is none.
 let tableCtx = null;
 let tableDest = null;
 let tableNode = null;
@@ -3268,6 +3313,106 @@ function ensureAudioCtx() {
     tableCtx = null;
   }
   return tableCtx;
+}
+/**
+ * D2.14 (2026-12-13): the voices and the others' table sound on outputs of their own. An AudioContext plays into one
+ * device, so a sound with a picked output gets a context of its own there (outCtx); with nothing picked both play
+ * through the page's one context, as before. That one is never moved: the table sound this PC SENDS and a ghost's
+ * recording run on it, and an unplugged headset must not stop them.
+ *
+ * A picked output that is not there (unplugged, or Windows refuses it) plays on the Windows default until it is back:
+ * never silence. A change takes the playing graphs down and builds them again on the new contexts (dropPlayback,
+ * applyVolume); a ghost's recorded turn starts again where its clock stands.
+ *
+ * Echo: Chromium's echo canceller listens to the device of the last context that was given a sink. The table sound is
+ * what stands in the room when the voices are on a headset, so its context is always opened after the voices', with the
+ * default named ('') when no output is picked for it.
+ */
+let outWant = { voice: null, table: null };
+let outCtx = { voice: null, table: null };
+const OUT_RETRY = { ms: 3000, max: 3 };
+let outBad = new Set();
+let outTries = 0;
+let outRetry = null;
+let outSaid = '';
+let outWork = Promise.resolve();
+function playCtx(kind) {
+  return outCtx[kind] ? outCtx[kind].ctx : ensureAudioCtx();
+}
+function setOutputs(o) {
+  const id = (v) => (typeof v === 'string' && v ? v : null);
+  outWant = { voice: id(o && o.voice), table: id(o && o.table) };
+  outputsChanged();
+}
+/** A pick, or a device came or went: everything is tried afresh. One at a time, in order. */
+function outputsChanged() {
+  if (!outWant.voice && !outWant.table && !outCtx.voice && !outCtx.table) return;
+  outBad.clear();
+  outTries = 0;
+  syncOutputs();
+}
+function syncOutputs() {
+  outWork = outWork.then(syncOutputsNow).catch((e) => logLine('sound outputs: ' + errText(e)));
+}
+/** An output failed: the Windows default plays now, and it is tried again a few times (a headset that has just been plugged in needs a moment). */
+function outputFailed(id) {
+  outBad.add(id);
+  if (outRetry || outTries >= OUT_RETRY.max) return;
+  outTries++;
+  outRetry = setTimeout(() => {
+    outRetry = null;
+    outBad.clear();
+    syncOutputs();
+  }, OUT_RETRY.ms);
+}
+async function openOutput(id) {
+  let ctx = null;
+  try {
+    const opts = { sampleRate: 48000, latencyHint: 'interactive' };
+    if (id === '') opts.sinkId = '';
+    ctx = new AudioContext(opts);
+    if (id !== '') await ctx.setSinkId(id);
+    const o = { ctx: ctx, id: id, lost: false };
+    // Chromium stops a context whose device went away, with this event.
+    ctx.onerror = () => {
+      if (o.lost || (outCtx.voice !== o && outCtx.table !== o)) return;
+      o.lost = true;
+      outputFailed(id);
+      syncOutputs();
+    };
+    if (ctx.state !== 'running') void Promise.resolve(ctx.resume()).catch(() => undefined);
+    return o;
+  } catch (e) {
+    logLine('sound outputs: a picked output could not be opened (' + errText(e) + ')');
+    closeCtx(ctx);
+    outputFailed(id);
+    return null;
+  }
+}
+function closeCtx(ctx) {
+  try { if (ctx) void Promise.resolve(ctx.close()).catch(() => undefined); } catch (e) { /* closed */ }
+}
+async function syncOutputsNow() {
+  if (typeof AudioContext !== 'function') return;
+  const here = new Set(outWant.voice || outWant.table ? outputDevicesOf(await navigator.mediaDevices.enumerateDevices()).map((d) => d.deviceId) : []);
+  const usable = (id) => (id && here.has(id) && !outBad.has(id) ? id : null);
+  const voiceId = usable(outWant.voice);
+  const tableId = usable(outWant.table) || (voiceId && !outBad.has('') ? '' : null);
+  const same = (o, id) => (o ? !o.lost && o.id === id : id === null);
+  if (!same(outCtx.voice, voiceId) || !same(outCtx.table, tableId)) {
+    const old = outCtx;
+    const voice = voiceId ? await openOutput(voiceId) : null;
+    const table = tableId !== null ? await openOutput(tableId) : null;
+    outCtx = { voice: voice, table: table };
+    for (const r of remote.values()) dropPlayback(r);
+    applyVolume();
+    if (ghostPlay) ghostPlayStart(ghostPlay.order);
+    for (const o of [old.voice, old.table]) if (o) closeCtx(o.ctx);
+  }
+  const words = (kind) => (!outWant[kind] ? 'the Windows default' : outCtx[kind] && outCtx[kind].id ? 'the picked output' : 'the Windows default (the picked output is not available)');
+  const said = 'sound outputs: voices on ' + words('voice') + ', their table on ' + words('table');
+  if (said !== outSaid) logLine(said);
+  outSaid = said;
 }
 function ensureTableTrack() {
   if (tableTrack || tableTried) return tableTrack;
@@ -3329,7 +3474,7 @@ function setTableSend(on) {
  */
 function routeTableOf(id, r) {
   const on = tablePlays(panel, id, tableHear);
-  const ctx = ensureAudioCtx();
+  const ctx = playCtx('table');
   const track = r.tableStream.getAudioTracks()[0] || null;
   if (ctx && typeof ctx.createMediaStreamSource === 'function' && typeof ctx.createGain === 'function') {
     try {
@@ -3451,7 +3596,7 @@ async function tableOutReport(t, end) {
   logLine(tableOutLine(seen, end));
 }
 function tablePlayOf(id, r) {
-  return tableHeardText({ hear: tableHear, via: r.tableVia || 'none', gain: gains.table, ctxState: tableCtx ? tableCtx.state : null, paused: r.tableAudio.paused === true, muted: !!r.tableAudio.muted });
+  return tableHeardText({ hear: tableHear, via: r.tableVia || 'none', gain: gains.table, ctxState: outCtx.table ? outCtx.table.ctx.state : tableCtx ? tableCtx.state : null, paused: r.tableAudio.paused === true, muted: !!r.tableAudio.muted });
 }
 /** The player up changed (routeTable runs on every state): the turn before is summed up, the new one gets a baseline. */
 function tableInTurn() {
@@ -3532,13 +3677,14 @@ async function tableInEnd(t) {
 
 /**
  * D2.10 (2026-11-05): voice over the game. A peer's voice: its stream -> MediaStreamAudioSourceNode -> GainNode (the
- * voice volume, past 1 for a boost) -> the context's destination (the default output: the headset in VR). The source
+ * voice volume, past 1 for a boost) -> the context's destination (the default output: the headset in VR; D2.14: or the
+ * output picked for the voices). The source
  * node follows the stream's first audio track at its creation, so a replaced track (a reopened connection keeps the
  * stream object) gets a new source. The element that holds the stream stays muted (see openPeer); where Web Audio is
  * missing or refuses the stream the element plays it instead, at the voice volume capped at 1.
  */
 function routeVoice(r) {
-  const ctx = ensureAudioCtx();
+  const ctx = playCtx('voice');
   const track = r.stream.getAudioTracks()[0] || null;
   if (ctx && typeof ctx.createMediaStreamSource === 'function' && typeof ctx.createGain === 'function') {
     try {
@@ -3598,7 +3744,7 @@ ipcRenderer.on(C.volume, (_e, v) => {
  *
  * Playing (the challenger's PC): main hands over a recorded turn's files with where the turn's clock stands. Each
  * plays from an element of its own through a fade gain and a level gain (the table's and the voice's volumes, as a
- * live player's sound, and "Hear the other table"), starts where ghostFilePos says (ghostStartPlan) and is kept
+ * live player's sound, and "Hear the other table") into that sound's output (D2.14), starts where ghostFilePos says (ghostStartPlan) and is kept
  * there (ghostSync, ghostSyncStep). A turn's end and Skip fade it out.
  */
 const ghostCanRecord = typeof MediaRecorder === 'function' && typeof MediaRecorder.isTypeSupported === 'function' && !!MediaRecorder.isTypeSupported(GHOST.mime);
@@ -3722,10 +3868,10 @@ function ghostTurnPos(o) {
 }
 function ghostTrack(o, kind, f) {
   const el = new Audio();
-  const t = { kind: kind, el: el, url: URL.createObjectURL(new Blob([f.bytes], { type: 'audio/webm' })), offsetMs: f.offsetMs, src: null, fade: null, level: null, timer: null, playing: false, gone: false };
+  const t = { kind: kind, el: el, url: URL.createObjectURL(new Blob([f.bytes], { type: 'audio/webm' })), offsetMs: f.offsetMs, src: null, ctx: null, fade: null, level: null, timer: null, playing: false, gone: false };
   el.preload = 'auto';
   el.src = t.url;
-  const ctx = ensureAudioCtx();
+  const ctx = playCtx(kind);
   if (ctx && typeof ctx.createMediaElementSource === 'function' && typeof ctx.createGain === 'function') {
     try {
       const fade = ctx.createGain();
@@ -3734,6 +3880,7 @@ function ghostTrack(o, kind, f) {
       level.connect(ctx.destination);
       t.src = ctx.createMediaElementSource(el);
       t.src.connect(fade);
+      t.ctx = ctx;
       t.fade = fade;
       t.level = level;
       if (ctx.state !== 'running') void Promise.resolve(ctx.resume()).catch(() => undefined);
@@ -3782,8 +3929,8 @@ function ghostPlayStop() {
     t.gone = true;
     if (t.timer) clearTimeout(t.timer);
     // A short fade, then the element stops: no click at a turn's end or at Skip.
-    if (t.fade && tableCtx) {
-      try { t.fade.gain.setTargetAtTime(0, tableCtx.currentTime, GHOST.fadeMs / 4000); } catch (e) { /* it stops at once */ }
+    if (t.fade) {
+      try { t.fade.gain.setTargetAtTime(0, t.ctx.currentTime, GHOST.fadeMs / 4000); } catch (e) { /* it stops at once */ }
     }
     setTimeout(() => {
       try { t.el.pause(); } catch (e) { /* gone */ }

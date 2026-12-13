@@ -109,6 +109,7 @@ export const IPC = {
   matchForgetResume: 'match:forgetResume',
   matchSettingsSet: 'match:settings:set',
   matchSetMicrophone: 'match:setMicrophone',
+  matchSetOutput: 'match:setOutput',
   matchSetMuted: 'match:setMuted',
   matchSetTurn: 'match:setTurn',
   /** D10.3: the spectator video path (native helper / Electron), saved in media.json. */
@@ -361,6 +362,8 @@ export interface CastcadeApi {
     setSettings(patch: Partial<MatchSettings>): Promise<MatchStatus>;
     /** D2: the microphone the match sends (null = the Windows default), saved in media.json. */
     setMicrophone(deviceId: string | null): Promise<MatchStatus>;
+    /** D2.14: the output of the players' voices or of their table sound (null = the Windows default), saved in media.json. */
+    setOutput(kind: 'voice' | 'table', deviceId: string | null): Promise<MatchStatus>;
     setMuted(muted: boolean): Promise<MatchStatus>;
     /** D2.9: the TURN relay; null (or an empty url) clears it, a null credential keeps the saved one. */
     setTurn(turn: { url: string; username: string; credential: string | null } | null): Promise<MatchStatus>;

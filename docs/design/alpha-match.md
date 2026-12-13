@@ -183,7 +183,11 @@ messages (primary); a UPnP port mapping is the fallback. The protocol is unchang
   `setSending(true)`, so a player's first turn only flips the flag (the first match lost ball 1's picture to a
   capture looked for only at the turn). Microphone from a named device
   (`micDeviceId` setting; the panel lists devices, and before a match a hidden page in the same partition does when
-  the Match tab opens, B22; the Windows default is often a virtual device in VR).
+  the Match tab opens, B22; the Windows default is often a virtual device in VR). D2.14 (2026-12-13): the voices and
+  the others' table sound each play on an output of their own when one is picked (`voiceOutputId`, `tableOutputId`),
+  through an `AudioContext` per output (`syncOutputs` in `panel-page.ts`, with the reasons); the context the table
+  sound is sent on never moves. The partition is persistent (`PANEL_PARTITION`), because an in-memory one gives every
+  device a new id at each start.
 - **ICE**: STUN `stun:stun.l.google.com:19302` and `stun:stun1.l.google.com:19302`; optional TURN from settings
   (media.json `turn: { url, username, credential }`, set on the Match tab, D2.9); no relay of ours yet. D2.9
   (2026-11-02, EFUKTZ: two NATed rigs sat in `checking` with no pair): each peer's candidate pair from `getStats()`

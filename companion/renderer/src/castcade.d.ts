@@ -715,6 +715,9 @@ interface MatchStatus {
   vrRuntime: 'steamvr' | 'virtual-desktop' | 'oculus' | 'openxr-other' | null;
   microphones: Array<{ deviceId: string; label: string }>;
   micDeviceId: string | null;
+  outputs: Array<{ deviceId: string; label: string }>;
+  voiceOutputId: string | null;
+  tableOutputId: string | null;
   muted: boolean;
   /** D2.9: the TURN relay saved in media.json (the credential only as "set"); null = none. */
   turn: { url: string; username: string; credentialSet: boolean } | null;
@@ -892,6 +895,7 @@ interface CastcadeBridge {
     forgetResume(): Promise<MatchStatus>;
     setSettings(patch: Partial<MatchSettings>): Promise<MatchStatus>;
     setMicrophone(deviceId: string | null): Promise<MatchStatus>;
+    setOutput(kind: 'voice' | 'table', deviceId: string | null): Promise<MatchStatus>;
     setMuted(muted: boolean): Promise<MatchStatus>;
     /** D2.9: the TURN relay; null (or an empty url) clears it, a null credential keeps the saved one. */
     setTurn(turn: { url: string; username: string; credential: string | null } | null): Promise<MatchStatus>;

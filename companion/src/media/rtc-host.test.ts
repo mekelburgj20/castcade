@@ -325,7 +325,7 @@ describe('createRtcHost (D2)', () => {
     host.onStatus((s) => statuses.push(s));
     await host.attach(net.sig, ['owner', 'krobs']);
     const w = fake.FakeWindow.all[0]!;
-    expect(w.opts).toMatchObject({ show: false, width: 960, height: 640, webPreferences: { offscreen: true, partition: 'castcade-panel', autoplayPolicy: 'no-user-gesture-required' } });
+    expect(w.opts).toMatchObject({ show: false, width: 960, height: 640, webPreferences: { offscreen: true, partition: 'persist:castcade-panel', autoplayPolicy: 'no-user-gesture-required' } });
     expect(w.webContents.frameRate).toBe(20);
     expect(w.loaded).toBe(join(dir, 'match-panel.html'));
     expect(readFileSync(join(dir, 'match-panel.html'), 'utf8')).toContain('<body class="vr">');
@@ -343,6 +343,7 @@ describe('createRtcHost (D2)', () => {
       // D7.4.3: a VR rig on `auto` with no ini reader; D8.7 (ADR 0009): one eye, VPX's default, not "unknown"
       capture: { ...CAPTURE, stereo: 'mono' },
       micDeviceId: 'headset',
+      outputs: { voice: null, table: null },
       muted: false,
       sending: false,
       reset: false,
@@ -430,6 +431,12 @@ describe('createRtcHost (D2)', () => {
     expect(host.microphones()).toEqual([{ deviceId: 'headset', label: 'Index HMD' }]);
     host.setMicrophone('desk');
     expect(w.webContents.sent.at(-1)).toEqual([PANEL_CHANNELS.microphone, 'desk']);
+    // D2.14: and the outputs, each pick with the other beside it
+    fromPage(w, PANEL_CHANNELS.outputDevices, [{ deviceId: 'phones', label: 'Headphones' }, null]);
+    expect(host.outputs()).toEqual([{ deviceId: 'phones', label: 'Headphones' }]);
+    host.setOutput('voice', 'phones');
+    host.setOutput('table', 'speakers');
+    expect(w.webContents.sent.at(-1)).toEqual([PANEL_CHANNELS.outputs, { voice: 'phones', table: 'speakers' }]);
 
     // detach: unsubscribed, window gone, status reset
     await host.detach();
@@ -734,17 +741,18 @@ describe('createRtcHost (D2)', () => {
     await settle();
     expect(fake.FakeWindow.all).toHaveLength(1);
     const w = fake.FakeWindow.all[0]!;
-    expect(w.opts).toMatchObject({ show: false, webPreferences: { partition: 'castcade-panel', nodeIntegration: true } });
+    expect(w.opts).toMatchObject({ show: false, webPreferences: { partition: 'persist:castcade-panel', nodeIntegration: true } });
     expect(w.loaded).toBe(join(dir, 'match-mics.html'));
     const page = readFileSync(join(dir, 'match-mics.html'), 'utf8');
     expect(page).toContain(MIC_LIST_CHANNEL);
     expect(page).toContain('t.stop()');
     // Another webContents is not the listing page.
     fake.ipc.get(MIC_LIST_CHANNEL)?.({ sender: {} }, { mics: [{ deviceId: 'x', label: 'X' }], error: null });
-    fromPage(w, MIC_LIST_CHANNEL, { mics: [{ deviceId: 'headset-1', label: 'Headset' }, { nope: 1 }], error: null });
+    fromPage(w, MIC_LIST_CHANNEL, { mics: [{ deviceId: 'headset-1', label: 'Headset' }, { nope: 1 }], outputs: [{ deviceId: 'phones', label: 'Headphones' }], error: null });
     await p;
     expect(host.microphones()).toEqual([{ deviceId: 'headset-1', label: 'Headset' }]);
-    expect(seen).toEqual([1]);
+    expect(host.outputs()).toEqual([{ deviceId: 'phones', label: 'Headphones' }]);
+    expect(seen).toEqual([1, 1]);
     expect(w.destroyed).toBe(true);
     expect(logs).toContain('media: 1 microphone(s) listed before the match');
 

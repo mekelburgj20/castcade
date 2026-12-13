@@ -393,6 +393,18 @@ class FakeAudioContext {
     },
   };
   analyserNodes: Array<FakeNode & { fftSize: number }> = [];
+  /** D2.14: the output this context plays on ('' = the Windows default), and the ones Windows refuses. */
+  static refused = new Set<string>();
+  sinkId = '';
+  closed = false;
+  onerror: (() => void) | null = null;
+  async setSinkId(id: string): Promise<void> {
+    if (FakeAudioContext.refused.has(id)) throw new Error('InvalidStateError: the device could not be opened');
+    this.sinkId = id;
+  }
+  async close(): Promise<void> {
+    this.closed = true;
+  }
   constructor(readonly opts: unknown) {
     FakeAudioContext.all.push(this);
     if (FakeAudioContext.analysers) {
@@ -441,7 +453,8 @@ class FakeWorkletNode {
   }
 }
 
-function loadPage(audio = true) {
+function loadPage(audio = true, outputs: string[] = []) {
+  const pc = { outputs, change: () => undefined as void };
   const html = panelPageHtml({ vr: false });
   const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? '';
   const handlers = new Map<string, (e: unknown, arg: unknown) => void>();
@@ -463,8 +476,10 @@ function loadPage(audio = true) {
       getDisplayMedia: async () => {
         throw new Error('no display media');
       },
-      enumerateDevices: async () => [],
-      addEventListener: () => undefined,
+      enumerateDevices: async () => ['default', ...pc.outputs].map((deviceId) => ({ kind: 'audiooutput', deviceId, label: `Output ${deviceId}` })),
+      addEventListener: (_ev: string, cb: () => void) => {
+        pc.change = cb;
+      },
     },
   };
   const electron = {
@@ -475,6 +490,7 @@ function loadPage(audio = true) {
   };
   FakePeerConnection.all = [];
   FakeAudioContext.all = [];
+  FakeAudioContext.refused.clear();
   FakeWorkletNode.last = null;
   FakeAudio.all = [];
   const url = { createObjectURL: () => 'blob:castcade-table' };
@@ -519,7 +535,12 @@ function loadPage(audio = true) {
     for (const i of intervals) if (i.ms === ms) i.fn();
   };
   const logs = (): string[] => sent.filter((s) => s.channel === PANEL_CHANNELS.log).map((s) => String(s.arg));
-  return { sent, emit, tick, logs, el: (id: string) => document.getElementById(id) };
+  /** D2.14: the outputs Windows has from now on (an unplugged headset, one that is back). */
+  const plug = (ids: string[]): void => {
+    pc.outputs = ids;
+    pc.change();
+  };
+  return { sent, emit, tick, logs, plug, el: (id: string) => document.getElementById(id) };
 }
 
 const settle = async (): Promise<void> => {
@@ -882,5 +903,112 @@ describe('panel page table sound (D2.8)', () => {
     for (const pc of FakePeerConnection.all) expect(pc.senders.map((s) => s.track?.kind)).toEqual(['audio']);
     expect(() => p.emit(PANEL_CHANNELS.tableAudio, { send: true, hear: true })).not.toThrow();
     expect(() => p.emit(PANEL_CHANNELS.tablePcm, new Uint8Array(8))).not.toThrow();
+  });
+});
+
+describe('the voices and their table sound on outputs of their own (D2.14, 2026-12-13)', () => {
+  type Gain = FakeNode & { gain: { value: number } };
+  /** A page with krobs up, his voice and his table here; `graph` says which context each plays on now, and through which gain. */
+  const match = async (outputs: { voice: string | null; table: string | null }, plugged: string[]) => {
+    const p = loadPage(true, plugged);
+    p.emit(PANEL_CHANNELS.attach, { ...ATTACH, peers: ['krobs'], outputs });
+    await settle();
+    const [krobs] = FakePeerConnection.all as [FakePeerConnection];
+    const voice = new FakeTrack('audio');
+    const table = new FakeTrack('audio');
+    krobs.fire('track', { track: voice, streams: [new FakeStream([], '{their-voice}')] });
+    krobs.fire('track', { track: table, streams: [new FakeStream([], 'castcade-table-audio')] });
+    p.emit(PANEL_CHANNELS.tableAudio, { send: false, hear: true });
+    p.emit(PANEL_CHANNELS.state, state());
+    const graph = (t: FakeTrack) => {
+      const live = FakeAudioContext.all.flatMap((ctx) => ctx.sources.filter((s) => s.stream.tracks.includes(t) && !s.disconnected).map((s) => ({ ctx, gain: s.to as Gain })));
+      expect(live).toHaveLength(1); // never heard twice, never lost
+      expect(live[0]!.gain.to).toBe(live[0]!.ctx.destination);
+      expect(live[0]!.ctx.closed).toBe(false);
+      return { ctx: live[0]!.ctx, sink: live[0]!.ctx.sinkId, level: live[0]!.gain.gain.value };
+    };
+    /** The page's own context: the one the table sound this PC sends runs on. */
+    const own = () => FakeWorkletNode.last!.ctx as FakeAudioContext;
+    return { p, own, voice: () => graph(voice), table: () => graph(table) };
+  };
+  const pick = (voice: string | null, table: string | null) => ({ voice, table });
+
+  it('nothing picked: one context, as before', async () => {
+    const m = await match(pick(null, null), ['headset', 'speakers']);
+    expect(FakeAudioContext.all).toHaveLength(1);
+    expect([m.voice().ctx, m.table().ctx]).toEqual([FakeAudioContext.all[0], FakeAudioContext.all[0]]);
+    expect(m.p.logs().filter((l) => l.startsWith('sound outputs'))).toEqual([]);
+  });
+
+  it('the voices on the headset and their table on the speakers; what this PC sends stays on the context of its own', async () => {
+    const m = await match(pick('headset', 'speakers'), ['headset', 'speakers']);
+    expect([m.voice().sink, m.voice().level]).toEqual(['headset', 1.5]);
+    expect([m.table().sink, m.table().level]).toEqual(['speakers', 1]);
+    const own = m.own();
+    expect(own.sinkId).toBe('');
+    expect(FakeWorkletNode.last?.connectedTo).toBe(own.dest);
+    m.p.emit(PANEL_CHANNELS.volume, { voice: 200, table: 40 });
+    expect([m.voice().level, m.table().level]).toEqual([2, 0.4]);
+    expect(m.p.logs()).toContain('sound outputs: voices on the picked output, their table on the picked output');
+  });
+
+  it('only the voices picked: their table keeps the Windows default, on a context opened after the voices`, so the echo canceller hears the room', async () => {
+    const m = await match(pick('headset', null), ['headset']);
+    expect([m.voice().sink, m.table().sink]).toEqual(['headset', '']);
+    expect(m.table().ctx.opts).toMatchObject({ sinkId: '' });
+    expect(FakeAudioContext.all.indexOf(m.table().ctx)).toBeGreaterThan(FakeAudioContext.all.indexOf(m.voice().ctx));
+  });
+
+  it('a pick during a match moves the sound at once, and back to the one context with the default; the old contexts are closed', async () => {
+    const m = await match(pick(null, null), ['headset']);
+    m.p.emit(PANEL_CHANNELS.outputs, pick('headset', null));
+    await settle();
+    const first = m.voice();
+    expect([first.sink, first.level]).toEqual(['headset', 1.5]);
+    m.p.emit(PANEL_CHANNELS.outputs, pick(null, null));
+    await settle();
+    expect(m.voice().ctx).toBe(m.own());
+    expect(m.table().ctx).toBe(m.own());
+    expect(FakeAudioContext.all.filter((c) => !c.closed)).toHaveLength(1);
+  });
+
+  it('a headset that is unplugged: the voices go to the Windows default, and back to it when it is plugged in again', async () => {
+    const m = await match(pick('headset', null), ['headset']);
+    m.p.plug([]);
+    await settle();
+    expect(m.voice().ctx).toBe(m.own());
+    expect(m.p.logs().at(-1)).toBe('sound outputs: voices on the Windows default (the picked output is not available), their table on the Windows default');
+    m.p.plug(['headset']);
+    await settle();
+    expect(m.voice().sink).toBe('headset');
+  });
+
+  it('an output that fails while it is still listed, or that Windows refuses: the default plays, and it is tried again three times, no more', async () => {
+    const m = await match(pick('headset', null), ['headset']);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      FakeAudioContext.refused.add('headset');
+      m.voice().ctx.onerror?.();
+      await settle();
+      expect(m.voice().sink).toBe('');
+      for (let i = 0; i < 6; i++) {
+        vi.advanceTimersByTime(3000);
+        await settle();
+        expect(m.voice().sink).toBe('');
+      }
+      expect(m.p.logs().filter((l) => l.includes('could not be opened'))).toHaveLength(3);
+      // A device change tries it afresh.
+      FakeAudioContext.refused.clear();
+      m.p.plug(['headset']);
+      await settle();
+      expect(m.voice().sink).toBe('headset');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the page lists the outputs for the pickers, without Chromium`s own default entry', async () => {
+    const m = await match(pick(null, null), ['headset']);
+    expect(m.p.sent.filter((s) => s.channel === PANEL_CHANNELS.outputDevices).at(-1)?.arg).toEqual([{ deviceId: 'headset', label: 'Output headset' }]);
   });
 });

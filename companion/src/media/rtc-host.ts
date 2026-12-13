@@ -59,7 +59,7 @@ import { cameraEyeFor, cameraEyesWords, cameraFrameEyes, cameraRequestFor, camer
 import type { LayerCameraEyeGeometry, LayerCameraEyeSide, LayerCameraFrame, LayerCameraRequest, MatchMedia, MatchPlayerId, MediaSignal, MediaSignalling, MediaStatus, PanelFrame, PanelFrameSource, PanelMenu, PanelMenuPoint, PanelState, PanelVolume, TableAudioFlags, VideoFrame, VideoFrameSource, VrOverlay, VrStereo } from './match-media-types.js';
 import { describeIce, iceServers, type MediaSettingsStore } from './media-settings.js';
 import { placePanel, type PanelSide, type Rect } from './panel-placement.js';
-import { MIC_LIST_CHANNEL, PANEL_CHANNELS, PANEL_VIDEO, VIDEO_FEED_MAX, cameraCapture, isCameraCapture, menuPointOf, micListPageHtml, pageLogLine, panelPageHtml, videoBitrateFor, type MicDevice, type PanelAttach, type PanelBench, type PanelBenchFrame, type PanelCameraFrame, type PanelCapture, type PanelPageStatus } from './panel-page.js';
+import { MIC_LIST_CHANNEL, PANEL_CHANNELS, PANEL_PARTITION, PANEL_VIDEO, VIDEO_FEED_MAX, cameraCapture, isCameraCapture, menuPointOf, micListPageHtml, pageLogLine, panelPageHtml, videoBitrateFor, type MicDevice, type OutputDevice, type OutputKind, type PanelAttach, type PanelBench, type PanelBenchFrame, type PanelCameraFrame, type PanelCapture, type PanelOutputs, type PanelPageStatus } from './panel-page.js';
 import { SCOREBOARD_CHANNEL, SCOREBOARD_READY_CHANNEL, SCOREBOARD_SIZE, scoreboardPageHtml } from './scoreboard-page.js';
 import { FRAME_SAVE_GRACE_MS, FRAME_SAVE_MAX, FRAME_SAVE_MS, createFrameSaver, playbackIndex, receivedFrameFrom, savedLine, type FrameSaver, type Playback, type SaveFramesResult } from './frame-clip.js';
 import { benchReadout, benchReportFrom, benchWords, type BenchPageReport, type BenchPath, type BenchSource } from './bench.js';
@@ -121,6 +121,10 @@ export interface RtcHost extends MatchMedia {
   onMicrophones(cb: (mics: MicDevice[]) => void): () => void;
   /** Saves the choice and, while attached, switches the live microphone (no renegotiation: the sender is kept). */
   setMicrophone(deviceId: string | null): void;
+  /** D2.14: this PC's sound outputs; they come with the microphones, and `onMicrophones` says both. */
+  outputs(): OutputDevice[];
+  /** D2.14: saves where the voices, or the others' table sound, play (null: the Windows default) and, while attached, moves them there. */
+  setOutput(kind: OutputKind, deviceId: string | null): void;
   /**
    * A6 (2026-10-31): the rig the match host decided. B22 (2026-10-31) split it in two, because a headset on a runtime
    * other than SteamVR has no place for the panel: `inVr` is the rig (it picks the window to send: in VR, the largest
@@ -251,7 +255,7 @@ export interface RtcBenchStatus {
 /** D7.6: the bench's readout goes to companion.log this often while it runs. */
 export const BENCH_LOG_MS = 10_000;
 
-const PARTITION = 'castcade-panel';
+const PARTITION = PANEL_PARTITION;
 const PAGE_FILE = 'match-panel.html';
 /** D8.12: the corner scoreboard's page, and its paint rate (scores move at most this often in the headset's corner). */
 const SCOREBOARD_PAGE_FILE = 'match-scoreboard.html';
@@ -605,6 +609,7 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
   let captureError: string | null = null;
   let page: PanelPageStatus | null = null;
   let mics: MicDevice[] = [];
+  let outputs: OutputDevice[] = [];
   let generation = 0;
   let picking: { gen: number; done: Promise<void> } | null = null;
   let readyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -742,6 +747,7 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
     PANEL_CHANNELS.capture,
     PANEL_CHANNELS.cover,
     PANEL_CHANNELS.microphone,
+    PANEL_CHANNELS.outputs,
     PANEL_CHANNELS.videoWant,
     PANEL_CHANNELS.tableAudio,
     PANEL_CHANNELS.volume,
@@ -933,9 +939,18 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
     }
     emitStatus();
   }
+  const isDevice = (x: unknown): x is MicDevice => typeof x === 'object' && x !== null && typeof (x as MicDevice).deviceId === 'string' && typeof (x as MicDevice).label === 'string';
   const setMics = (d: unknown[]): void => {
-    mics = d.filter((x): x is MicDevice => typeof x === 'object' && x !== null && typeof (x as MicDevice).deviceId === 'string' && typeof (x as MicDevice).label === 'string');
+    mics = d.filter(isDevice);
     for (const l of micListeners) l(mics);
+  };
+  const setOutputList = (d: unknown[]): void => {
+    outputs = d.filter(isDevice);
+    for (const l of micListeners) l(mics);
+  };
+  const pickedOutputs = (): PanelOutputs => {
+    const s = opts.settings.get();
+    return { voice: s.voiceOutputId, table: s.tableOutputId };
   };
   ipcMain.on(PANEL_CHANNELS.video, (e, m: unknown) => {
     if (!fromPanel(e)) return;
@@ -978,6 +993,10 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
     if (!fromPanel(e) || !Array.isArray(d)) return;
     setMics(d);
   });
+  ipcMain.on(PANEL_CHANNELS.outputDevices, (e, d: unknown) => {
+    if (!fromPanel(e) || !Array.isArray(d)) return;
+    setOutputList(d);
+  });
 
   // ---- B22 (2026-10-31): the microphones before a match, from a hidden page in the same partition ----
   let micWin: BrowserWindow | null = null;
@@ -1009,11 +1028,12 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
       w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       w.webContents.on('will-navigate', (e) => e.preventDefault());
       void w.loadFile(file).catch((e: unknown) => micAnswer?.({ mics: null, error: `the page did not load (${errText(e)})` }));
-      const r = (await answer) as { mics?: unknown; error?: unknown } | null;
+      const r = (await answer) as { mics?: unknown; outputs?: unknown; error?: unknown } | null;
       // A match opened meanwhile: its panel page lists them now, and its list wins.
       if (attached) return;
       if (r && Array.isArray(r.mics)) {
         setMics(r.mics);
+        if (Array.isArray(r.outputs)) setOutputList(r.outputs);
         log.info(`media: ${mics.length} microphone(s) listed before the match`);
       } else {
         log.warn(`media: could not list the microphones before the match (${typeof r?.error === 'string' ? r.error : 'no answer'})`);
@@ -1042,7 +1062,7 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
     if (!sessionReady) {
       sessionReady = true;
       ses.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'media'));
-      ses.setPermissionCheckHandler((_wc, permission) => permission === 'media');
+      ses.setPermissionCheckHandler((_wc, permission) => permission === 'media' || permission === 'speaker-selection');
       ses.setDisplayMediaRequestHandler((_req, cb) => {
         if (captureSrc) cb({ video: captureSrc });
         else cb({});
@@ -1729,7 +1749,7 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
     if (gen !== generation) return;
     const s = opts.settings.get();
     // D2.7 (2026-11-01): a re-attach (`setVr`) replaces a page whose connections still stand on the peers' side.
-    attachMsg = { localId: sig.localId, peers: [...peers], ice: iceServers(s), capture, micDeviceId: s.micDeviceId, muted: s.muted, sending: pageSending(), reset: restore !== null };
+    attachMsg = { localId: sig.localId, peers: [...peers], ice: iceServers(s), capture, micDeviceId: s.micDeviceId, outputs: pickedOutputs(), muted: s.muted, sending: pageSending(), reset: restore !== null };
     pageSendingTold = attachMsg.sending;
     log.info(`media: attach (${headset ? 'VR, offscreen panel' : inVr ? 'VR, desktop panel' : 'desktop panel'}),${attachMsg.peers.length} peer(s), ${describeIce(s)}, capture ${capture?.label ?? 'none'}`);
     if (capture) {
@@ -1861,6 +1881,11 @@ export function createRtcHost(opts: RtcHostOptions): RtcHost {
     setMicrophone(deviceId) {
       opts.settings.patch({ micDeviceId: deviceId });
       if (attached) toPage(PANEL_CHANNELS.microphone, deviceId);
+    },
+    outputs: () => outputs,
+    setOutput(kind, deviceId) {
+      opts.settings.patch(kind === 'voice' ? { voiceOutputId: deviceId } : { tableOutputId: deviceId });
+      if (attached) toPage(PANEL_CHANNELS.outputs, pickedOutputs());
     },
     setTableAudio(flags) {
       const record = flags.record === true;
