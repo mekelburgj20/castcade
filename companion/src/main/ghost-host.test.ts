@@ -13,6 +13,12 @@
  * back; the restart record never holds a ghost lobby.
  *
  * Record a ghost: armed, a game, its turns, the pending folder, Save, and the package read back; each refusal.
+ *
+ * Sound (WORK A19.5): a fake of the panel page's recorders and player (`soundPage`: every take answers at once, with
+ * a wall clock the test sets, and hands over two pieces of each file). Recording: a file per turn and track with its
+ * offset, the tap held on and nothing muted, a turn that was never finished, a track that fails, a PC that cannot
+ * record, the voice left out at Save. Playing: each recorded turn's files handed to the page where the turn's clock
+ * stands, stopped at the turn's end and at Skip, and this PC's own table muted while the ghost is up.
  */
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,6 +29,8 @@ import type { GhostRecorderLike } from '../ghost/ghost-recording.js';
 import type { GhostManifestDraft } from '../ghost/package.js';
 import type { RecorderResult } from '../ghost/recorder-io.js';
 import type { GhostTurn } from '../ghost/types.js';
+import type { GhostPlayOrder, GhostRecordEvent, GhostSoundKind, GhostSoundPort } from '../media/ghost-sound.js';
+import type { PanelMenu, TableAudioFlags } from '../media/match-media-types.js';
 import type { GhostHostOptions, GhostReplayLike } from './ghost-host.js';
 import type { Stream3dHost } from './stream3d-host.js';
 import type { ScriptedFork as Fork } from './stream3d.test-support.js';
@@ -46,7 +54,7 @@ const { matchSignalling, parseMatchIdentity } = await import('./match-setup.js')
 const { RESUME_FILE } = await import('./match-resume.js');
 const { createStream3dHost } = await import('./stream3d-host.js');
 const { ScriptedFork, TunnelHub, until } = await import('./stream3d.test-support.js');
-const { createGhostHost, findGhostTable, ghostFileName, recordedBallLine, NO_BALL_ENDS, NO_BUILD_TO_RECORD, NOT_ALONE, RECORDING_FILE } = await import('./ghost-host.js');
+const { createGhostHost, findGhostTable, ghostFileName, recordedBallLine, soundNote, NO_BALL_ENDS, NO_BUILD_TO_RECORD, NO_SOUND_HERE, NO_TABLE_SOUND, NO_VOICE_RECORDED, NOT_ALONE, RECORDING_FILE } = await import('./ghost-host.js');
 const { GAME_NAME, bytesMember, packageBytes, readPackage } = await import('../ghost/package.js');
 const { FakeReplay } = await import('../ghost/fake-replay.test-support.js');
 const { ghostPlayerId } = await import('../ghost/ghost-player.js');
@@ -70,6 +78,7 @@ const SHA = 'ab'.repeat(32);
 /** What `ScriptedFork.hello` says of its table and build by default. */
 const STREAM = { protocol: 1, partCount: 617, hash: '9f3a61c2d4e5b701', build: '10.8.0.2078.castcade' };
 const REPLAY_PORT = 50_777;
+const VPX_PID = 4242;
 const FIXTURE = fileURLToPath(new URL('../../../fixtures/ghost/nudge-test.castrec', import.meta.url));
 const GHOST_UUID = '6f1c2c1e-8f0a-4a57-9f0e-2a4f6f0f3c11';
 const GHOST = ghostPlayerId(GHOST_UUID);
@@ -123,6 +132,8 @@ function rig(o: { ballEnds?: boolean } = {}) {
     onEvent: (cb: Listener) => (eventCbs.add(cb), () => eventCbs.delete(cb)),
     onStatus: () => () => undefined,
     journalMark: () => null,
+    // The VPX the table sound is muted and tapped on.
+    vpxPid: () => VPX_PID,
   } as unknown as WitnessHost;
   return {
     w,
@@ -140,10 +151,16 @@ function rig(o: { ballEnds?: boolean } = {}) {
 /** The panel page, recording the voice peers it was told to open and close. */
 function page() {
   const voice: string[] = [];
+  /** The in-game menu as the page was told to draw it; null: no menu. */
+  const menus: Array<PanelMenu | null> = [];
+  /** What the page was told of the table sound: send, hear, and record for a ghost. */
+  const tableFlags: TableAudioFlags[] = [];
   let attached = false;
   let vr = false;
   const source = { onFrame: () => () => undefined };
   const media = {
+    setTableAudio: (f: TableAudioFlags) => void tableFlags.push({ ...f }),
+    setMenu: (m: PanelMenu | null) => void menus.push(m),
     async attach() {
       attached = true;
     },
@@ -163,8 +180,76 @@ function page() {
       vr = r.headsetPanel;
     },
   };
-  return { media: media as unknown as NonNullable<Opts['media']>, voice };
+  return { media: media as unknown as NonNullable<Opts['media']>, voice, tableFlags, menus };
 }
+
+/** The table-sound helper, recording what it was told to mute and to tap. */
+function tableSound() {
+  const applied: Array<{ mutePid: number | null; tapPid: number | null }> = [];
+  const helper = {
+    start: () => undefined,
+    apply: (w: { mutePid: number | null; tapPid: number | null }) => void applied.push({ ...w }),
+    level: () => undefined,
+    unlevel: () => undefined,
+    status: () => ({ helper: 'ready', reason: null }),
+    onStatus: () => () => undefined,
+    onFrame: () => () => undefined,
+    stop: async () => undefined,
+  };
+  return { helper: helper as unknown as NonNullable<Opts['tableAudio']>, applied };
+}
+
+/**
+ * The panel page's recorders and player for a ghost's sound (`GhostSoundPort`). A take answers at once: its table
+ * recorder started at `wall.now`, its voice recorder 3 ms later. Each file is handed over in two pieces: one at the
+ * take's start, one when the take ends (a moment after the stop, as the page's last piece), then the file's end.
+ */
+function soundPage(o: { can?: boolean | null; tableFails?: number[]; voiceFails?: number[]; voiceEndsWith?: string } = {}) {
+  const cbs = new Set<(e: GhostRecordEvent) => void>();
+  const takes: Array<{ take: number; voice: boolean }> = [];
+  const plays: GhostPlayOrder[] = [];
+  const wall = { now: 1_800_000_000_000 };
+  let stops = 0;
+  let stopPlays = 0;
+  let running: { take: number; kinds: GhostSoundKind[] } | null = null;
+  const say = (e: GhostRecordEvent): void => {
+    for (const cb of [...cbs]) cb(e);
+  };
+  const end = (): void => {
+    const r = running;
+    running = null;
+    if (!r) return;
+    queueMicrotask(() => {
+      for (const kind of r.kinds) {
+        say({ type: 'data', take: r.take, kind, bytes: Buffer.from(`its end.`) });
+        say({ type: 'end', take: r.take, kind, error: kind === 'voice' ? (o.voiceEndsWith ?? null) : null });
+      }
+    });
+  };
+  const port: GhostSoundPort = {
+    canRecord: () => (o.can === undefined ? true : o.can),
+    recordStart(a) {
+      end();
+      const n = takes.length;
+      takes.push({ ...a });
+      const table = o.tableFails?.includes(n) ? null : wall.now;
+      const voice = a.voice && !o.voiceFails?.includes(n) ? wall.now + 3 : null;
+      const kinds: GhostSoundKind[] = [...(table !== null ? (['table'] as const) : []), ...(voice !== null ? (['voice'] as const) : [])];
+      running = { take: a.take, kinds };
+      for (const kind of kinds) say({ type: 'data', take: a.take, kind, bytes: Buffer.from(`${kind} of turn ${n + 1}: its start, `) });
+      return Promise.resolve({ take: a.take, table, voice, error: table === null ? 'the table sound player did not start' : null });
+    },
+    recordStop() {
+      stops++;
+      end();
+    },
+    onRecord: (cb) => (cbs.add(cb), () => void cbs.delete(cb)),
+    play: (order) => void plays.push(order),
+    stopPlay: () => void stopPlays++,
+  };
+  return { port, takes, plays, wall, listeners: () => cbs.size, stops: () => stops, stopPlays: () => stopPlays };
+}
+type SoundPage = ReturnType<typeof soundPage>;
 
 /** The OpenXR layer as the match host sees it: the modes it was given are what the headset shows. */
 function headset() {
@@ -204,14 +289,15 @@ function videoHelper() {
 }
 
 /** A recorder that is started at once, answers every turn boundary a second of stream apart, and writes the fixture as its file. */
-function recorderFactory() {
+function recorderFactory(wall: () => number = Date.now) {
   const made: Array<{ port: number; partCount: number; hash: string; tableFile: string; file: string; stops: number }> = [];
   const make: NonNullable<GhostHostOptions['recorder']> = (o) => {
     const mine = { port: o.port, partCount: o.partCount, hash: o.hash, tableFile: o.tableFile, file: o.file, stops: 0 };
     made.push(mine);
     mkdirSync(dirname(o.file), { recursive: true });
     copyFileSync(FIXTURE, o.file);
-    const wallMs = Date.now();
+    // (With a sound page: the first picture is in the file 40 ms after the recorder was made.)
+    const wallMs = wall() + (wall === Date.now ? 0 : 40);
     let boundaries = 0;
     let ended: RecorderResult | null = null;
     const endedCbs = new Set<(r: RecorderResult) => void>();
@@ -238,6 +324,10 @@ interface SeatOptions {
   /** A headset on Virtual Desktop's OpenXR runtime, or a desktop PC (the default). */
   vr?: boolean;
   ballEnds?: boolean;
+  /** The panel page's recorders and player for a ghost's sound; absent: no sound, as before A19.5. */
+  sound?: SoundPage;
+  /** "Record my voice too" as this PC has it. */
+  voice?: boolean;
   /** Extra options for the ghost host. */
   ghost?: Partial<GhostHostOptions>;
 }
@@ -268,6 +358,9 @@ function seat(name: string, o: SeatOptions = {}) {
   const p = page();
   const hs = headset();
   const video = videoHelper();
+  const audio = tableSound();
+  const voiceSetting = { on: o.voice === true };
+  const keys = new Map<string, () => void>();
   const mh = createMatchHost({
     file: join(dir, 'match.json'),
     keysFile: join(dir, 'match-keys.json'),
@@ -284,6 +377,9 @@ function seat(name: string, o: SeatOptions = {}) {
     lobby: { countdownMs: 20 },
     openPort: null,
     media: p.media,
+    tableAudio: audio.helper,
+    // The global keys of the in-game menu, as the test presses them.
+    shortcuts: { register: (acc: string, cb: () => void) => (keys.set(acc, cb), true), unregister: (acc: string) => void keys.delete(acc) },
     ...(o.vr ? { vrLayer: hs.layer } : {}),
     rig: async () => (o.vr ? { rig: 'vr_headset' as const, reason: 'test', runtime: 'virtual-desktop' as const } : { rig: 'pc' as const, reason: 'test', runtime: null }),
     signalling: (role, id) => matchSignalling(role, id),
@@ -299,9 +395,11 @@ function seat(name: string, o: SeatOptions = {}) {
   const fake = new FakeReplay(clock, TURNS);
   let replayClosed = 0;
   let replaysMade = 0;
+  /** `started`: called when the replay has started a turn, before anybody who waited for it goes on. */
+  const hooks: { started: ((index: number) => void) | null } = { started: null };
   const replay: GhostReplayLike = {
     prepare: () => Promise.resolve({ port: REPLAY_PORT, turns: TURNS.map((t) => ({ startUs: t.startUs, endUs: t.endUs })), info: { protocol: 1, partCount: STREAM.partCount, hash: STREAM.hash, tableFile: 'Test Table.vpx', build: STREAM.build }, durationUs: 2_000_021, problem: null }),
-    startTurn: (i) => fake.startTurn(i),
+    startTurn: (i) => fake.startTurn(i).then(() => hooks.started?.(i)),
     positionMs: () => fake.positionMs(),
     onTurnEnded: (cb) => fake.onTurnEnded(cb),
     skip: () => fake.skip(),
@@ -313,7 +411,8 @@ function seat(name: string, o: SeatOptions = {}) {
     },
   };
   const bus = new MemoryBus();
-  const rec = recorderFactory();
+  const sound = o.sound;
+  const rec = recorderFactory(sound ? () => sound.wall.now : Date.now);
   const dialog = { open: null as string | null, save: null as string | null, saveAsked: [] as string[] };
   const pendingDir = join(dir, 'ghosts', 'pending');
   const ghostOptions = (): GhostHostOptions => ({
@@ -350,6 +449,8 @@ function seat(name: string, o: SeatOptions = {}) {
       return replay;
     },
     recorder: rec.make,
+    ...(sound ? { sound: sound.port } : {}),
+    recordVoice: { get: () => voiceSetting.on, set: (on) => void (voiceSetting.on = on) },
     bus: () => bus,
     settleMs: 30,
     appVersion: '0.2.55',
@@ -365,6 +466,11 @@ function seat(name: string, o: SeatOptions = {}) {
     dir,
     lines,
     voice: p.voice,
+    tableFlags: p.tableFlags,
+    menus: p.menus,
+    keys,
+    applied: audio.applied,
+    voiceSetting,
     modes: hs.modes,
     video,
     hub,
@@ -377,6 +483,7 @@ function seat(name: string, o: SeatOptions = {}) {
     pendingDir,
     localMembers,
     localPeers,
+    hooks,
     replayClosed: () => replayClosed,
     replaysMade: () => replaysMade,
     /** A second ghost host over the same folders: Castcade started again. */
@@ -416,10 +523,11 @@ function draft(over: Partial<GhostManifestDraft> = {}): GhostManifestDraft {
 }
 
 /** A `.castghost` in the seat's folder, signed with a key of its own (the recorded player's). */
-async function packageIn(s: Seat, over: Partial<GhostManifestDraft> = {}): Promise<string> {
+async function packageIn(s: Seat, over: Partial<GhostManifestDraft> = {}, soundFiles: Record<string, string> = {}): Promise<string> {
   const keys = generateKeys();
   const d = draft(over);
-  const { bytes } = await packageBytes({ manifest: { ...d, player: { ...d.player, publicKey: keys.publicKeyB64 } }, members: [bytesMember(GAME_NAME, readFileSync(FIXTURE))], privateKey: keys.privateKey });
+  const members = [bytesMember(GAME_NAME, readFileSync(FIXTURE)), ...Object.entries(soundFiles).map(([name, text]) => bytesMember(name, Buffer.from(text)))];
+  const { bytes } = await packageBytes({ manifest: { ...d, player: { ...d.player, publicKey: keys.publicKeyB64 } }, members, privateKey: keys.privateKey });
   const path = join(s.dir, 'Krobs - Test Table - 2026-12-10.castghost');
   writeFileSync(path, bytes);
   return path;
@@ -632,6 +740,120 @@ describe('play a ghost', () => {
     expect(s.mh.status().role).toBe('none');
   }, 30_000);
 
+  it('a recorded turn`s sound: each turn`s files go to the page when the replay has started the turn, with the turn`s clock; the turn`s end and Skip stop them; this PC`s own table is muted while the ghost is up', async () => {
+    const sound = soundPage();
+    const s = seat('heard', { sound });
+    // Turn 1 has both tracks, turn 2 the table's sound only.
+    const audio = { table: [{ file: 'table-01.webm', offsetMs: -12 }, { file: 'table-02.webm', offsetMs: 35 }], voice: [{ file: 'voice-01.webm', offsetMs: -9 }, null] };
+    const opened = await s.gh.openFile(await packageIn(s, { audio }, { 'table-01.webm': 'table one', 'voice-01.webm': 'voice one', 'table-02.webm': 'table two' }));
+    // The summary says there is a voice, and no longer that it is not played.
+    expect(opened.play).toMatchObject({ voice: true });
+    await s.gh.start();
+    await forkOf(s);
+    await until(() => s.gh.status().play?.joined === true);
+    await s.mh.start();
+    await until(() => upMe(s, 1));
+    // My own ball: nothing of the ghost plays, and my table is not muted (it is tapped as on any ball of mine: "Send
+    // my table's sound" is on, though nobody is there to hear it).
+    expect(sound.plays).toEqual([]);
+    expect(s.applied.at(-1)).toEqual({ mutePid: null, tapPid: VPX_PID });
+    s.r.gameStart();
+    s.r.ball(1, 500);
+
+    // The ghost's ball 1: its two files, whole, with the manifest's offsets, and where the turn's clock stood.
+    await until(() => ghostUp(s, 1) && sound.plays.length === 1);
+    const first = sound.plays[0]!;
+    expect(first).toMatchObject({ turn: 0, positionMs: 0, table: { offsetMs: -12 }, voice: { offsetMs: -9 } });
+    expect(Buffer.from(first.table!.bytes).toString()).toBe('table one');
+    expect(Buffer.from(first.voice!.bytes).toString()).toBe('voice one');
+    expect(Math.abs(first.at - Date.now())).toBeLessThan(5_000);
+    // While the ghost is up this PC's own table is silent (the policy of any other player's turn), and the page
+    // plays "the other table": the ghost's.
+    expect(s.applied.at(-1)).toEqual({ mutePid: VPX_PID, tapPid: null });
+    expect(s.tableFlags.at(-1)).toMatchObject({ send: false, hear: true, record: false });
+    const stopsBefore = sound.stopPlays();
+
+    // The turn ends at its recorded end: the sound is stopped, and my own table is heard again on my ball.
+    s.clock.advance(1000);
+    await until(() => upMe(s, 2));
+    expect(sound.stopPlays()).toBe(stopsBefore + 1);
+    expect(s.applied.at(-1)).toEqual({ mutePid: null, tapPid: VPX_PID });
+    expect(sound.plays.length).toBe(1);
+    s.r.ball(2, 900);
+    s.r.gameEnd(900);
+
+    // The ghost's ball 2: its own file from its own start (no voice in this turn), then Skip stops it at once.
+    await until(() => ghostUp(s, 2) && sound.plays.length === 2);
+    const second = sound.plays[1]!;
+    expect(second).toMatchObject({ turn: 1, positionMs: 0, table: { offsetMs: 35 }, voice: null });
+    expect(Buffer.from(second.table!.bytes).toString()).toBe('table two');
+    const beforeSkip = sound.stopPlays();
+    s.gh.skip();
+    expect(sound.stopPlays()).toBe(beforeSkip + 1);
+    await until(() => s.mh.status().panel?.result != null);
+    // No line about the sound holds a score, and nothing was recorded on this side.
+    for (const score of GHOST_SCORES) expect(s.lines.filter((l) => l.includes('sound')).some((l) => l.includes(score))).toBe(false);
+    expect(sound.takes).toEqual([]);
+
+    // The lobby's end stops what may still play.
+    const beforeLeave = sound.stopPlays();
+    await s.mh.leave();
+    await until(() => s.gh.status().play === null);
+    expect(sound.stopPlays()).toBeGreaterThan(beforeLeave);
+  }, 30_000);
+
+  it('a ghost without sound files plays silently, a turn skipped while its files are read plays nothing, and the menu`s Skip this recorded ball is the tab`s Skip', async () => {
+    const sound = soundPage();
+    const s = seat('quiet', { sound });
+    await s.gh.openFile(await packageIn(s, { audio: { table: [null, { file: 'table-02.webm', offsetMs: 0 }] } }, { 'table-02.webm': 'table two' }));
+    expect(s.gh.status().play).toMatchObject({ voice: false });
+    await s.gh.start();
+    await forkOf(s);
+    await until(() => s.gh.status().play?.joined === true);
+    await s.mh.start();
+    await until(() => upMe(s, 1));
+    s.r.gameStart();
+    // On my own ball the menu has no word of a recorded ball.
+    s.keys.get('Control+Alt+M')!();
+    await until(() => s.menus.at(-1) != null);
+    expect(s.menus.at(-1)!.items.map((i) => i.label)).not.toContain('Skip this recorded ball');
+    expect(s.menus.at(-1)!.items.map((i) => i.label)).toContain('End my ball');
+    s.r.ball(1, 500);
+    // Turn 1 has no sound file: the page is told nothing.
+    await until(() => ghostUp(s, 1) && s.fake.running === 0);
+    await sleep(50);
+    expect(sound.plays).toEqual([]);
+    // The in-game menu while the ghost is up: Skip this recorded ball, which asks once and then is the tab's Skip.
+    await until(() => s.menus.at(-1)?.items.some((i) => i.label === 'Skip this recorded ball') === true);
+    const at = s.menus.at(-1)!.items.findIndex((i) => i.label === 'Skip this recorded ball');
+    while (s.menus.at(-1)!.index !== at) {
+      const was = s.menus.at(-1)!.index;
+      s.keys.get('Down')!();
+      await until(() => s.menus.at(-1)!.index !== was);
+    }
+    s.keys.get('Control+Alt+K')!();
+    await until(() => s.menus.at(-1)?.note === "Choose again to skip Krobs' recorded ball 1: it ends now, with the score it was recorded with");
+    expect(s.fake.running).toBe(0);
+    await sleep(500);
+    s.keys.get('Control+Alt+K')!();
+    await until(() => s.fake.ended.length === 1);
+    expect(s.fake.ended[0]).toMatchObject({ index: 0, skipped: true });
+    expect(s.lines.some((l) => l.includes('match: Skip this recorded ball chosen in the menu'))).toBe(true);
+    await until(() => upMe(s, 2));
+    expect(s.menus.at(-1)).toBeNull();
+    s.r.ball(2, 900);
+    s.r.gameEnd(900);
+    // Turn 2 is skipped the moment the replay has started it, while its file is being read: nothing of it is played.
+    s.hooks.started = (i) => {
+      if (i === 1) setImmediate(() => s.fake.skip());
+    };
+    await until(() => s.fake.ended.length === 2);
+    expect(s.fake.ended[1]).toMatchObject({ index: 1, skipped: true });
+    await until(() => s.mh.status().panel?.result != null);
+    await sleep(50);
+    expect(sound.plays).toEqual([]);
+  }, 30_000);
+
   it('a ghost recorded on another table file: said before the first ball, with the same one press', async () => {
     const s = seat('other');
     await s.gh.openFile(await packageIn(s, { table: { ...draft().table, stream: { ...STREAM, hash: '00000000000000ff' } } }));
@@ -742,6 +964,215 @@ describe('record a ghost', () => {
     expect(pkg.manifest.turns.map((t) => t.startUs)).toEqual([0, 1_000_000, 2_000_000]);
     expect(Object.keys(pkg.members)).toEqual([GAME_NAME]);
     await expect(s.gh.save(id)).rejects.toThrow('That recorded game is not on this PC any more.');
+  }, 30_000);
+
+  const files = (s: Seat, id: string): string[] => readdirSync(join(s.pendingDir, id)).sort();
+  const text = (s: Seat, id: string, name: string): string => readFileSync(join(s.pendingDir, id, name), 'utf8');
+  /** A game of three balls from its start to its end; the wall clock of the page moves about a second a ball. */
+  async function game(s: Seat, sound: SoundPage, balls = 3): Promise<void> {
+    s.r.gameStart();
+    await sleep(20);
+    const steps = [990, 1010, 1000];
+    for (let b = 1; b <= balls; b++) {
+      sound.wall.now += steps[b - 1]!;
+      s.r.ball(b, b * 100);
+      await sleep(80);
+    }
+    s.r.gameEnd(balls * 100);
+  }
+
+  it('the sound of a recorded game: a file per turn and track with its offset, the tap held on and nothing muted, and Save ghost with the voice or without it', async () => {
+    const sound = soundPage();
+    const s = await alone('snd', { sound, voice: true });
+    expect(s.gh.status().record).toMatchObject({ voice: true, recordingVoice: false });
+    s.gh.arm(true);
+    // Nothing is tapped in a lobby of one, and the page records nothing, before a game is recorded.
+    expect(s.applied.some((w) => w.tapPid !== null)).toBe(false);
+    expect(sound.takes).toEqual([]);
+
+    const t0 = sound.wall.now;
+    s.r.gameStart();
+    // Turn 1's take, with the voice; the tap is on, the page is fed to record, and nothing is muted or sent.
+    await until(() => s.gh.status().record.recordingVoice);
+    expect(sound.takes).toEqual([{ take: 0, voice: true }]);
+    expect(s.applied.at(-1)).toEqual({ mutePid: null, tapPid: VPX_PID });
+    expect(s.tableFlags.at(-1)).toEqual({ send: false, hear: false, record: true });
+    expect(s.lines.some((l) => l.includes('match: table sound: mute off, send off, recorded for a ghost'))).toBe(true);
+    expect(s.gh.status().record).toMatchObject({ state: 'recording', recordingVoice: true });
+    await sleep(20);
+    sound.wall.now = t0 + 990;
+    s.r.ball(1, 100);
+    await sleep(80);
+    sound.wall.now = t0 + 2000;
+    s.r.ball(2, 250);
+    await sleep(80);
+    sound.wall.now = t0 + 3000;
+    s.r.ball(3, 400);
+    await sleep(80);
+    s.r.gameEnd(400);
+    await until(() => s.gh.status().record.ready.length === 1);
+
+    // The recording is over: the tap is off again, the recorders were stopped, nobody listens to the page any more.
+    expect(s.applied.at(-1)).toEqual({ mutePid: null, tapPid: null });
+    expect(s.tableFlags.at(-1)).toMatchObject({ record: false });
+    expect(sound.stops()).toBe(1);
+    expect(sound.listeners()).toBe(0);
+    expect(s.applied.some((w) => w.mutePid !== null)).toBe(false);
+    const ready = s.gh.status().record;
+    expect(ready).toMatchObject({ state: 'idle', recordingVoice: false, ready: [{ voice: true, sound: null }] });
+    const id = ready.ready[0]!.id;
+    // A file per turn and track; the take of a turn that only began (after the last ball) left none.
+    expect(files(s, id)).toEqual([GAME_NAME, RECORDING_FILE, 'table-01.webm', 'table-02.webm', 'table-03.webm', 'voice-01.webm', 'voice-02.webm', 'voice-03.webm'].sort());
+    expect(sound.takes).toEqual([{ take: 0, voice: true }, { take: 1, voice: true }, { take: 2, voice: true }]);
+    // Each file whole, its pieces in order.
+    expect(text(s, id, 'table-02.webm')).toBe('table of turn 2: its start, its end.');
+    expect(text(s, id, 'voice-03.webm')).toBe('voice of turn 3: its start, its end.');
+
+    // Save ghost: both tracks, a turn after the other, each entry with its offset: the recorder's start minus the
+    // turn's KEYFRAME. The first picture came 40 ms after turn 1's take; each later KEYFRAME a second of stream on.
+    const out = join(s.dir, 'voiced.castghost');
+    s.dialog.save = out;
+    // (Saved from a copy of the pending folder first, to save it a second time without the voice.)
+    const keep = join(s.dir, 'keep');
+    mkdirSync(keep);
+    for (const f of files(s, id)) copyFileSync(join(s.pendingDir, id, f), join(keep, f));
+    expect((await s.gh.save(id)).record).toMatchObject({ saved: 'voiced.castghost', ready: [] });
+    expect(folders(s)).toEqual([]);
+    const pkg = await readPackage(out);
+    expect(pkg.ok).toBe(true);
+    if (!pkg.ok) return;
+    expect(pkg.manifest.audio).toEqual({
+      table: [
+        { file: 'table-01.webm', offsetMs: -40 },
+        { file: 'table-02.webm', offsetMs: -50 },
+        { file: 'table-03.webm', offsetMs: -40 },
+      ],
+      voice: [
+        { file: 'voice-01.webm', offsetMs: -37 },
+        { file: 'voice-02.webm', offsetMs: -47 },
+        { file: 'voice-03.webm', offsetMs: -37 },
+      ],
+    });
+    expect(Object.keys(pkg.members)).toEqual([GAME_NAME, 'table-01.webm', 'voice-01.webm', 'table-02.webm', 'voice-02.webm', 'table-03.webm', 'voice-03.webm']);
+    expect(s.lines.some((l) => l.includes("the ghost was saved as voiced.castghost, with the player's voice"))).toBe(true);
+
+    // The same game again (Castcade started again over the folder as it was), saved without the voice: no voice
+    // entry, no voice file in the package, and the voice gone from this PC with the pending folder.
+    mkdirSync(join(s.pendingDir, id), { recursive: true });
+    for (const f of readdirSync(keep)) copyFileSync(join(keep, f), join(s.pendingDir, id, f));
+    const later = s.again();
+    await until(() => later.status().record.ready.length === 1);
+    expect(later.status().record.ready[0]).toMatchObject({ id, voice: true });
+    const bare = join(s.dir, 'bare.castghost');
+    s.dialog.save = bare;
+    await later.save(id, { voice: false });
+    const pkg2 = await readPackage(bare);
+    expect(pkg2.ok).toBe(true);
+    if (!pkg2.ok) return;
+    expect(pkg2.manifest.audio).toEqual({ table: pkg.manifest.audio.table });
+    expect(Object.keys(pkg2.members)).toEqual([GAME_NAME, 'table-01.webm', 'table-02.webm', 'table-03.webm']);
+    expect(folders(s)).toEqual([]);
+    expect(s.lines.some((l) => l.includes("the ghost was saved as bare.castghost, without the player's voice"))).toBe(true);
+  }, 30_000);
+
+  it('the voice is recorded only when the player turned it on, and the choice is kept', async () => {
+    const sound = soundPage();
+    const s = await alone('novoice', { sound });
+    expect(s.gh.status().record.voice).toBe(false);
+    s.gh.arm(true);
+    await game(s, sound);
+    await until(() => s.gh.status().record.ready.length === 1);
+    const id = s.gh.status().record.ready[0]!.id;
+    expect(sound.takes.every((t) => !t.voice)).toBe(true);
+    expect(s.gh.status().record.ready[0]).toMatchObject({ voice: false, sound: null });
+    expect(files(s, id)).toEqual([GAME_NAME, RECORDING_FILE, 'table-01.webm', 'table-02.webm', 'table-03.webm'].sort());
+    expect(JSON.parse(text(s, id, RECORDING_FILE)).audio).toEqual({ table: [expect.objectContaining({ file: 'table-01.webm' }), expect.objectContaining({ file: 'table-02.webm' }), expect.objectContaining({ file: 'table-03.webm' })] });
+    // Ticked: kept where the app keeps it, and said in the status.
+    expect(s.gh.setRecordVoice(true).record.voice).toBe(true);
+    expect(s.voiceSetting.on).toBe(true);
+    expect(s.gh.setRecordVoice(false).record.voice).toBe(false);
+  }, 30_000);
+
+  it('sound never fails a ghost: a turn whose table sound did not start, a voice that broke off, and a PC that cannot record at all', async () => {
+    // Turn 2's table recorder does not start; the voice of every take ends with an error.
+    const sound = soundPage({ tableFails: [1], voiceEndsWith: 'the recorder stopped' });
+    const s = await alone('partial', { sound, voice: true });
+    s.gh.arm(true);
+    await game(s, sound);
+    await until(() => s.gh.status().record.ready.length === 1);
+    const r = s.gh.status().record;
+    expect(r.failed).toBeNull();
+    const id = r.ready[0]!.id;
+    // What is whole is kept; what failed is deleted and said.
+    expect(files(s, id)).toEqual([GAME_NAME, RECORDING_FILE, 'table-01.webm', 'table-03.webm'].sort());
+    expect(r.ready[0]).toMatchObject({ voice: false, sound: `The table's sound of 1 of its 3 turns is missing from this ghost. ${NO_VOICE_RECORDED}` });
+    s.dialog.save = join(s.dir, 'partial.castghost');
+    await s.gh.save(id);
+    const pkg = await readPackage(s.dialog.save);
+    expect(pkg.ok).toBe(true);
+    if (!pkg.ok) return;
+    expect(pkg.manifest.audio).toEqual({ table: [expect.objectContaining({ file: 'table-01.webm' }), null, expect.objectContaining({ file: 'table-03.webm' })] });
+    expect(Object.keys(pkg.members)).toEqual([GAME_NAME, 'table-01.webm', 'table-03.webm']);
+
+    // A PC whose page cannot record: the ghost is recorded without sound, nothing is tapped, and the tab says why.
+    const deaf = soundPage({ can: false });
+    const d = await alone('deaf', { sound: deaf, voice: true });
+    d.gh.arm(true);
+    await game(d, deaf);
+    await until(() => d.gh.status().record.ready.length === 1);
+    expect(deaf.takes).toEqual([]);
+    expect(d.applied.some((w) => w.tapPid !== null)).toBe(false);
+    expect(d.gh.status().record).toMatchObject({ failed: null, recordingVoice: false, ready: [{ voice: false, sound: NO_SOUND_HERE }] });
+    const did = d.gh.status().record.ready[0]!.id;
+    expect(files(d, did)).toEqual([GAME_NAME, RECORDING_FILE].sort());
+    d.dialog.save = join(d.dir, 'deaf.castghost');
+    await d.gh.save(did);
+    const silent = await readPackage(d.dialog.save);
+    expect(silent.ok && silent.manifest.audio).toEqual({});
+
+    // The sentences.
+    expect(soundNote(3, { table: 0, voice: 0 }, true, true)).toBeNull();
+    expect(soundNote(3, { table: 3, voice: 3 }, false, true)).toBe(NO_TABLE_SOUND);
+    expect(soundNote(3, { table: 0, voice: 2 }, true, true)).toBe('Your voice is missing from 2 of its 3 turns.');
+    expect(soundNote(3, { table: 0, voice: 3 }, false, true)).toBeNull();
+    expect(soundNote(3, { table: 3, voice: 3 }, true, false)).toBe(NO_SOUND_HERE);
+    expect(NO_SOUND_HERE).toBe('This ghost was recorded without sound: Castcade cannot record sound on this PC.');
+  }, 30_000);
+
+  it('a turn that began and was never finished leaves no sound file: the game ended on the table before its last ball', async () => {
+    const sound = soundPage();
+    const s = await alone('short', { sound, voice: true });
+    s.gh.arm(true);
+    // Two balls of three, then the table says the game is over: turn 3 had begun (its take was started) and never ended.
+    await game(s, sound, 2);
+    await until(() => s.gh.status().record.ready.length === 1 || s.gh.status().record.failed !== null);
+    expect(s.gh.status().record.failed).toBeNull();
+    expect(sound.takes.length).toBe(3);
+    const id = s.gh.status().record.ready[0]!.id;
+    expect(files(s, id)).toEqual([GAME_NAME, RECORDING_FILE, 'table-01.webm', 'table-02.webm', 'voice-01.webm', 'voice-02.webm'].sort());
+    const kept = JSON.parse(text(s, id, RECORDING_FILE)) as { turns: unknown[]; audio: { table: unknown[]; voice: unknown[] } };
+    expect(kept.turns.length).toBe(2);
+    expect(kept.audio.table.length).toBe(2);
+    expect(kept.audio.voice.length).toBe(2);
+    expect(s.gh.status().record.ready[0]).toMatchObject({ voice: true, sound: null });
+  }, 30_000);
+
+  it('a game that is given up takes its sound files with it, and the tap goes off', async () => {
+    const sound = soundPage();
+    const s = await alone('gone', { sound, voice: true });
+    s.gh.arm(true);
+    s.r.gameStart();
+    await sleep(20);
+    s.r.ball(1, 100);
+    await sleep(80);
+    expect(sound.takes.length).toBe(2);
+    expect(s.applied.at(-1)).toEqual({ mutePid: null, tapPid: VPX_PID });
+    await s.mh.leave();
+    await until(() => s.gh.status().record.failed !== null);
+    expect(folders(s)).toEqual([]);
+    expect(sound.stops()).toBe(1);
+    expect(sound.listeners()).toBe(0);
+    expect(s.tableFlags.at(-1)).toMatchObject({ record: false });
   }, 30_000);
 
   it('refused in plain words: no Castcade VPX build, ball ends that cannot be read, a game of two players; nothing is left on disk', async () => {

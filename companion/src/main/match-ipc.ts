@@ -48,6 +48,19 @@ export function readGhostArm(v: unknown): boolean {
   return v;
 }
 
+/** Ghost match: "Record my voice too", on or off. */
+export function readGhostVoice(v: unknown): boolean {
+  if (typeof v !== 'boolean') throw new Error('Record my voice too: not understood, nothing was changed');
+  return v;
+}
+
+/** Ghost match: Save ghost's choice: with the player's voice (the default), or without it ("Save without my voice"). */
+export function readGhostSave(v: unknown): { voice: boolean } {
+  if (v === undefined || v === null) return { voice: true };
+  if (typeof v !== 'object' || typeof (v as { voice?: unknown }).voice !== 'boolean') throw new Error('Save ghost: not understood, nothing was saved');
+  return { voice: (v as { voice: boolean }).voice };
+}
+
 /** Ghost match: which recorded game Save ghost (or its delete) is about: the id the status listed, a name of a folder of Castcade's own. */
 export function readGhostId(v: unknown): string {
   if (typeof v !== 'string' || !/^[0-9a-f-]{8,64}$/i.test(v)) throw new Error('The recorded game: not understood, nothing was done');

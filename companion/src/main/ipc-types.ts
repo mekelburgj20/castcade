@@ -140,6 +140,7 @@ export const IPC = {
   ghostArm: 'ghost:arm',
   ghostSave: 'ghost:save',
   ghostDiscard: 'ghost:discard',
+  ghostRecordVoice: 'ghost:recordVoice',
   /** main → renderer push (webContents.send). */
   witnessStatusEvent: 'witness:status',
   streamStatusEvent: 'stream:statusEvent',
@@ -450,9 +451,14 @@ export interface CastcadeApi {
     skip(): Promise<GhostStatus>;
     /** Record a ghost: the next game on this PC's table (true), or not after all (false). */
     arm(on: boolean): Promise<GhostStatus>;
-    /** Save ghost: a save dialog, then the package. `id` is one of `status.record.ready`. */
-    save(id: string): Promise<GhostStatus>;
+    /**
+     * Save ghost: a save dialog, then the package. `id` is one of `status.record.ready`. `voice: false`: "Save without
+     * my voice": the recorded voice is left out of the file (and is deleted with the recorded game).
+     */
+    save(id: string, opts?: { voice: boolean }): Promise<GhostStatus>;
     discard(id: string): Promise<GhostStatus>;
+    /** "Record my voice too": on or off, for the games recorded from now on. */
+    recordVoice(on: boolean): Promise<GhostStatus>;
     onStatus(cb: (s: GhostStatus) => void): () => void;
   };
   tables: {
