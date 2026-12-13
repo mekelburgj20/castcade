@@ -1,0 +1,302 @@
+# Ghost match: play against a recorded game
+
+**Ruling:** ADR 0016 (2026-12-12). **Tracker:** WORK A19 (engine, package, UI), F44 (ArcAid).
+**Status:** design; nothing here has run. Every statement about the fork is from reading
+`C:\code\repos\castcade-vpx` at `castcade/i11-4-17-watch-start` (3adc312e) on 2026-12-12; line numbers are that
+branch's. "Unverified" marks what only a run can settle (§10).
+
+Player A plays a game alone while it is recorded. Player B later plays a match in which A is a recorded member, the
+**ghost**: B plays a ball; then B's own VPX shows A's recorded ball in 3D, with A's table sound and voice; then B plays
+again, to a result. A is not online.
+
+## 1. What a recording is, and is not
+
+The state stream is what a table looked like: ball positions, moving parts, and the property puts and calls the script
+made (lights, reels, a script-drawn DMD). It is not the game. So:
+
+- **No ball, turn or score is in it.** Messages are HELLO, KEYFRAME, FRAME, BYE only (`CastcadeWire.h:189-202`). Ball
+  ends and scores come from the companion's detector (`companion/src/witness/journal-detector.ts:38-43`).
+- **No ROM sound is in it**, and no external VPinMAME DMD window, backglass or PuP.
+- **A game cannot be resumed from it** (ADR 0016 decision 6).
+- **It replays only on the same table parts** (part count + name hash, checked in the HELLO) **and, by our own rule,
+  the same Castcade VPX build**: the physics state blob carries no version that a reader could branch on.
+
+## 2. The stream, as the companion must speak it
+
+All integers little endian. `varu` = unsigned LEB128 (7 bits a byte, at most 5 bytes). `blob` = `varu n` + n bytes;
+`str` = a blob of UTF-8 (`CastcadeWire.h:31-61`).
+
+**Framing** (`CastcadeWire.h:189-202`): `u32 length` (of everything after this field), `u8 type`, `u8 flags`, payload.
+`flags` bit 0: the payload is `u32 raw length` + a raw deflate stream (no zlib header; `node:zlib` `inflateRawSync`).
+The fork deflates payloads of 512 bytes or more when that is smaller. A length above 64 MiB closes the connection.
+Types: `HELLO 1`, `KEYFRAME 2`, `FRAME 3`, `BYE 4`.
+
+**HELLO payload** (`CastcadeStream.cpp:1667-1681`): `"CCST"`, `u16 version` (1), `u8 role` (1 play, 2 watch),
+`u32 partCount`, `u64 hash`, `str tableFile`, `str build`, `u8 features` (a player sends 1 = its frames carry its
+physics clock; a watcher sends 0; the byte may be absent from an old build). A player accepts a watcher whose version,
+role, part count and hash match (`CheckHello`, 1705-1725); table name and build are not compared.
+
+**FRAME and KEYFRAME payloads** (1631-1665) both begin `u64 stamp` (microseconds on the player's physics clock),
+`u32 seq`. One `seq` counter serves the whole session (every connection sees the same numbers); a watcher never
+checks it.
+
+**Order on a connection.** Both ends send HELLO. The player answers a valid watcher HELLO with one KEYFRAME built at
+that moment, then every FRAME (1750-1774). After its HELLO a watcher sends nothing but BYE. A watcher takes a KEYFRAME
+at any time (it resets and rebuilds: `ApplyKeyframe`, 2255-2272) but **drops the connection on a second HELLO**
+(2414-2418). A watcher places frames by their stamps against a clock offset it measures from arrivals
+(`CastcadeTimeline.h:490-496`): only the relative pace matters, and a frame sent early is not shown early.
+
+**The control line** between a fork in role `match` and its companion (`docs/design/state-stream-in-match.md` §3):
+`hello 1 <build> <partCount> <hash16> <streamPort>` gives the same part count and hash as the HELLO (3108-3109), and
+the loopback port the fork's player side listens on.
+
+**The fork's `.castrec` file** (`CastcadeWire.h:306-324`), which the companion writes and reads unchanged:
+
+```
+ 0  8 bytes  "CCSTREC" 0x1A              24  u64  duration, usec (0 until closed)
+ 8  u16      file format version (1)     32  u32  chunk count (0 until closed)
+10  u16      header size                 36  u32  table part count
+12  u16      stream protocol version     40  u64  table hash
+14  u16      reserved, 0                 48  u16 n + table file name; u16 n + build string
+16  u64      start, FILETIME UTC
+chunks: u64 usec since the first chunk, u32 n, n bytes = one framed message
+```
+
+A reader scans chunks and stops at the first incomplete one.
+
+## 3. Recording (A's PC)
+
+**3.1 Session.** A recording session is a lobby of one person. It already brings the panel page (the mic), the fork's
+control server and the fork started in role `match`; a table start the lobby refuses for want of a second player
+settles as the player's own game with the table unlocked (`companion/src/match/controller.ts:3366-3424`).
+
+**3.2 The recorder is a watcher of the player's own fork.** No fork change.
+
+- It connects to `127.0.0.1:<streamPort>` and sends a watcher HELLO (version 1, role 2, the part count and hash of the
+  control `hello`, the table's file name, a build string naming the companion, features 0).
+- It writes the player's HELLO, the KEYFRAME and every FRAME into one `.castrec` per game. **BYE is never stored.**
+- **Chunk times come from each message's own stamp** (the first u64 of the payload, inflated when flag bit 0 is set),
+  as `stamp − first stamp`, not from when Node read the socket.
+- **At each turn boundary** it opens a second connection, reads its HELLO (discarded) and KEYFRAME, notes the
+  KEYFRAME's `seq` = S, keeps FRAMEs from the old connection with `seq < S` (FRAME seq equal to S and above come from
+  the new one), then closes the old one. The file then holds `HELLO, KEYFRAME₀, FRAMEs…, KEYFRAME₁, FRAMEs…`: one
+  HELLO, a keyframe at the start of every turn, no gap.
+  Unverified: whether a KEYFRAME and the FRAME built in the same tick share a `seq`; the recorder must read both
+  and decide by test against a real fork (§10).
+- The socket is read in a worker thread (pattern: `companion/src/witness/journal-pipe.ts:194`,
+  `journal-pipe-worker.ts`), because the fork drops a peer that is 8 MiB behind and a file write must never wait on
+  the main thread.
+- The player-side fork builds frames only when a watcher or a recorder exists, so a recorded solo game pays a
+  per-frame capture cost a plain solo game does not. The fork's own recorder measured 22 to 42 µs a frame (WORK I11.7).
+
+**3.3 Turns.** A pure tracker turns detector events into `turnBegan`, `ballEnded {finalScore, shootAgain}` and
+`gameEnded`, with the match's own settle rule (a ball end waits for the next `current_scores` or 2 s:
+`controller.ts:478, 1457-1495`). A turn is one grant: a ball that ends with shoot-again is followed by another turn
+with the same ball number. The tracker also keeps the **score timeline**: `[ms since the turn began, score]` for each
+`current_scores` of the turn.
+
+The recorder has one input interface, `TurnSource` (§7), with two drivers: **solo** (detector events, version 1) and
+**match** (the controller's own grant and ball end, for Rally, A19.9).
+
+Version 1 records a one-player game on a table whose ball ends are read (`WitnessStatus.ballEnds`). A game with more
+than one player, or a table whose ball ends are not read, is refused in plain words before the recording starts.
+
+**3.4 Sound.** Two tracks, recorded in the panel page (`companion/src/media/panel-page.ts`) in its existing 48 kHz
+audio context, each into its own record-only `MediaStreamAudioDestinationNode`:
+
+- **Table**: fed by the table-sound worklet. The audio helper's tap is on only while this rig is up in a match
+  (`media/table-audio-policy.ts`), so `tableAudioPlan` gains a `recording` input that holds the tap on for the whole
+  recording.
+- **Voice**: fed by a source on the mic track, re-attached in `openMic` (the track is replaced on a device change).
+  Off unless the player turns it on; a visible "recording your voice" mark while it runs; removable before the
+  package is saved.
+
+Each is a `MediaRecorder` (`audio/webm;codecs=opus`; support is checked with `MediaRecorder.isTypeSupported` at page
+load, logged, and asserted in `--smoke`; unverified in the packaged Electron 44). One file per track for the whole
+game. The page reports, for each track, the wall-clock time its recorder started; the recorder reports the wall-clock
+time of the first stream chunk; the manifest stores the difference.
+
+## 4. The package (`.castghost`)
+
+A ustar archive, members stored as they are (the stream's large messages are already deflated; Opus is compressed).
+The tar header code of `companion/src/witness/log-bundle.ts` is reused; a streaming writer and a reader are new
+(`log-bundle.ts` builds in memory and has no reader). No new dependency.
+
+Members, in this order: `manifest.json`, `game.castrec`, `table.webm` (optional), `voice.webm` (optional).
+
+`manifest.json`:
+
+```jsonc
+{
+  "format": 1,
+  "ghostId": "<uuid>",
+  "recordedAt": "<ISO 8601 UTC>",
+  "player": { "displayName": "…", "publicKey": "<base64, the match key>" },
+  "table": {
+    "title": "…", "fileName": "….vpx", "fileHash": "<launch/table-hash.ts>",
+    "vpsGame": "…|null", "rom": "…|null",
+    "stream": { "protocol": 1, "partCount": 1175, "hash": "<16 hex>", "build": "<fork build string>" }
+  },
+  "ballsPerGame": 3,
+  "turns": [
+    { "ballNumber": 1, "shootAgain": false, "finalScore": 1234560,
+      "startUs": 0, "endUs": 93500000,          // chunk times in game.castrec; startUs is the turn's KEYFRAME
+      "scores": [[0, 0], [4210, 10000]] }       // [ms since startUs, score]
+  ],
+  "finalScore": 9876540,
+  "audio": { "table": { "file": "table.webm", "offsetMs": -120 }, "voice": { "file": "voice.webm", "offsetMs": -95 } },
+  "witness": { "scoreRef": "…|null" },
+  "members": { "game.castrec": { "bytes": 0, "sha256": "…" } },
+  "signature": "<signCanonical over the manifest without this field>"
+}
+```
+
+`offsetMs` is the track's start minus the stream's first chunk on the wall clock (negative: the track began first).
+The signature (`match/keys.ts` `signCanonical`) proves the manifest and the member hashes were made by the holder of
+`player.publicKey`. It does not prove who that is: B has no trust anchor for A's key until ArcAid holds device keys
+(`docs/arcaid-side-changes.md` §5-6).
+
+## 5. Playing against a ghost (B's PC)
+
+**5.1 Preflight**, before the lobby may start, each refusal in plain words: the package verifies (hashes, signature);
+B's fork has said `hello` and its part count and hash equal the manifest's; its build string equals the manifest's;
+the stream protocol version is one this companion speaks; the match's balls per game are the manifest's.
+
+**5.2 The ghost is a member.** A scripted `ClientMatch` (`companion/src/match/client.ts`), modelled on `fakeclient`'s
+`FakePlayer` (`fakeclient/src/lib.ts:98-501`), on a `MemoryBus` link (`match/transport.ts:259`) whose host end is one
+more part of the host's `CompositeTransport` (`match/transport-relay.ts:1373`; built in `main/match-host.ts` near 3475
+and 4036). It joins B's lobby with stance play, B's own table pick and its own key pair and player id. B is first in
+the order of play. Protocol 7 is unchanged.
+
+On its TURN_GRANT the ghost asks the replay to start turn *i* (its own turn counter, not the ball number), sends STATE
+along the turn's score timeline on the replay's clock, and when the replay reports the turn's end sends BALL_END with
+the recorded `finalScore` and `shootAgain`; after its last turn, GAME_OVER. It signs LOG_SIGN as any client does.
+
+**5.3 What a member that is not a peer must not cause** (each is an edit, §8):
+
+1. No voice, video or tunnel connection to it: filtered once, in `mediaPeersOf` (`main/match-host.ts:1402-1429`).
+2. No 45 s first-start wait for its 3D connection: its caps are given to the 3D machine when it is created.
+3. No 20-minute ball-end pause in a long recorded ball: `ballEndTimeoutMs` is set above the longest recorded turn.
+4. Never a host hand-over target; never AWAY (its link cannot drop).
+5. The lobby's member limit counts it; the lobby's rows name it as a ghost with the recorded player's name.
+
+**5.4 The replay.** A loopback listener in a worker thread. `Stream3dDeps.aim(peer)` (`match/stream3d.ts:312`; wired to
+`tunnel.watch` in `main/stream3d-host.ts:403`) returns the replay server's port for the ghost's id, so the fork is told
+`watch 127.0.0.1:<port>` as for any player.
+
+- On the fork's connection: read the watcher's HELLO; send the recorded HELLO, then the turn's KEYFRAME and FRAMEs,
+  each at `turn start time + (chunk time − startUs)`. **Never early.** Late by a few milliseconds is harmless (the
+  match's watch delay is 100 ms); a gap of 3 s makes the fork give up (`WATCH_STALL_USEC`), and the first KEYFRAME is
+  due within 4 s of the `watch` (`WATCH_FIRST_USEC`), so the turn's bytes are read and indexed before `aim` answers.
+- The recorded BYE does not exist (§3.2) and none is sent. At the turn's end the ghost's BALL_END moves the grant to
+  B; the existing machine then sends `play` and the fork puts B's game back. BALL_END is sent no sooner than the watch
+  delay after the last frame, so the last 100 ms are seen.
+- **Shoot-again**: the watch target does not change, so the connection stays open and the next turn begins with its
+  KEYFRAME on the same connection (no second HELLO).
+- **The replay position is the master clock** for the STATE scores and both sound tracks.
+- **Never a stuck turn.** If the fork never connects (no fork, 3D off), connects late, or the watch fails midway, the
+  replay's clock runs on regardless and the turn ends at its recorded length. B then sees the scoreboard, the score
+  and hears the sound ("radio" view).
+- **Skip** ends the turn now: stop sending, BALL_END. No pause in version 1.
+
+**5.5 Sound on B's side.** The page plays the two tracks through the existing `gains.table` and `gains.voice`, as
+`routeTableOf` and `routeVoice` do for a live peer (`panel-page.ts` ~3286, ~3494), started and stopped by the replay
+(turn start → seek to `startUs/1000 − offsetMs`, play; turn end → pause). B's own table is already muted while another
+player is up.
+
+## 6. Sending
+
+1. **A file** (version 1): Save ghost… on A's PC, Play a ghost… on B's (a file picker; a dropped file).
+2. **Through Arcaid** (F44, `docs/arcaid-side-changes.md` §28): a Throwdown, a bucket, signed links,
+   `castcade://ghost/<code>`.
+
+## 7. Modules and the interfaces between them
+
+New folder `companion/src/ghost/` (part of WORK section A's lane for this item). Pure unless marked I/O.
+
+| File | Holds |
+|---|---|
+| `stream-wire.ts` | `varu`, `blob`; `frameMessage`, a streaming `MessageSplitter` (bytes in, framed messages out); `inflatePayload`; `buildHello`, `parseHello`; `peekStampSeq(message)` |
+| `castrec.ts` | `CastrecWriter` (header, chunks, close fills duration and count), `readCastrecHeader`, `indexCastrec` (chunk offsets, times, types; stops at a partial chunk), `CastrecTurnReader` |
+| `turn-tracker.ts` | `GameEvent`s in, `TurnSource` events out, score timeline |
+| `recorder.ts` | the stitcher: connections' messages in, chunks out, rotation by `seq` |
+| `recorder-worker.ts` (I/O) | the sockets and the file |
+| `replay-scheduler.ts` | which chunk is due when, on `Clock` (`match/clock.ts`); turn start, end, skip |
+| `replay-server.ts` (I/O) | the loopback listener and the send loop, in a worker |
+| `ghost-player.ts` | the scripted `ClientMatch` |
+| `package.ts` | tar stream writer and reader, manifest type and checks, member hashes, signature |
+| `preflight.ts` | §5.1 |
+
+```ts
+/** What drives a recording: the solo detector (v1) or the match controller (Rally). */
+export interface TurnSource {
+  onTurnBegan(cb: (t: { ballNumber: number }) => void): () => void;
+  onScore(cb: (score: number) => void): () => void;
+  onBallEnded(cb: (b: { ballNumber: number; finalScore: number; shootAgain: boolean }) => void): () => void;
+  onGameEnded(cb: (g: { finalScore: number }) => void): () => void;
+}
+
+/** One recorded turn, as the manifest holds it. */
+export interface GhostTurn {
+  ballNumber: number; shootAgain: boolean; finalScore: number;
+  startUs: number; endUs: number; scores: [number, number][];
+}
+
+/** What the ghost player needs from a replay. The real one is the replay server; tests use a fake on ManualClock. */
+export interface GhostReplay {
+  /** Begin turn `index`. Resolves when the turn's clock has started (at once if no fork ever connects). */
+  startTurn(index: number): Promise<void>;
+  /** Milliseconds into the current turn, on the replay's clock. */
+  positionMs(): number;
+  /** Fires once per turn, at its recorded end or at a skip. */
+  onTurnEnded(cb: (index: number) => void): () => void;
+  skip(): void;
+  close(): void;
+}
+```
+
+## 8. Edits to existing files
+
+| File | Edit |
+|---|---|
+| `companion/src/main/stream3d-host.ts` | `forkFacts()` (build, part count, hash, stream port of the connected fork); `setLocalPeer(id, { port, caps })`, read by the `aim` dep and given to `machine.peerCaps` |
+| `companion/src/main/match-host.ts` | the ghost filtered in `mediaPeersOf`; the bus part added to the `CompositeTransport`; lobby options for a ghost (`ballEndTimeoutMs`, order of play); the recorder's lifecycle; the recording override in `syncTableAudio` |
+| `companion/src/media/table-audio-policy.ts` | a `recording` input to `tableAudioPlan` |
+| `companion/src/media/panel-page.ts` | the two record destinations and `MediaRecorder`s; ghost playback; their IPC channels |
+| `companion/src/witness/log-bundle.ts` | export the tar header builder |
+| `companion/renderer/**` | Match tab: Record a ghost, Save ghost…, Play a ghost…, the ghost's row, Skip |
+
+## 9. Build order and gates
+
+| Step | Work | Gate | Where |
+|---|---|---|---|
+| A19.1 | wire, castrec, turn tracker, package | unit tests | CI |
+| A19.2 | replay scheduler and server; a harness that serves a `.castrec` the fork recorded to a real fork in role `match` (pattern: `companion/scripts/match-stream-harness.ps1`) | `state watching` inside 4 s; a mid-connection KEYFRAME taken; `state playing` after `play`; the own game intact; 20 turns clean; send error under 20 ms | CI + dev PC |
+| A19.3 | recorder and worker | a TypeScript watcher accepted by a real fork; the stitched file plays in the fork's `castcade-replay.ps1` and in A19.2's server | CI + dev PC |
+| A19.4 | ghost player, host filters, 3D seams, preflight | a whole match to RESULT over `MemoryBus`, both signatures | CI |
+| A19.5 | sound: record and play | Opus asserted in `--smoke`; in step by ear | owner's rig |
+| A19.6 | Match tab, radio view, Skip, Save / Play a ghost | the whole flow in the headset on two tables | owner's rig |
+| A19.7 | [CHECK] a ghost sent to Krobs as a file | he plays it to a result | two PCs |
+| A19.9 | Rally | game 2 against the reply ghost | CI + rig |
+
+## 10. Not settled by reading
+
+- Whether a KEYFRAME shares its `seq` with the FRAME of the same tick (decides `<` or `≤` in the stitch).
+- The size of a KEYFRAME and what building one costs the player's render thread at a rotation.
+- B's own game held frozen for a recorded ball of ten minutes (measured only for short watches); a table script with
+  no `<Table>_Paused` handler leaves VPinMAME running meanwhile (a known limit of the match role).
+- `MediaRecorder` Opus in the packaged app; drift between the sound tracks and the stream over a long game.
+- Cross-build replay: `castcade/restart-and-score-bar` differs from this branch in state code. The preflight's equal
+  build rule is the guard.
+- `main/match-resume.ts` (the restart record) with a ghost in the lobby; what B's witness posts.
+
+## 11. After version 1 (WORK A19.9 onward)
+
+1. **Rally** (ruled 2026-12-12): the `TurnSource` driver from `MatchController`; B's voice kept during A's replayed
+   balls; Send it back.
+2. **Reactions and the match film**: the reply holds the whole match, both players' balls and voices in order.
+3. **Skip to the last 30 seconds, highlights**: a rotation every 30 s gives seek points; highlights from the biggest
+   jumps in the score timeline.
+4. **Open ghost**: one ghost, many challengers, pinned to an ArcAid room; a self-ghost of one's own best game.
+5. **Sealed taunts**: two short clips, one played if the challenger wins, one if they lose.
+6. **Ghosts in a lobby with other people**: a protocol flag, so everyone's PC knows a member is a ghost.

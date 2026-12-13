@@ -823,9 +823,49 @@ playing when each game began; `clock_offset` matters mostly as the switch in poi
 call never arrived. The cabinet (Arcaid Witness 1.2.0, ArcAid W131.5) reports after the fact, so it relies on `clock_offset` and sends no
 `player=`.
 
+## 28. A ghost challenge: a recorded game sent to a player (Castcade A19, ADR 0016; WORK F44)
+
+**Not built; not opened in ArcAid's tracker yet. Asked after Castcade's file version works on two PCs (A19.7).**
+
+Castcade records a player's whole game as one file, `.castghost` (a tar: a manifest, the table's state stream, the
+table sound and, when the player chose it, their voice; 30 to 120 MB a game; `docs/design/ghost-match.md` §4). Another
+player later plays a match against it with nobody else online. Version 1 passes the file by hand. This section is what
+makes it "challenge a friend" inside the two apps. Owner rulings 2026-12-12: the package lives in **a storage bucket,
+not on the ArcAid server**; the form on the server is **a Throwdown**, never a new entity (ADR 0002, ArcAid ADR 0018;
+ArcAid's own item A11 "Duels" is the same storage question).
+
+1. **The challenge is a Throwdown.** Created by the recording player's companion or from arcaid.app, for the game the
+   ghost was recorded on. The recorded game's score is the creator's score in it (it already posted as a Witness score;
+   the Throwdown takes that score, it is not sent twice). The challenger's score arrives as any Witness score.
+   "Challenge back" is the existing rematch. A window of up to 7 days exists today (`ThrowdownService`); a ghost
+   challenge wants up to 30.
+2. **A ghost attached to a Throwdown.** A row per package: Throwdown, owner (the device's canonical user), ghost id,
+   size, sha256, the manifest's table identity (title, VPS game, ROM, the stream's part count and hash, the Castcade
+   VPX build), state (`pending` → `ready` → `expired`), created and expiry times. The table identity is shown on the
+   Throwdown page so a challenger knows which table file and build they need before they download 100 MB.
+3. **The bytes go to a bucket, never through the app server.** An S3-style bucket (Cloudflare R2, Backblaze B2 or
+   Hetzner Object Storage; ArcAid's notes already name these for backups). Device-authed routes, the same token as
+   every `/api/witness/*` call:
+   - `POST /api/witness/ghosts` `{throwdown, ghostId, bytes, sha256, table…}` → an upload id and signed part URLs
+     (multipart, parts of 8 to 16 MiB, so no request nears Cloudflare's 100 s cut or a body limit);
+   - `POST /api/witness/ghosts/<id>/complete` → ArcAid completes the multipart upload and marks the row `ready`;
+   - `GET /api/witness/ghosts/<id>/download` → a short-lived signed GET URL, for a device whose user is on the
+     Throwdown (or anyone holding the code, for an open ghost: Castcade A19.12).
+   Limits ArcAid sets: bytes per package (suggest 300 MB), packages per user per day, a bucket lifecycle rule that
+   deletes at expiry. The companion verifies the sha256 and the manifest's signature after the download.
+4. **Getting there from a link.** The Throwdown page gains "Play in Castcade": `castcade://ghost/<throwdown code>`
+   (the join page pattern of §4a). The companion resolves the code to the ghost id through the download route.
+5. **Telling the challenged player.** "The link IS the notification" stays true for a challenge sent to nobody in
+   particular. For a challenge addressed to a friend (`@username`, the roster of §3): one notification through
+   `NotificationService` with a new opt-in type, the pattern of `WitnessPlayMoveService` (`notifyRequest`).
+6. **The player's voice.** The package may hold the recording player's voice. Deleting the Throwdown, the account or
+   unpairing the device deletes the bucket object; the Throwdown page says a voice track is inside.
+7. **Later (Castcade A19.9, A19.10):** the challenger's reply is itself a package (Rally), attached to the rematch.
+
 ## Not asked of ArcAid
 
-- No media, TURN or SFU on the ArcAid server (peer-hosted by ruling).
+- No media, TURN or SFU on the ArcAid server (peer-hosted by ruling). A ghost package (§28) is stored in a bucket and
+  moves over signed links; ArcAid keeps the record, never the bytes.
 - No subscription or paid-tier gate (none exists in ArcAid; the handoff doc's assumption was wrong).
 - No new "Challenge" entity, page or clock (ADR 0002 / ArcAid ADR 0018).
 - No change to the cabinet Witness app for Castcade.
