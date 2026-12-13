@@ -119,17 +119,29 @@ than one player, or a table whose ball ends are not read, is refused in plain wo
 **3.4 Sound.** Two tracks, recorded in the panel page (`companion/src/media/panel-page.ts`) in its existing 48 kHz
 audio context, each into its own record-only `MediaStreamAudioDestinationNode`:
 
-- **Table**: fed by the table-sound worklet. The audio helper's tap is on only while this rig is up in a match
-  (`media/table-audio-policy.ts`), so `tableAudioPlan` gains a `recording` input that holds the tap on for the whole
-  recording.
-- **Voice**: fed by a source on the mic track, re-attached in `openMic` (the track is replaced on a device change).
-  Off unless the player turns it on; a visible "recording your voice" mark while it runs; removable before the
-  package is saved.
+- **Table** (96 kbit/s, stereo): fed by the table-sound worklet. The audio helper's tap is on only while this rig is
+  up in a match (`media/table-audio-policy.ts`), so `tableAudioPlan` has a `recording` input (`recordMine` in the
+  plan, `tapWanted`) that holds the tap on for the whole recording. The tap is a passive loopback: nothing the player
+  hears is muted or changed. In a lobby of one the page had a microphone and no table track (the worklet was made
+  per connection, and frames were dropped unless sent to a peer): a take starts the worklet itself, and the frames
+  pass while a recording runs (`TableAudioFlags.record`).
+- **Voice** (32 kbit/s, mono): fed by a source on the mic track, re-attached in `openMic` (the track is replaced on a
+  device change). Off unless the player ticks "Record my voice too" (remembered, `ghostRecordVoice` in
+  `media-settings.ts`); the mark "Recording your voice" while it runs; a muted microphone records silence; "Save
+  without my voice…" leaves it out of the package. The voice files exist only in the pending folder and in a package
+  saved with them.
 
-Each is a `MediaRecorder` (`audio/webm;codecs=opus`; support is checked with `MediaRecorder.isTypeSupported` at page
-load, logged, and asserted in `--smoke`; unverified in the packaged Electron 44). One file per track for the whole
-game. The page reports, for each track, the wall-clock time its recorder started; the recorder reports the wall-clock
-time of the first stream chunk; the manifest stores the difference.
+Each is a `MediaRecorder` (`audio/webm;codecs=opus`, a piece a second, written to disk as it arrives). Support is
+asked with `MediaRecorder.isTypeSupported` at page load and logged once; `--smoke` asks the same of a hidden page
+and prints `ghost-sound ok|FAILED|unknown` (not yet run in the packaged Electron 44). A PC that cannot record makes
+the ghost without sound and says so on the card; a sound failure never fails a ghost.
+
+**One file per turn and track** (`table-01.webm`, `voice-01.webm`, …): `ghost-host.ts` starts a take with the
+recording and a new one at every turn boundary (the page stops the take before in the same step), so no file is
+ever sought into and no drift builds up over a game. The page reports, for each track of a take, the wall-clock time
+its recorder started; the recorder reports the wall-clock time of the first stream chunk; the manifest stores, per
+turn, the difference to the turn's KEYFRAME (§4). The files of a turn that began and got no ball end are deleted with
+the turn. About 0.96 MB a minute with the voice, 0.72 MB without.
 
 ## 4. The package (`.castghost`)
 
@@ -137,7 +149,8 @@ A ustar archive, members stored as they are (the stream's large messages are alr
 The tar header code of `companion/src/witness/log-bundle.ts` is reused; a streaming writer and a reader are new
 (`log-bundle.ts` builds in memory and has no reader). No new dependency.
 
-Members, in this order: `manifest.json`, `game.castrec`, `table.webm` (optional), `voice.webm` (optional).
+Members, in this order: `manifest.json`, `game.castrec`, then for each turn that has them `table-NN.webm` and
+`voice-NN.webm` (NN is the turn's number from 01; both optional, turn by turn).
 
 `manifest.json`:
 
@@ -159,14 +172,21 @@ Members, in this order: `manifest.json`, `game.castrec`, `table.webm` (optional)
       "scores": [[0, 0], [4210, 10000]] }       // [ms since startUs, score]
   ],
   "finalScore": 9876540,
-  "audio": { "table": { "file": "table.webm", "offsetMs": -120 }, "voice": { "file": "voice.webm", "offsetMs": -95 } },
+  "audio": {                                    // a list per track, as long as "turns"; null: that turn is silent
+    "table": [{ "file": "table-01.webm", "offsetMs": -40 }, null],
+    "voice": [{ "file": "voice-01.webm", "offsetMs": -37 }, null]   // the key is absent when the track was not recorded
+  },
   "witness": { "scoreRef": "…|null" },
   "members": { "game.castrec": { "bytes": 0, "sha256": "…" } },
   "signature": "<signCanonical over the manifest without this field>"
 }
 ```
 
-`offsetMs` is the track's start minus the stream's first chunk on the wall clock (negative: the track began first).
+`offsetMs` is the wall-clock time the file's recorder started minus the wall-clock time of the turn's KEYFRAME (the
+stream's first chunk on the wall clock plus `startUs / 1000`); negative: the sound began first (`ghostOffsetMs`,
+`media/ghost-sound.ts`). The format number stays 1. The reader refuses a list that is not as long as `turns`, an
+entry whose file is not the turn's own name, a file named and not listed, and a sound file listed that no turn
+plays; more than 200 turns is refused.
 The signature (`match/keys.ts` `signCanonical`) proves the manifest and the member hashes were made by the holder of
 `player.publicKey`. It does not prove who that is: B has no trust anchor for A's key until ArcAid holds device keys
 (`docs/arcaid-side-changes.md` §5-6).
@@ -236,10 +256,24 @@ the recorded `finalScore` and `shootAgain`; after its last turn, GAME_OVER. It s
   and hears the sound ("radio" view).
 - **Skip** ends the turn now: stop sending, BALL_END. No pause in version 1.
 
-**5.5 Sound on B's side.** The page plays the two tracks through the existing `gains.table` and `gains.voice`, as
-`routeTableOf` and `routeVoice` do for a live peer (`panel-page.ts` ~3286, ~3494), started and stopped by the replay
-(turn start → seek to `startUs/1000 − offsetMs`, play; turn end → pause). B's own table is already muted while another
-player is up.
+**5.5 Sound on B's side.** At a turn's start `ghost-host.ts` reads the turn's two members out of the checked package
+(by offset, no temporary file, no listener) and sends their bytes to the panel page with the turn's clock
+(`positionMs()` and the wall-clock time it was read). The page plays each from a Blob URL through an element of its
+own, a fade, and the existing `gains.table` or `gains.voice` (so the volume keys and "hear the other table" apply as
+for a live peer). Where a file must stand, with P the turn's clock:
+
+```
+the picture on screen at P is the recorded moment P − watchDelayMs      (the fork's 100 ms watch delay)
+file time f holds the recorded moment offsetMs + f − lagMs              (what a recorder got was already lagMs old)
+so f = P − watchDelayMs − offsetMs + lagMs                              (ghostFilePos; lag: table 60 ms, voice 30 ms)
+```
+
+A negative f is waited out; past 250 ms the file starts inside; then every 250 ms the file is held against the
+turn's clock: within 30 ms nothing, further off 5 % faster or slower, past 750 ms put in place (`ghostStartPlan`,
+`ghostSyncStep`; the numbers are `GHOST_SOUND`). The two lags are estimates, not measured. At the turn's end and at
+Skip the sound fades over 60 ms and stops. A turn with no file plays silently; a ghost with no sound says so in its
+summary ("with a voice track" / "no voice track"). B's own table is already muted while another player is up, and
+the sound plays in the radio view as well.
 
 ## 6. Sending
 
@@ -302,7 +336,10 @@ export interface GhostReplay {
 | `companion/src/main/stream3d-host.ts` | `forkFacts()` (build, part count, hash, stream port of the connected fork); `setLocalPeer(id, { port, caps })`, read by the `aim` dep and given to `machine.peerCaps` |
 | `companion/src/main/match-host.ts` | the ghost filtered in `mediaPeersOf`; the bus part added to the `CompositeTransport`; lobby options for a ghost (`ballEndTimeoutMs`, order of play); the recorder's lifecycle; the recording override in `syncTableAudio` |
 | `companion/src/media/table-audio-policy.ts` | a `recording` input to `tableAudioPlan` |
-| `companion/src/media/panel-page.ts` | the two record destinations and `MediaRecorder`s; ghost playback; their IPC channels |
+| `companion/src/media/ghost-sound.ts` (new) | the numbers, the offset and file-position arithmetic, the port main records and plays through |
+| `companion/src/media/panel-page.ts` | the two record destinations and `MediaRecorder`s; ghost playback; their IPC channels; the radio view (no stage while a recorded player is up) |
+| `companion/src/media/rtc-host.ts` | `ghostSound` (the port), the `record` flag of the table sound |
+| `companion/src/match/match-menu.ts` | "Skip this recorded ball" while a ghost is up |
 | `companion/src/witness/log-bundle.ts` | export the tar header builder |
 | `companion/renderer/**` | Match tab: Record a ghost, Save ghost…, Play a ghost…, the ghost's row, Skip |
 
@@ -351,7 +388,9 @@ Not run: a ROM table, a headset, a recording whose HELLO has the physics-stamps 
 - The size of a KEYFRAME and what building one costs the player's render thread at a rotation.
 - B's own game held frozen for a recorded ball of ten minutes (measured only for short watches); a table script with
   no `<Table>_Paused` handler leaves VPinMAME running meanwhile (a known limit of the match role).
-- `MediaRecorder` Opus in the packaged app; drift between the sound tracks and the stream over a long game.
+- `MediaRecorder` Opus in the packaged app (`--smoke` prints `ghost-sound …`; the release workflow does not read the
+  line yet). The two lags of §5.5 (table 60 ms, voice 30 ms) are estimates: in step by ear is A19.5's gate. A file a
+  turn long cannot drift over a game; within a ball of ten minutes the sync step holds it.
 - Cross-build replay: `castcade/restart-and-score-bar` differs from this branch in state code. The preflight's equal
   build rule is the guard.
 - `main/match-resume.ts` (the restart record) with a ghost in the lobby; what B's witness posts.
