@@ -353,6 +353,29 @@ export interface MatchStatus {
   resume: { code: string; role: 'host' | 'client'; names: string[]; auto: boolean; match: boolean; lost: boolean } | null;
 }
 
+/**
+ * Ghost match (docs/design/ghost-match.md §5.3): the "radio" view. The headset would be put in theater for the player
+ * who is up, that player lives inside this process (a ghost: no picture comes from them), and this PC's VPX is not
+ * showing them in 3D: the panel is shown instead of a theater with nothing in it.
+ */
+export function radioView(turn: VrViewMode, in3d: boolean, upIsLocal: boolean): boolean {
+  return turn === 'theater' && !in3d && upIsLocal;
+}
+
+/** Ghost match (ADR 0016): what `MatchHost.hostLocal` is given. */
+export interface LocalLobbyOptions {
+  displayName: string;
+  /** The recorded game's balls (1 to 10). */
+  ballsPerGame: number;
+  /** How long the lobby's PC waits for a ball end before it asks: longer than the recording's longest turn. */
+  ballEndTimeoutMs: number;
+  /** This PC's end of the link the member inside this process joins over; `localId` is this PC's player id. */
+  link(localId: string): Transport;
+}
+
+/** Ghost match: a lobby opened by `hostLocal` plays a recording made on one table: said to any pick. */
+export const LOCAL_LOBBY_TABLE_FIXED = 'A ghost is played on the table it was recorded on: this lobby\'s table cannot be changed. Close the lobby to play another table.';
+
 /** The step 9 last pass: what the lobby's PC made of one pick of its table (`MatchHost.pickTable`). */
 export type PickAnswer = { kind: 'taken'; status: MatchStatus } | { kind: 'refused'; sentence: string } | { kind: 'none' };
 /** How long a joined PC waits for the lobby PC's answer to its pick when the caller names no wait. */
@@ -560,10 +583,25 @@ export interface MatchHost {
   forgetResume(): MatchStatus;
   /**
    * Ghost match (ADR 0016, docs/design/ghost-match.md §5.3): the members of the lobby that live inside this process
-   * (a ghost), the whole list. No video and no state stream connection is opened to them (`mediaPeersOf`). Set before
-   * such a member joins; nobody calls it yet.
+   * (a ghost), the whole list. No voice, no video and no state stream connection is opened to them (`mediaPeersOf`,
+   * `remoteVoice`). Set before such a member joins (`main/ghost-host.ts`).
    */
   setLocalMembers(ids: readonly string[]): void;
+  /**
+   * Ghost match (§5, A19.6): open a lobby of this PC alone, for a member inside this process. No listener, no room
+   * at ArcAid, no invite, no router mapping, no video mesh and no restart record: the one way in is `link`, this
+   * PC's own end of a link inside the process (`MemoryBus.transport(localId)`). Two places (this PC and the ghost);
+   * anybody else is refused as a full lobby is. `ballsPerGame` is the recording's and is not kept as a setting;
+   * `ballEndTimeoutMs` is `ghostLobbyOptions`'. The lobby's table cannot be changed (`pickTable` says so).
+   */
+  hostLocal(o: LocalLobbyOptions): Promise<MatchStatus>;
+  /** Ghost match: the lobby this PC is in was opened by `hostLocal`. */
+  isLocalLobby(): boolean;
+  /**
+   * Ghost match (§5.4): the panel's and the Match tab's line while a member inside this process is up ("Krobs'
+   * recorded ball 2"); null takes it back. Only a line this call put up is taken down by it.
+   */
+  setLocalLine(line: string | null): void;
   /**
    * On quit: leave any match and close the cue window. A15: `keepForRestart` (Castcade restarts to install an update):
    * a started match is not left; it is closed here and rejoined at the next start.
@@ -922,6 +960,10 @@ interface Active {
   mediaPeers?: Set<string>;
   /** A17 step 7: members whose video and state stream connections wait for the end of the ball in play (`mediaPeersOf`). */
   mediaWaiting?: Set<string>;
+  /** Ghost match: a lobby of this PC alone (`hostLocal`): never in the restart record, no video mesh, its table fixed. */
+  local?: true;
+  /** Ghost match: the line `setLocalLine` put on the panel, to take down no other. */
+  localLine?: string | null;
 }
 
 /** D2.9: the saved TURN relay as the Match tab sees it: never the credential itself. */
@@ -1451,10 +1493,13 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     // I11.4.2 (§4.3): while this PC's VPX shows the player up on its own table there is no theater picture: nothing
     // over the table (the corner scoreboard stays: `syncScoreboard`). The panel (the setting, the menu) is untouched.
     const in3d = turn === 'theater' && (a.stream?.showing3d() ?? false);
-    const mode: VrViewMode = in3d ? 'hidden' : turn;
+    // Ghost match (§5.3): a member inside this process sends no picture. While they are up and this PC's VPX does not
+    // show them in 3D, the headset gets the panel (the scoreboard: a ball on the radio), never an empty theater.
+    const radio = radioView(turn, in3d, p.playerUp !== null && localMembers.has(p.playerUp));
+    const mode: VrViewMode = in3d ? 'hidden' : radio ? 'panel' : turn;
     if (a.vrMode?.mode === mode && a.vrMode.to === to) return;
     a.vrMode = { mode, to };
-    log.info(`match: headset mode ${mode}${in3d ? ' (the player up is on this table in 3D: no theater picture)' : ''}`);
+    log.info(`match: headset mode ${mode}${in3d ? ' (the player up is on this table in 3D: no theater picture)' : radio ? ' (a recorded ball that is not shown in 3D: the scoreboard, no picture)' : ''}`);
     to.setMode(mode);
   };
   /**
@@ -2040,7 +2085,8 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
   const followLog = (a: Active): void => {
     const me = a.engine.localId;
     if (a.heartbeat) clearInterval(a.heartbeat);
-    a.recordOff = false;
+    // Ghost match: a lobby of this PC alone is never in the restart record (its other member is not a PC that waits).
+    a.recordOff = a.local === true;
     a.engine.session.onCommit = (entry) => {
       if (active !== a) return;
       const m = entry.message;
@@ -2430,6 +2476,34 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     controller.setLocalMidnightMode(mode);
   };
 
+  /**
+   * Ghost match (docs/design/ghost-match.md §5.3): the media layer as the controller is given it. The controller
+   * wants a voice connection with every member; one that lives inside this process (`localMembers`) has no PC to
+   * hold it with, so the panel page is never told of them: an `addPeer` for such a member is dropped here, and a
+   * `removePeer` goes on only for a peer that was added. Everything else is the media layer itself.
+   */
+  const remoteVoice = (media: MatchMedia): MatchMedia => {
+    const added = new Set<string>();
+    return new Proxy(media, {
+      get(target, prop) {
+        if (prop === 'addPeer') {
+          return (id: string): void => {
+            if (localMembers.has(id)) return;
+            added.add(id);
+            target.addPeer(id);
+          };
+        }
+        if (prop === 'removePeer') {
+          return (id: string): void => {
+            if (added.delete(id) || !localMembers.has(id)) target.removePeer(id);
+          };
+        }
+        const v: unknown = Reflect.get(target, prop, target);
+        return typeof v === 'function' ? (v as (...args: unknown[]) => unknown).bind(target) : v;
+      },
+    });
+  };
+
   const makeController = (engine: HostMatch | ClientMatch, ballsPerGame?: number, resumed = false, owedTableEnds: readonly number[] = []): MatchController => {
     // D10.3: the match signalling split by channel: the panel page's mesh gets `rtc`, the native video mesh `video`.
     const sig = opts.signalling?.(engine, engine.localId);
@@ -2439,7 +2513,7 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       localId: engine.localId,
       lock,
       cue: { play: (k) => cue.play(k) },
-      media: opts.media,
+      media: opts.media ? remoteVoice(opts.media) : undefined,
       signalling: split?.rtc,
       now: () => Date.now(),
       setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -2520,7 +2594,8 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
    */
   const openVideo = (a: Active): void => {
     const nv = opts.nativeVideo;
-    if (!nv || a.video || videoPath() !== 'native') return;
+    // Ghost match: a lobby of this PC alone has nobody to send a picture to or get one from: no helper, no mesh.
+    if (!nv || a.video || a.local || videoPath() !== 'native') return;
     const side = videoSides.get(a.controller);
     if (!side) return;
     nv.helper.start();
@@ -3570,6 +3645,80 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     });
 
   /**
+   * Ghost match (ADR 0016, docs/design/ghost-match.md §5; `MatchHost.hostLocal`): a lobby of this PC alone. What
+   * `host` does without everything that reaches another PC: no connection to ArcAid, no address lookup, no listener,
+   * no invite, no router mapping. The engine is the lobby's own (`lobbyHost`), with two places and the recording's
+   * ball-end wait; `a.local` keeps it out of the restart record and without a video mesh. Nothing is saved to
+   * match.json: the name and the balls per game are this lobby's, not the next one's.
+   */
+  const hostLocal = (o: LocalLobbyOptions): Promise<MatchStatus> =>
+    guard(async () => {
+      if (active) return fail(new Error('Leave the lobby you are in first'));
+      forget('another lobby is opened');
+      await endBench('a match is hosted');
+      lastError = null;
+      const ballsPerGame = Math.round(o.ballsPerGame);
+      if (!(ballsPerGame >= 1 && ballsPerGame <= 10)) return fail(new Error('A game has 1 to 10 balls'));
+      const name = cleanName(o.displayName) ?? defaultName();
+      const me = playerId();
+      const rig = await decide();
+      const code = newMatchCode();
+      const transport = new CompositeTransport([o.link(me)]);
+      const ws = witness.status();
+      const game = gameFingerprintFrom(ws, RECIPE_VERSION);
+      const ballEnds = ballEndsFrom(ws).ready;
+      const engine = lobbyHost(transport, code, ballsPerGame, participant(me, name, rig.rig), game, ballEnds, 1, null, { ballEndTimeoutMs: o.ballEndTimeoutMs });
+      const controller = makeController(engine, ballsPerGame);
+      const a: Active = {
+        role: 'host',
+        transport,
+        ws: null,
+        via: 'direct',
+        where: null,
+        relay: null,
+        relayWanted: false,
+        relayNote: null,
+        directInvite: null,
+        portMapping: null,
+        mapping: null,
+        renewTimer: null,
+        engine,
+        controller,
+        code,
+        port: null,
+        invite: null,
+        ipSource: null,
+        overlay: null,
+        vrMode: null,
+        ...rigOf(rig),
+        witnessRig: rigFrom(witness.status()),
+        switching: false,
+        sent: { rig: rig.rig, game, ballEnds },
+        lobbyKey: lobbyKey(ws),
+        refreshing: false,
+        refreshAgain: false,
+        endTimer: null,
+        offs: [],
+        video: null,
+        theater: THEATER_ON_RING,
+        theaterTimer: null,
+        ...tracking(null, null),
+        local: true,
+      };
+      a.offs.push(transport.onError((err, peer) => log.warn(`match: link ${peer ?? '(new)'}: ${err.message}`)));
+      watchLobby(a, engine);
+      watchPlayers(a, engine);
+      active = a;
+      followLog(a);
+      await openPanel(a);
+      log.info(`match: the lobby ${code} is open on this PC alone, for a recorded game (${ballsPerGame} balls a game); it has no invite and nobody can join it`);
+      // The table may have loaded meanwhile (A6, 2026-10-31).
+      checkLobby(a, witness.status());
+      emit();
+      return status();
+    });
+
+  /**
    * A17 step 7: the engine of a lobby's PC. `matchId` is the lobby's code (each match gets `<code>-<n>`, counted from
    * `firstMatch`); `hostGame` is this PC's own table (the lobby's table is the pick: with none made at Open lobby,
    * the first table this PC has open, which in step 7 is the one way to pick; changing it is step 10). The session's
@@ -3585,6 +3734,8 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     firstMatch: number,
     /** A17 step 8: the lobby as it was saved, with the open match's log: the engine is the same lobby again. */
     restore: { lobby: SavedLobbyPart; log: MatchLog } | null = null,
+    /** Ghost match (`hostLocal`): two places, and the ball-end wait of the recording's longest turn. */
+    local: { ballEndTimeoutMs: number } | null = null,
   ): HostMatch => {
     // A17 step 8: the counters this PC must not fall behind across a restart are written into the record before a
     // number above the last one written counts (`SeqGuard`); after a restart they begin where the record says.
@@ -3615,7 +3766,8 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
         disconnectGraceMs: opts.disconnectGraceMs,
         // The review of PR 136: a member who was away when this PC's ArcAid connection came back is given the time
         // its own schedule of asks needs (`LOBBY_REJOIN`) before a clock counts against them.
-        lobby: { stance: settings.stance, firstMatch, stillSeen, returnAllowMs: LOBBY_RETURN_ALLOW_MS, ...(opts.lobby ?? {}) },
+        lobby: { stance: settings.stance, firstMatch, stillSeen, returnAllowMs: LOBBY_RETURN_ALLOW_MS, ...(opts.lobby ?? {}), ...(local ? { size: 2 } : {}) },
+        ...(local ? { ballEndTimeoutMs: local.ballEndTimeoutMs } : {}),
     };
     return restore ? HostMatch.restoreLobby(restore.lobby, options, session) : new HostMatch(options, session);
   };
@@ -4638,6 +4790,19 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     },
     setLocalMembers(ids) {
       localMembers.set(ids);
+      // Whoever is up may have become, or stopped being, a member inside this process: the headset and the stream look again.
+      if (active) emit();
+    },
+    hostLocal,
+    isLocalLobby: () => active?.local === true,
+    setLocalLine(line) {
+      const a = active;
+      const was = a?.localLine ?? null;
+      if (!a || was === line) return;
+      // Kept first: the panel's change comes back here through the status before `setMessage` returns.
+      a.localLine = line;
+      // Only a line this call put up is taken down: the panel may hold another word by now (a notice, the click hint).
+      if (line !== null || a.controller.status().panel.message === was) a.controller.setMessage(line);
     },
     forgetResume() {
       const rec = pendingResume;
@@ -4863,6 +5028,8 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       const a = active;
       const l = a?.controller.status().lobby ?? null;
       if (!a || !l) return { kind: 'refused', sentence: 'You are not in a lobby.' };
+      // Ghost match: the recording replays on one table only.
+      if (a.local) return { kind: 'refused', sentence: LOCAL_LOBBY_TABLE_FIXED };
       if (l.hostAway) return { kind: 'refused', sentence: LOBBY_PC_AWAY };
       // What the lobby's PC would answer, said at once on this PC too.
       if (l.table.off !== null) return { kind: 'refused', sentence: l.table.off };
