@@ -221,7 +221,15 @@ the recorded `finalScore` and `shootAgain`; after its last turn, GAME_OVER. It s
   B; the existing machine then sends `play` and the fork puts B's game back. BALL_END is sent no sooner than the watch
   delay after the last frame, so the last 100 ms are seen.
 - **Shoot-again**: the watch target does not change, so the connection stays open and the next turn begins with its
-  KEYFRAME on the same connection (no second HELLO).
+  KEYFRAME on the same connection (no second HELLO). A turn that follows the one before it in the recording within
+  1 s, on the connection that got that whole turn, keeps its clock running on (`followOnMs`).
+- **A watcher that connects late or again** gets the HELLO, the turn's KEYFRAME and every FRAME already due in one
+  burst, then the rest at pace. No frame is skipped, because frames carry the script's calls as changes: a dropped
+  frame leaves a lamp wrong for the rest of the turn. The burst does not upset the watcher's clock: its offset is the
+  smallest `arrival − stamp` of the last 300 frames, cleared at a HELLO, and burst frames only give larger samples.
+  Past 30 s late (`catchUpLimitMs`) the watcher gets the HELLO only and sits the turn out.
+- **The turn's end is reported 100 ms after its recorded length** (`DEFAULT_END_HOLD_MS`, the fork's watch delay), so
+  the last frames are seen before `play`.
 - **The replay position is the master clock** for the STATE scores and both sound tracks.
 - **Never a stuck turn.** If the fork never connects (no fork, 3D off), connects late, or the watch fails midway, the
   replay's clock runs on regardless and the turn ends at its recorded length. B then sees the scoreboard, the score
@@ -310,6 +318,28 @@ export interface GhostReplay {
 | A19.6 | Match tab, radio view, Skip, Save / Play a ghost | the whole flow in the headset on two tables | owner's rig |
 | A19.7 | [CHECK] a ghost sent to Krobs as a file | he plays it to a result | two PCs |
 | A19.9 | Rally | game 2 against the reply ghost | CI + rig |
+
+### 9.1 Measured: the replay against a real fork (A19.2, 2026-12-12, one PC, Nudge Test table, no headset)
+
+`companion/scripts/ghost-replay-harness.ps1` (plain Node, one real fork in role `match`, ports 48300-48399). Fork
+builds `10.8.0.9999.unknown` (castcade-vpx-wt-handoff) and `castcade-9e78aef`; a recording made by the first replays
+cleanly in the second.
+
+| Gate | Result |
+|---|---|
+| `state watching` after `watch` (limit 4 s) | 20 of 20 turns; 43 to 76 ms, median 61 ms |
+| A KEYFRAME on an open connection | taken, no `state failed`: the same turn again, and a second turn that follows on |
+| `state playing` after `play` | 20 of 20; 1 to 17 ms |
+| Send lateness (limit 20 ms) | worst 16.5 ms over 18,480 frames, mean 7.8 ms: Node's 15.6 ms timer tick, no spinning |
+| The fork's own log | starved 0, gaps 0, failed calls 0, its own physics identical after 20 watches |
+
+Also run: a whole recording as one 62.5 s turn (9,697 frames, starved 0); a watcher 2 s and 10 s late (317 and 1,510
+frames at once, `state watching` about 50 ms later, starved 0); a second `watch` mid-turn (reconnect, 641 frames at
+once, no failure); Skip mid-turn (`state playing` 16 ms after `play`); a turn that ends with no `play`
+(`state failed stalled` 3,014 ms after the last frame: the 3 s limit, confirmed). A second turn that follows on showed
+starved 2: the 100 ms end hold plus the round trip is just over the fork's 100 ms buffer.
+
+Not run: a ROM table, a headset, a recording whose HELLO has the physics-stamps bit.
 
 ## 10. Not settled by reading
 
