@@ -25,9 +25,16 @@
 
   -ClosePid <pid>: used by the harness itself: posts WM_CLOSE to that process's player window and exits.
 
+  -Harness <file.mjs>: another harness beside this file that keeps the same rules, run in place of
+  ghost-replay-harness.mjs with the same surroundings (A19.3: ghost-record-harness.mjs, the recorder against the real
+  fork; give it -Ports 48400-48499 and its own -Root). -Ports: the loopback ports that harness needs free, checked
+  before anything starts. -WatchExe: a second fork build the harness starts (as --watch-exe); its folder is listed
+  before and after like -Exe's.
+
 .EXAMPLE
   pwsh -NoProfile -File companion\scripts\ghost-replay-harness.ps1
   pwsh -NoProfile -File companion\scripts\ghost-replay-harness.ps1 -Only turns,again -Turns 20 -TurnMs 6000
+  pwsh -NoProfile -File companion\scripts\ghost-replay-harness.ps1 -Harness ghost-record-harness.mjs -Ports 48400-48499 -Root C:\code\repos\castcade-vpx-deps\run\ghost-record -Only record,bye,kill,baseline,replay,list -Turns 8
 #>
 [CmdletBinding()]
 param(
@@ -43,7 +50,10 @@ param(
     [int]$TurnMs = 6000,
     [string]$Root = 'C:\code\repos\castcade-vpx-deps\run\ghost-replay',
     [string]$CanonicalTypeLib = 'C:\code\repos\castcade-vpx-deps\run\regbackup\hkcu-typelib-before.reg',
-    [string]$Label = 'run'
+    [string]$Label = 'run',
+    [string]$Harness = 'ghost-replay-harness.mjs',
+    [string]$Ports = '48301,48310-48329,48350-48389',
+    [string]$WatchExe = ''
 )
 $ErrorActionPreference = 'Stop'
 # `pwsh -File x.ps1 -Only a,b` hands over ONE string "a,b", not two (only -Command splits it): the list is split here.
@@ -102,16 +112,21 @@ if ($ClosePid -gt 0) {
 
 # ---------------------------------------------------------------- preconditions
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Harness = Join-Path $Here 'ghost-replay-harness.mjs'
+if (-not [IO.Path]::IsPathRooted($Harness)) { $Harness = Join-Path $Here $Harness }
+$HarnessName = [IO.Path]::GetFileNameWithoutExtension($Harness)
 $Companion = Split-Path -Parent $Here
 function Fail([string]$m) { Write-Host "ghost-replay-harness.ps1: $m"; exit 1 }
 if (-not $Fixture) { $Fixture = Join-Path (Split-Path -Parent $Companion) 'fixtures\ghost\nudge-test.castrec' }
 $NodeExe = (Get-Command $Node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
 if (-not $NodeExe) { Fail "node was not found ($Node)" }
-foreach ($f in @($Exe, $Template, $Harness, $Table, $Recording, $Fixture, $CanonicalTypeLib)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { Fail "missing file: $f" } }
-if ((Split-Path -Leaf $Exe) -match '^VPinballX') { Fail 'the fork must run under a name that does not start with VPinballX (the installed Castcade would take the instances for games)' }
-foreach ($f in @('dist\main\stream3d-host.js', 'dist\ghost\replay.js', 'dist\ghost\replay-worker.js', 'dist\ghost\replay-server.js')) { if (-not (Test-Path -LiteralPath (Join-Path $Companion $f))) { Fail "the companion is not built ($f): run 'npm run build' in the repo first" } }
-foreach ($port in @(48301) + (48310..48329) + (48350..48389)) {
+$Exes = @($Exe); if ($WatchExe) { $Exes += $WatchExe }
+foreach ($f in @($Exes) + @($Template, $Harness, $Table, $Recording, $Fixture, $CanonicalTypeLib)) { if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { Fail "missing file: $f" } }
+foreach ($f in $Exes) { if ((Split-Path -Leaf $f) -match '^VPinballX') { Fail 'the fork must run under a name that does not start with VPinballX (the installed Castcade would take the instances for games)' } }
+foreach ($f in @('dist\main\stream3d-host.js', 'dist\ghost\replay.js', 'dist\ghost\replay-worker.js', 'dist\ghost\replay-server.js', 'dist\ghost\recorder-host.js', 'dist\ghost\recorder-worker.js')) { if (-not (Test-Path -LiteralPath (Join-Path $Companion $f))) { Fail "the companion is not built ($f): run 'npm run build' in the repo first" } }
+# "48301,48310-48329": single ports and ranges, every one inside the harnesses' 48200-48499.
+$PortList = @(foreach ($part in ($Ports -split ',')) { $ab = @($part.Trim() -split '-' | ForEach-Object { [int]$_ }); if ($ab.Count -eq 2) { $ab[0]..$ab[1] } else { $ab[0] } })
+foreach ($port in $PortList) { if ($port -lt 48200 -or $port -gt 48499) { Fail "port $port is outside 48200-48499" } }
+foreach ($port in $PortList) {
     $l = $null
     try { $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $port); $l.Start(); $l.Stop() }
     catch { Fail "port $port is not free on 127.0.0.1 ($($_.Exception.Message))" }
@@ -177,8 +192,9 @@ function Restore-Bam {
     return $true
 }
 # What is in the fork's folder, and what the installed Castcade remembers as its VPX: looked at before and after.
-$ExeDir = Split-Path -Parent $Exe
-function Get-ExeDirList { @(Get-ChildItem -LiteralPath $ExeDir -File -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { '{0}|{1}|{2:o}' -f $_.Name, $_.Length, $_.LastWriteTimeUtc }) }
+$ExeDirs = @($Exes | ForEach-Object { Split-Path -Parent $_ } | Select-Object -Unique)
+$ExeDir = $ExeDirs -join ' and '
+function Get-ExeDirList { @(foreach ($d in $ExeDirs) { Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { '{0}|{1}|{2:o}' -f $(if ($ExeDirs.Count -gt 1) { $_.FullName } else { $_.Name }), $_.Length, $_.LastWriteTimeUtc } }) }
 $exeDirBefore = Get-ExeDirList
 $exeDirBefore | Set-Content -LiteralPath (Join-Path $Run 'exe-folder-before.txt')
 function Get-InstalledVpxExe {
@@ -197,6 +213,7 @@ try {
     $psi.UseShellExecute = $false
     $psi.WorkingDirectory = $Companion
     foreach ($a in @($Harness, '--out', $Run, '--exe', $Exe, '--template', $Template, '--table', $Table, '--recording', $Recording, '--fixture', $Fixture, '--closer', $MyInvocation.MyCommand.Path, '--only', ($Only -join ','), '--turns', "$Turns", '--turn-ms', "$TurnMs")) { $psi.ArgumentList.Add($a) }
+    if ($WatchExe) { $psi.ArgumentList.Add('--watch-exe'); $psi.ArgumentList.Add($WatchExe) }
     foreach ($k in @($psi.Environment.Keys | Where-Object { $_ -like 'CASTCADE_*' -or $_ -eq 'ELECTRON_RUN_AS_NODE' })) { [void]$psi.Environment.Remove($k) }
     Log "start: `"$NodeExe`" `"$Harness`" --out `"$Run`" --only $($Only -join ',') --turns $Turns --turn-ms $TurnMs"
     $proc = [Diagnostics.Process]::Start($psi)
@@ -250,5 +267,6 @@ try {
     Log ("the installed Castcade's vpxExe (read only): {0}; {1}" -f $vpxExeAfter, $(if ($vpxExeAfter -eq $vpxExeBefore) { 'unchanged during the run' } else { "CHANGED during the run (it was $vpxExeBefore)" }))
     Log ("cleanup: test processes clean={0}, registry restored={1}, BAMViewSettings restored={2}, canonical type library imported={3}, the fork's folder unchanged={4}" -f $cleanOk, $regOk, $bamOk, $canonOk, $dirOk)
 }
-if ($code -eq 0 -and $cleanOk -and $regOk -and $bamOk -and $canonOk -and $dirOk) { Log 'GHOST REPLAY HARNESS OK'; exit 0 }
-Log "GHOST REPLAY HARNESS FAILED (harness exit code $code)"; exit 1
+$Title = $(if ($HarnessName -eq 'ghost-replay-harness') { 'GHOST REPLAY HARNESS' } else { $HarnessName.ToUpperInvariant() })
+if ($code -eq 0 -and $cleanOk -and $regOk -and $bamOk -and $canonOk -and $dirOk) { Log "$Title OK"; exit 0 }
+Log "$Title FAILED (harness exit code $code)"; exit 1
