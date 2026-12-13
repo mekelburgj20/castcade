@@ -129,6 +129,7 @@ import { tableAudioPid, tableAudioPlan } from '../media/table-audio-policy.js';
 import { RECIPE_VERSION } from '../patcher/render.js';
 import { openPort, portMappingLine, type PortMapping, type PortMapResult } from './port-mapping.js';
 import type { MatchStream3d, Stream3dHost, Stream3dView } from './stream3d-host.js';
+import { LocalMembers } from '../ghost/local-members.js';
 import type { Logger } from './log.js';
 import { describeError } from './log.js';
 import { typingReason, type VpxForeground } from './vpx-foreground.js';
@@ -557,6 +558,12 @@ export interface MatchHost {
   rejoin(): Promise<MatchStatus>;
   /** A15: drop the saved match (the Match tab's "Forget it"); the table is unlocked. */
   forgetResume(): MatchStatus;
+  /**
+   * Ghost match (ADR 0016, docs/design/ghost-match.md §5.3): the members of the lobby that live inside this process
+   * (a ghost), the whole list. No video and no state stream connection is opened to them (`mediaPeersOf`). Set before
+   * such a member joins; nobody calls it yet.
+   */
+  setLocalMembers(ids: readonly string[]): void;
   /**
    * On quit: leave any match and close the cue window. A15: `keepForRestart` (Castcade restarts to install an update):
    * a started match is not left; it is closed here and rejoined at the next start.
@@ -1390,6 +1397,8 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     const st = a.controller.status();
     return st.ownGame && (st.phase === 'playing' || st.phase === 'paused');
   };
+  /** Ghost match (ADR 0016): the members that live inside this process (`setLocalMembers`); nobody, until a ghost is seated. */
+  const localMembers = new LocalMembers();
   /**
    * A17 step 7 (design 11.3, 11.6): who this PC holds a `video` and a `stream` connection with: the members of the
    * lobby, from the moment two are in it together until one of them leaves. One exception, so that nothing is set
@@ -1403,7 +1412,8 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     const c = a.controller.status();
     const me = a.engine.localId;
     const open = (a.mediaPeers ??= new Set<string>());
-    const members = c.participants.map((x) => x.playerId).filter((id) => id !== me);
+    // Ghost match: a member inside this process is no peer (`localMembers` is empty until a ghost is seated).
+    const members = localMembers.remote(c.participants.map((x) => x.playerId), me);
     const p = c.panel;
     const ballOn = (p.phase === 'playing' || p.phase === 'paused') && p.ball !== null && p.playerUp !== null;
     const role = a.engine;
@@ -4625,6 +4635,9 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       const a = active;
       if (!a || a.role !== 'client' || !a.code) return null;
       return a.controller.status().lobby?.giveUp ? { code: a.code } : null;
+    },
+    setLocalMembers(ids) {
+      localMembers.set(ids);
     },
     forgetResume() {
       const rec = pendingResume;
