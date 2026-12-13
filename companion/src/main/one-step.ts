@@ -173,6 +173,11 @@ export interface OneStepHostOptions {
   port?: number;
   ballsPerGame: 3 | 5;
   displayName: string;
+  /**
+   * Ghost match (`main/ghost-host.ts`): the lobby is opened by this call and not by `match.host` (a lobby of this
+   * PC alone, `MatchHost.hostLocal`); the table is then started as for any hosted lobby. Never from the renderer.
+   */
+  via?: () => Promise<MatchStatus>;
 }
 
 export interface OneStep {
@@ -1918,7 +1923,7 @@ export function createOneStep(o: OneStepOptions): OneStep {
       let st: MatchStatus;
       entering = true;
       try {
-        st = await match.host({ port: h.port, ballsPerGame: h.ballsPerGame, displayName: h.displayName });
+        st = h.via ? await h.via() : await match.host({ port: h.port, ballsPerGame: h.ballsPerGame, displayName: h.displayName });
       } finally {
         entering = false;
       }

@@ -14,9 +14,10 @@ import type { ClipSummary, SaveFramesResult } from '../media/frame-clip.js';
 import type { BenchStatus } from '../media/bench.js';
 import type { OneStepStatus, TableChoice } from './one-step.js';
 import type { WatchStatus } from './watch-host.js';
+import type { GhostStatus } from './ghost-host.js';
 import type { UpdateStatus } from './updater.js';
 
-export type { OneStepStatus, TableChoice, UpdateStatus, WatchStatus };
+export type { GhostStatus, OneStepStatus, TableChoice, UpdateStatus, WatchStatus };
 export type { EngineStatus, MatchSettings, MatchStatus, PreviewStatus, BenchStatus, ClipSummary, RedactedSettings, SaveFramesResult, SendLogsResult, SettingsPatch, StreamSettings, StreamSettingsView, WitnessStatus };
 
 export const IPC = {
@@ -129,12 +130,23 @@ export const IPC = {
   watchPlay: 'watch:play',
   watchWatch: 'watch:watch',
   watchPickTable: 'watch:pickTable',
+  /** Ghost match (ADR 0016, main/ghost-host.ts): play against a recorded game, record one. */
+  ghostStatus: 'ghost:status',
+  ghostOpen: 'ghost:open',
+  ghostDismiss: 'ghost:dismiss',
+  ghostStart: 'ghost:start',
+  ghostPlayAnyway: 'ghost:playAnyway',
+  ghostSkip: 'ghost:skip',
+  ghostArm: 'ghost:arm',
+  ghostSave: 'ghost:save',
+  ghostDiscard: 'ghost:discard',
   /** main → renderer push (webContents.send). */
   witnessStatusEvent: 'witness:status',
   streamStatusEvent: 'stream:statusEvent',
   streamPreviewEvent: 'stream:previewEvent',
   matchStatusEvent: 'match:statusEvent',
   watchStatusEvent: 'watch:statusEvent',
+  ghostStatusEvent: 'ghost:statusEvent',
 } as const;
 
 // ------------------------------------------------------------------------- table import (C7) --
@@ -419,6 +431,29 @@ export interface CastcadeApi {
     /** A file dialog for one `.vpx`, opened on the tables folder; null when cancelled. */
     pickTable(): Promise<string | null>;
     onStatus(cb: (s: WatchStatus) => void): () => void;
+  };
+  /**
+   * Ghost match (ADR 0016, 2026-12-12): play a match against a recorded game (a `.castghost` file), and record one's
+   * own game as a ghost. No call and no status carries a score of the ghost.
+   */
+  ghost: {
+    status(): Promise<GhostStatus>;
+    /** Play a ghost: a file dialog for one `.castghost`, then its summary or why it cannot be played. */
+    open(): Promise<GhostStatus>;
+    /** Put the opened ghost away. */
+    dismiss(): Promise<GhostStatus>;
+    /** Open the ghost lobby (this PC alone) and start the table. */
+    start(): Promise<GhostStatus>;
+    /** Pass the warning that the ghost's table cannot be shown: its balls are scores only. */
+    playAnyway(): Promise<GhostStatus>;
+    /** End the ghost's ball that is being replayed, at its recorded score. */
+    skip(): Promise<GhostStatus>;
+    /** Record a ghost: the next game on this PC's table (true), or not after all (false). */
+    arm(on: boolean): Promise<GhostStatus>;
+    /** Save ghost: a save dialog, then the package. `id` is one of `status.record.ready`. */
+    save(id: string): Promise<GhostStatus>;
+    discard(id: string): Promise<GhostStatus>;
+    onStatus(cb: (s: GhostStatus) => void): () => void;
   };
   tables: {
     defaults(): Promise<TablesDefaults>;

@@ -785,6 +785,34 @@ interface WatchStatus {
   ended: string | null;
 }
 
+/** Ghost match (ADR 0016): what the Match tab shows of ghosts (`main/ghost-host.ts` GhostStatus). It holds no score of a ghost. */
+interface GhostStatus {
+  openErrors: string[] | null;
+  play: {
+    state: 'opened' | 'starting' | 'lobby';
+    file: string;
+    player: string;
+    table: string;
+    recordedAt: string;
+    ballsPerGame: number;
+    voice: boolean;
+    localTable: string | null;
+    tableLine: string;
+    joined: boolean;
+    waiting: string | null;
+    warning: { message: string; passed: boolean } | null;
+    turn: { line: string } | null;
+    problem: string | null;
+  } | null;
+  record: {
+    offered: boolean;
+    state: 'idle' | 'armed' | 'recording';
+    failed: string | null;
+    saved: string | null;
+    ready: Array<{ id: string; table: string; recordedAt: string; ballsPerGame: number }>;
+  };
+}
+
 interface CastcadeBridge {
   readonly appVersion: string;
   readonly protocolVersion: number;
@@ -912,6 +940,19 @@ interface CastcadeBridge {
     watch(tablePath: string | null): Promise<WatchStatus>;
     pickTable(): Promise<string | null>;
     onStatus(cb: (s: WatchStatus) => void): () => void;
+  };
+  /** Ghost match (ADR 0016): play against a recorded game, record one's own. */
+  readonly ghost: {
+    status(): Promise<GhostStatus>;
+    open(): Promise<GhostStatus>;
+    dismiss(): Promise<GhostStatus>;
+    start(): Promise<GhostStatus>;
+    playAnyway(): Promise<GhostStatus>;
+    skip(): Promise<GhostStatus>;
+    arm(on: boolean): Promise<GhostStatus>;
+    save(id: string): Promise<GhostStatus>;
+    discard(id: string): Promise<GhostStatus>;
+    onStatus(cb: (s: GhostStatus) => void): () => void;
   };
   readonly tables: {
     defaults(): Promise<TablesDefaults>;

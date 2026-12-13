@@ -41,3 +41,15 @@ export function readOrderMove(o: unknown): { player: string; dir: 'up' | 'down' 
   if (player === null || (dir !== 'up' && dir !== 'down')) throw new Error('The order of play: not understood, nothing was changed');
   return { player, dir };
 }
+
+/** Ghost match (ADR 0016): Record a ghost on or off. Anything that is not a yes or a no arms nothing. */
+export function readGhostArm(v: unknown): boolean {
+  if (typeof v !== 'boolean') throw new Error('Record a ghost: not understood, nothing was changed');
+  return v;
+}
+
+/** Ghost match: which recorded game Save ghost (or its delete) is about: the id the status listed, a name of a folder of Castcade's own. */
+export function readGhostId(v: unknown): string {
+  if (typeof v !== 'string' || !/^[0-9a-f-]{8,64}$/i.test(v)) throw new Error('The recorded game: not understood, nothing was done');
+  return v;
+}
