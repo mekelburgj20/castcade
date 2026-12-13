@@ -15,6 +15,16 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
   the table by itself, the countdown included; the menu button opens the panel as before. The scoreboard that stands
   in for a recorded ball that cannot be shown in 3D, and the result, still come by themselves. An ordinary lobby is
   unchanged. `main/match-host.ts` (`setLobbyPanelQuiet`, `lobbyQuiet`, `syncVrMode`), `main/ghost-host.ts`.
+- **The voices and the others' table sound can play on outputs of their own** (D2.14; the owner, 2026-12-13: "The
+  player's voice channel needs to be able to be sent to a different output than the VPX sounds"). Match tab, "Voice
+  and table sound": **Voices play on** and **Their table sound plays on**, both the Windows default until picked; a
+  pick works at once, during a match too, and a short test sound plays on it. The turn sounds go with the voices; a
+  ghost's recorded voice and table follow the same two picks. An output that is unplugged or refused plays on the
+  Windows default, and is used again when it is back. VPX's own outputs stay in VPX. `media/panel-page.ts`
+  (`syncOutputs`), `media/rtc-host.ts`, `main/match-host.ts`.
+- **[BUG] The picked microphone was forgotten at every start of Castcade**, and the Windows default used instead: the
+  panel's session was in memory only, and Chromium gave every sound device a new id each time. The session is now
+  kept (`PANEL_PARTITION`). A microphone picked in an earlier version has to be picked **once more**.
 
 ## [0.2.61] — 2026-12-12
 

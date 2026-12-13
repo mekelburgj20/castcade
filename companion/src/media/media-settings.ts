@@ -20,6 +20,12 @@ export interface TurnServer {
 export interface MediaSettings {
   /** `MediaDeviceInfo.deviceId` of the microphone; null = the Windows default. */
   micDeviceId: string | null;
+  /**
+   * D2.14 (2026-12-13): where the other players' voices, and the player up's table sound, play on this PC
+   * (`MediaDeviceInfo.deviceId` of an output); null = the Windows default. The turn sounds go with the voices.
+   */
+  voiceOutputId: string | null;
+  tableOutputId: string | null;
   muted: boolean;
   turn: TurnServer | null;
   /** `stun:` URLs. An empty list is allowed (a LAN match needs none). */
@@ -63,7 +69,7 @@ export const DEFAULT_STUN = ['stun:stun.l.google.com:19302', 'stun:stun1.l.googl
 export const DEFAULT_VIDEO_MAX_KBPS = 20_000;
 const VIDEO_MAX_KBPS_RANGE = { min: 500, max: 50_000 } as const;
 
-export const DEFAULT_MEDIA_SETTINGS: MediaSettings = { micDeviceId: null, muted: false, turn: null, stun: [...DEFAULT_STUN], mainBounds: null, videoPath: 'native', videoMaxKbps: DEFAULT_VIDEO_MAX_KBPS, pupVideo: 'auto', ghostRecordVoice: false };
+export const DEFAULT_MEDIA_SETTINGS: MediaSettings = { micDeviceId: null, voiceOutputId: null, tableOutputId: null, muted: false, turn: null, stun: [...DEFAULT_STUN], mainBounds: null, videoPath: 'native', videoMaxKbps: DEFAULT_VIDEO_MAX_KBPS, pupVideo: 'auto', ghostRecordVoice: false };
 
 /** `RTCIceServer` without the DOM lib. */
 export interface IceServer {
@@ -112,7 +118,9 @@ export function describeIce(s: MediaSettings): string {
 
 function sanitize(o: Record<string, unknown>, d: MediaSettings): MediaSettings {
   return {
-    micDeviceId: typeof o.micDeviceId === 'string' && o.micDeviceId.trim() && o.micDeviceId.length <= 512 ? o.micDeviceId : o.micDeviceId === null ? null : d.micDeviceId,
+    micDeviceId: readDeviceId(o.micDeviceId, d.micDeviceId),
+    voiceOutputId: readDeviceId(o.voiceOutputId, d.voiceOutputId),
+    tableOutputId: readDeviceId(o.tableOutputId, d.tableOutputId),
     muted: typeof o.muted === 'boolean' ? o.muted : d.muted,
     turn: o.turn === null ? null : (readTurn(o.turn) ?? d.turn),
     stun: Array.isArray(o.stun) ? readStun(o.stun) : [...d.stun],
@@ -122,6 +130,11 @@ function sanitize(o: Record<string, unknown>, d: MediaSettings): MediaSettings {
     pupVideo: o.pupVideo === 'auto' || o.pupVideo === 'off' ? o.pupVideo : d.pupVideo,
     ghostRecordVoice: typeof o.ghostRecordVoice === 'boolean' ? o.ghostRecordVoice : d.ghostRecordVoice,
   };
+}
+
+function readDeviceId(v: unknown, fallback: string | null): string | null {
+  if (v === null) return null;
+  return typeof v === 'string' && v.trim() && v.length <= 512 ? v : fallback;
 }
 
 function readVideoMaxKbps(v: unknown): number | null {

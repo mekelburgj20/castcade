@@ -814,6 +814,7 @@ function registerIpc(
   ipcMain.handle(IPC.matchForgetResume, () => mh().forgetResume());
   ipcMain.handle(IPC.matchSettingsSet, (_e, patch: unknown) => mh().setSettings((patch ?? {}) as Record<string, never>));
   ipcMain.handle(IPC.matchSetMicrophone, (_e, deviceId: unknown) => mh().setMicrophone(typeof deviceId === 'string' ? deviceId : null));
+  ipcMain.handle(IPC.matchSetOutput, (_e, kind: unknown, deviceId: unknown) => mh().setOutput(kind === 'table' ? 'table' : 'voice', typeof deviceId === 'string' ? deviceId : null));
   ipcMain.handle(IPC.matchSetMuted, (_e, muted: unknown) => mh().setMuted(muted === true));
   ipcMain.handle(IPC.matchSetTurn, (_e, t: unknown) => {
     const v = (typeof t === 'object' && t !== null ? t : {}) as { url?: unknown; username?: unknown; credential?: unknown };

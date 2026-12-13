@@ -73,6 +73,12 @@ export const MATCH: any = {
   vrRuntime: 'virtual-desktop',
   microphones: [{ deviceId: 'default', label: 'Headset microphone' }],
   micDeviceId: null,
+  outputs: [
+    { deviceId: 'speakers', label: 'Speakers (USB Audio)' },
+    { deviceId: 'headset', label: 'Headphones (Headset)' },
+  ],
+  voiceOutputId: 'headset',
+  tableOutputId: null,
   muted: false,
   turn: null,
   videoPath: 'native',

@@ -662,6 +662,12 @@ describe('match host (A6)', () => {
     expect(bare.mh.setMuted(true)).toMatchObject({ muted: true });
     expect(createMediaSettingsStore(file).get()).toMatchObject({ micDeviceId: 'headset-1', muted: true });
     expect(bare.mh.setMicrophone(null).micDeviceId).toBeNull();
+    // D2.14: the outputs of the voices and of their table sound, each on its own.
+    expect(bare.mh.status()).toMatchObject({ outputs: [], voiceOutputId: null, tableOutputId: null });
+    expect(bare.mh.setOutput('voice', 'phones')).toMatchObject({ voiceOutputId: 'phones', tableOutputId: null });
+    expect(bare.mh.setOutput('table', 'speakers')).toMatchObject({ voiceOutputId: 'phones', tableOutputId: 'speakers' });
+    expect(createMediaSettingsStore(file).get()).toMatchObject({ voiceOutputId: 'phones', tableOutputId: 'speakers' });
+    expect(bare.mh.setOutput('voice', '').voiceOutputId).toBeNull();
 
     const calls: string[] = [];
     const settings = createMediaSettingsStore(join(dir, 'media2.json'));

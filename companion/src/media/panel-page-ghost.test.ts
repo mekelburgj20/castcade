@@ -163,6 +163,13 @@ class FakeAudioContext {
   async resume(): Promise<void> {
     this.state = 'running';
   }
+  sinkId = '';
+  async setSinkId(id: string): Promise<void> {
+    this.sinkId = id;
+  }
+  async close(): Promise<void> {
+    this.state = 'closed';
+  }
 }
 class FakeWorkletNode extends FakeNode {
   static last: FakeWorkletNode | null = null;
@@ -270,7 +277,7 @@ function loadPage(o: { recorder?: boolean } = {}) {
       getDisplayMedia: async () => {
         throw new Error('no display media');
       },
-      enumerateDevices: async () => [],
+      enumerateDevices: async () => [{ kind: 'audiooutput', deviceId: 'headset', label: 'Headset' }],
       addEventListener: () => undefined,
     },
   };
@@ -489,6 +496,26 @@ describe('the panel page plays a recorded turn`s sound', () => {
     table: { bytes: new Uint8Array([1, 2, 3]), offsetMs: -12 },
     voice: { bytes: new Uint8Array([4, 5]), offsetMs: 35 },
     ...over,
+  });
+
+  it('D2.14: the recorded voice plays on the output picked for the voices, the recorded table on the table`s; a pick mid-turn goes on where the clock stands', async () => {
+    const p = loadPage();
+    p.emit(PANEL_CHANNELS.attach, { ...ALONE, outputs: { voice: 'headset', table: null } });
+    await settle();
+    p.emit(PANEL_CHANNELS.ghostPlay, order(p));
+    await settle();
+    const sinkOf = (el: FakeAudio) => FakeAudioContext.all.find((c) => c.elementSources.some((s) => s.of === el))?.sinkId;
+    expect(FakeAudio.all.map(sinkOf)).toEqual(['', 'headset']);
+    p.clock.t += 10_000;
+    p.emit(PANEL_CHANNELS.outputs, { voice: null, table: 'headset' });
+    await settle();
+    // Two new elements, ten seconds in; the two of before are silenced and let go.
+    expect(FakeAudio.all).toHaveLength(4);
+    const [oldTable, oldVoice, table, voice] = FakeAudio.all;
+    expect([table, voice].map((e) => sinkOf(e!))).toEqual(['headset', '']);
+    expect(table!.currentTime).toBeCloseTo(9.972, 6);
+    p.fire(GHOST_SOUND.fadeMs);
+    expect([oldTable!.paused, oldVoice!.paused]).toEqual([true, true]);
   });
 
   it('each file from an element of its own, through a fade and its own volume, started where the turn`s clock says; kept in step; faded out at the stop', async () => {

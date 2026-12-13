@@ -206,6 +206,9 @@ export function Match({ state }: { state: CastcadeState }) {
   const pickMic = (deviceId: string) => {
     void bridge.match.setMicrophone(deviceId === '' ? null : deviceId).then(setSt, (e: unknown) => setError(describe(e)));
   };
+  const pickOutput = (kind: 'voice' | 'table', deviceId: string) => {
+    void bridge.match.setOutput(kind, deviceId === '' ? null : deviceId).then(setSt, (e: unknown) => setError(describe(e)));
+  };
   // D2.6 (2026-11-01): the desktop panel is its own window; the button brings it back (or puts it away) at any time.
   const panelWin = st.media?.attached ? (st.media.panelWindow ?? null) : null;
   const togglePanel = () => {
@@ -1265,6 +1268,14 @@ export function Match({ state }: { state: CastcadeState }) {
               onBlur={commitLevels}
             />
           </Field>
+          {/* D2.14 (2026-12-13): the voices and the others' table sound on outputs of their own, as VPX splits its own sounds. */}
+          <Field
+            label="Voices play on"
+            htmlFor="match-voice-output"
+            help="Your headphones, for example, while the tables play on your speakers. The turn sounds go with the voices. A short test sound plays on the output you pick."
+          >
+            <OutputPicker id="match-voice-output" outputs={st.outputs} picked={st.voiceOutputId} pick={(d) => pickOutput('voice', d)} />
+          </Field>
           <Field label={`Their table sound (${theirTable ?? st.settings.othersTableVolume} %)`} htmlFor="match-their-table" help="The player up's table as you hear it, under their voice; above 100 % is a boost.">
             <input
               id="match-their-table"
@@ -1279,6 +1290,13 @@ export function Match({ state }: { state: CastcadeState }) {
               onKeyUp={commitLevels}
               onBlur={commitLevels}
             />
+          </Field>
+          <Field
+            label="Their table sound plays on"
+            htmlFor="match-table-output"
+            help="Pick the output your own VPX plays on, so every table comes from the same place. Your own table's outputs are set in VPX, under Audio Options."
+          >
+            <OutputPicker id="match-table-output" outputs={st.outputs} picked={st.tableOutputId} pick={(d) => pickOutput('table', d)} />
           </Field>
           <Field
             label={`My table while I play (${myTable ?? st.settings.myTableWhileUp} %)`}
@@ -1337,7 +1355,7 @@ export function Match({ state }: { state: CastcadeState }) {
         </Panel>
 
         <Panel>
-          <Field label={`Turn sound volume (${volume ?? st.settings.cueVolume})`} htmlFor="match-cue" help="Plays on the default sound device (the headset in VR) when your ball comes up, when another player's does, and at the end.">
+          <Field label={`Turn sound volume (${volume ?? st.settings.cueVolume})`} htmlFor="match-cue" help="Plays where the voices play (the Windows default unless you picked an output) when your ball comes up, when another player's does, and at the end.">
             <input
               id="match-cue"
               type="range"
@@ -1354,6 +1372,21 @@ export function Match({ state }: { state: CastcadeState }) {
         </Panel>
       </PanelGroup>
     </>
+  );
+}
+
+/** D2.14: one sound output. A saved one that is not connected stays picked: it is used again when it is back. */
+function OutputPicker({ id, outputs, picked, pick }: { id: string; outputs: MatchStatus['outputs']; picked: string | null; pick: (deviceId: string) => void }) {
+  return (
+    <select id={id} className="cc-input" value={picked ?? ''} onChange={(e) => pick(e.target.value)}>
+      <option value="">Windows default</option>
+      {picked !== null && !outputs.some((o) => o.deviceId === picked) && <option value={picked}>The output you picked (not connected: Windows default for now)</option>}
+      {outputs.map((o) => (
+        <option key={o.deviceId} value={o.deviceId}>
+          {o.label || 'Unnamed output'}
+        </option>
+      ))}
+    </select>
   );
 }
 

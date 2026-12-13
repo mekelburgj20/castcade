@@ -24,9 +24,9 @@ describe('media settings (D2)', () => {
   });
 
   it('round-trips and drops invalid fields to the default', () => {
-    const s = { micDeviceId: 'abc123', muted: true, turn, stun: ['stun:stun.example.org:3478'], mainBounds: { x: 10, y: 20, width: 420, height: 640 }, videoPath: 'electron' as const, videoMaxKbps: 12_000, pupVideo: 'off' as const, ghostRecordVoice: true };
+    const s = { micDeviceId: 'abc123', voiceOutputId: 'headset', tableOutputId: 'speakers', muted: true, turn, stun: ['stun:stun.example.org:3478'], mainBounds: { x: 10, y: 20, width: 420, height: 640 }, videoPath: 'electron' as const, videoMaxKbps: 12_000, pupVideo: 'off' as const, ghostRecordVoice: true };
     expect(readMediaSettings(writeMediaSettings(s))).toEqual(s);
-    const bad = readMediaSettings(JSON.stringify({ version: 1, micDeviceId: 7, muted: 'yes', turn: { url: 'http://x', username: 'u', credential: 'c' }, stun: 'stun:x' }));
+    const bad = readMediaSettings(JSON.stringify({ version: 1, micDeviceId: 7, voiceOutputId: ' ', tableOutputId: 3, muted: 'yes', turn: { url: 'http://x', username: 'u', credential: 'c' }, stun: 'stun:x' }));
     expect(bad).toEqual(DEFAULT_MEDIA_SETTINGS);
   });
 
