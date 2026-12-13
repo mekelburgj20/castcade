@@ -28,17 +28,24 @@ All integers little endian. `varu` = unsigned LEB128 (7 bits a byte, at most 5 b
 
 **Framing** (`CastcadeWire.h:189-202`): `u32 length` (of everything after this field), `u8 type`, `u8 flags`, payload.
 `flags` bit 0: the payload is `u32 raw length` + a raw deflate stream (no zlib header; `node:zlib` `inflateRawSync`).
-The fork deflates payloads of 512 bytes or more when that is smaller. A length above 64 MiB closes the connection.
+The fork deflates payloads of 512 bytes or more when that is smaller. The fork closes a connection on any of five
+things (`CastcadeWire.cpp:857-893`): a length under 2 or above 64 MiB, a flag bit other than bit 0, a deflated payload
+under 4 bytes, a raw length above 64 MiB, an inflate that does not yield exactly the raw length.
 Types: `HELLO 1`, `KEYFRAME 2`, `FRAME 3`, `BYE 4`.
 
 **HELLO payload** (`CastcadeStream.cpp:1667-1681`): `"CCST"`, `u16 version` (1), `u8 role` (1 play, 2 watch),
 `u32 partCount`, `u64 hash`, `str tableFile`, `str build`, `u8 features` (a player sends 1 = its frames carry its
 physics clock; a watcher sends 0; the byte may be absent from an old build). A player accepts a watcher whose version,
-role, part count and hash match (`CheckHello`, 1705-1725); table name and build are not compared.
+role, part count and hash match (`CheckHello`, 1705-1725); table name and build are not compared. The table name in
+a HELLO is the file name in the PC's ANSI code page, written raw (984, 1675); only the `.castrec` header holds it as
+UTF-8 (2027).
 
 **FRAME and KEYFRAME payloads** (1631-1665) both begin `u64 stamp` (microseconds on the player's physics clock),
 `u32 seq`. One `seq` counter serves the whole session (every connection sees the same numbers); a watcher never
-checks it.
+checks it. A KEYFRAME carries the `seq` of the last FRAME already sent: it is built in `PlayService` (1765) before the
+tick's `EmitFrame` increments the counter and builds the FRAME (1950-1951), so the first FRAME on a new connection is
+the KEYFRAME's `seq` + 1. (The fork's own file recorder renumbers with a counter of its own, 1970 and 2053: a
+fork-written `.castrec` has KEYFRAME 0 and FRAMEs 1, 2, 3…)
 
 **Order on a connection.** Both ends send HELLO. The player answers a valid watcher HELLO with one KEYFRAME built at
 that moment, then every FRAME (1750-1774). After its HELLO a watcher sends nothing but BYE. A watcher takes a KEYFRAME
@@ -78,11 +85,10 @@ settles as the player's own game with the table unlocked (`companion/src/match/c
 - **Chunk times come from each message's own stamp** (the first u64 of the payload, inflated when flag bit 0 is set),
   as `stamp − first stamp`, not from when Node read the socket.
 - **At each turn boundary** it opens a second connection, reads its HELLO (discarded) and KEYFRAME, notes the
-  KEYFRAME's `seq` = S, keeps FRAMEs from the old connection with `seq < S` (FRAME seq equal to S and above come from
-  the new one), then closes the old one. The file then holds `HELLO, KEYFRAME₀, FRAMEs…, KEYFRAME₁, FRAMEs…`: one
+  KEYFRAME's `seq` = S, keeps FRAMEs from the old connection with `seq ≤ S` (the new connection's first FRAME is
+  S + 1, §2), then closes the old one. The file then holds `HELLO, KEYFRAME₀, FRAMEs…, KEYFRAME₁, FRAMEs…`: one
   HELLO, a keyframe at the start of every turn, no gap.
-  Unverified: whether a KEYFRAME and the FRAME built in the same tick share a `seq`; the recorder must read both
-  and decide by test against a real fork (§10).
+  Read in the code, not yet run against a real fork (§10).
 - The socket is read in a worker thread (pattern: `companion/src/witness/journal-pipe.ts:194`,
   `journal-pipe-worker.ts`), because the fork drops a peer that is 8 MiB behind and a file write must never wait on
   the main thread.
@@ -96,7 +102,8 @@ with the same ball number. The tracker also keeps the **score timeline**: `[ms s
 `current_scores` of the turn.
 
 The recorder has one input interface, `TurnSource` (§7), with two drivers: **solo** (detector events, version 1) and
-**match** (the controller's own grant and ball end, for Rally, A19.9).
+**match** (the controller's own grant and ball end, for Rally, A19.9). A turn that began and got no ball end before
+the game ended is not part of the game: the recorder drops it.
 
 Version 1 records a one-player game on a table whose ball ends are read (`WitnessStatus.ballEnds`). A game with more
 than one player, or a table whose ball ends are not read, is refused in plain words before the recording starts.
@@ -281,7 +288,11 @@ export interface GhostReplay {
 
 ## 10. Not settled by reading
 
-- Whether a KEYFRAME shares its `seq` with the FRAME of the same tick (decides `<` or `≤` in the stitch).
+- The stitch rule `seq ≤ S` (§3.2) is from reading the fork; A19.3's gate runs it.
+- **The last ball's bonus.** With balls per game known, a game ends at the last ball's settle (2 s), as in a live
+  match (`controller.ts:1508`: a `game_end` after the last BALL_END reports nothing). On the recorded Iron Maiden
+  journal the bonus counts for 15 s after the last `ball_end`: the match's final is 259,760 where the table shows
+  384,260. A ghost scores as a live match does; the rule itself is WORK A20.
 - The size of a KEYFRAME and what building one costs the player's render thread at a rotation.
 - B's own game held frozen for a recorded ball of ten minutes (measured only for short watches); a table script with
   no `<Table>_Paused` handler leaves VPinMAME running meanwhile (a known limit of the match role).

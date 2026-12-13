@@ -108,6 +108,7 @@ Lane: `protocol/**`, `companion/src/match/**`, `fakeclient/**`. Phase 1 shipped 
   - **A19.12** `idea` Open ghost: one ghost, many challengers, pinned to an ArcAid room; a self-ghost of one's own best game for practice · needs: A19.6, F44
   - **A19.13** `idea` Sealed taunts: two short clips recorded with the ghost, one played if the challenger wins, one if they lose · needs: A19.5
   - **A19.14** `idea` Ghosts in a lobby with other people (two people, two ghosts): a protocol flag so every PC knows a member is a ghost · needs: A19.6
+- **A20** `ready` [BUG] A match's final score misses a last-ball bonus that counts for longer than the 2 s settle (found building A19.1, 2026-12-12): on the recorded Iron Maiden journal the bonus counts for 15 s after the last `ball_end`, and a `game_end` after the last BALL_END reports nothing (`controller.ts:1508`), so the match says 259,760 where the table shows 384,260. Earlier balls are not affected (the next ball end carries the cumulative score). A ghost scores the same way until this is ruled on · spec: docs/design/ghost-match.md §10
 
 ## B. Witness and fairness
 
