@@ -501,7 +501,8 @@ describe('startGhostReplay: the replay on its worker thread', () => {
     expect(start!.startMs).toBeGreaterThanOrEqual(t0);
     await sleep(500);
     const pos = h.replay.positionMs();
-    expect(pos).toBeGreaterThanOrEqual(500);
+    // A timer may fire a fraction of a millisecond early against the replay's clock (499.5 ms on the Ubuntu runner).
+    expect(pos).toBeGreaterThanOrEqual(490);
     expect(pos).toBeLessThan(1_500);
     await until(() => h.ended.length === 1, 6_000, 'the turn to end');
     expect(real.now() - start!.startMs).toBeGreaterThanOrEqual(3_561.387);
