@@ -83,7 +83,15 @@ settles as the player's own game with the table unlocked (`companion/src/match/c
   control `hello`, the table's file name, a build string naming the companion, features 0).
 - It writes the player's HELLO, the KEYFRAME and every FRAME into one `.castrec` per game. **BYE is never stored.**
 - **Chunk times come from each message's own stamp** (the first u64 of the payload, inflated when flag bit 0 is set),
-  as `stamp − first stamp`, not from when Node read the socket.
+  as `stamp − the first KEYFRAME's stamp`, not from when Node read the socket; the HELLO has no stamp and is written
+  with that KEYFRAME, at 0. Every stamp is the fork's one physics clock, which never goes back across connections
+  (`PhysicsStamp`, `CastcadeStream.cpp:1933-1941`; `PlayStamp::Stamp`, `CastcadeTimeline.h:85-100`). A player whose
+  HELLO lacks the features bit (a fork older than the physics stamps) is recorded on arrival times instead, and the
+  result says so (`usedArrivalTime`).
+- **The recorder is started close to the game's start**, not at table load: turn 0 holds everything from the
+  recorder's first KEYFRAME on, so an early start would put the attract mode into the ghost's first ball. The score
+  timelines are placed on the stream through the wall clock of the first chunk, so the turn tracker runs on the real
+  clock.
 - **At each turn boundary** it opens a second connection, reads its HELLO (discarded) and KEYFRAME, notes the
   KEYFRAME's `seq` = S, keeps FRAMEs from the old connection with `seq ≤ S` (the new connection's first FRAME is
   S + 1, §2), then closes the old one. The file then holds `HELLO, KEYFRAME₀, FRAMEs…, KEYFRAME₁, FRAMEs…`: one
@@ -240,8 +248,11 @@ New folder `companion/src/ghost/` (part of WORK section A's lane for this item).
 | `stream-wire.ts` | `varu`, `blob`; `frameMessage`, a streaming `MessageSplitter` (bytes in, framed messages out); `inflatePayload`; `buildHello`, `parseHello`; `peekStampSeq(message)` |
 | `castrec.ts` | `CastrecWriter` (header, chunks, close fills duration and count), `readCastrecHeader`, `indexCastrec` (chunk offsets, times, types; stops at a partial chunk), `CastrecTurnReader` |
 | `turn-tracker.ts` | `GameEvent`s in, `TurnSource` events out, score timeline |
-| `recorder.ts` | the stitcher: connections' messages in, chunks out, rotation by `seq` |
-| `recorder-worker.ts` (I/O) | the sockets and the file |
+| `recorder.ts` | the stitcher: connections' messages in, chunks out, rotation by `seq`; a lost connection is repaired once with a keyframe that is not a turn; a boundary whose keyframe never comes fails the ghost |
+| `recorder-io.ts`, `recorder-worker.ts`, `recorder-host.ts` (I/O) | the sockets and the file in a worker; the main thread's proxy (`startGhostRecorder`) |
+| `ghost-recording.ts` | a `TurnSource` and a recorder tied into one recording: turns, scores on the stream's clock, the result for the package |
+| `bytes.ts` | random-access readers (a member is read in place inside the package), byte hashes |
+| `local-members.ts` | which lobby members live inside this process |
 | `replay-scheduler.ts` | which chunk is due when, on `Clock` (`match/clock.ts`); turn start, end, skip |
 | `replay-server.ts` (I/O) | the loopback listener and the send loop, in a worker |
 | `ghost-player.ts` | the scripted `ClientMatch` |
