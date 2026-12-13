@@ -89,6 +89,7 @@ if (fixture) {
     match: api({ status: ok(MATCH), benchClips: ok([]) }, MATCH),
     launch: api({ status: ok(ONE_STEP), tables: ok(TABLES), browse: ok([]), pick: ok(null) }),
     watch: api({ status: ok(fixture.watch ?? WATCH.idle), pickTable: ok(null) }),
+    ghost: api({ status: ok(null) }),
   });
   Object.defineProperty(window, 'castcade', { value: bridge });
 }
