@@ -7,6 +7,19 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+## [0.2.62] — 2026-12-13
+
+Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.61. Released on the owner's word ("release it as
+0.2.62") the day both changes were merged: **none of it was run in the app or in a headset before the tag**, unit tests
+only. The checks are A19.8 (the owner in the headset, the panel now part of it) and D2.14.1 (two PCs). Companion-only:
+the OpenXR layer, the helpers, the hook library and the recipes are unchanged, no table is patched again and no new
+Castcade VPX build is needed. **After the update everyone picks their microphone once more** (the last bullet).
+
+Wire / journal: no score parameter, no protocol message and no journal change. `media.json` gains the two picked
+outputs; a file without them plays on the Windows default as before.
+
+### Changed
+
 - **In a ghost match the headset panel opens with the menu button only** (A19.17; the owner after his first ghost on
   0.2.61, 2026-12-13: the panel "stayed visible while I started the ghost game and it was annoying. That should close
   now and only open when we press the quest menu button"). His log: the lobby's panel stood over the table for 8 s at
@@ -15,6 +28,9 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
   the table by itself, the countdown included; the menu button opens the panel as before. The scoreboard that stands
   in for a recorded ball that cannot be shown in 3D, and the result, still come by themselves. An ordinary lobby is
   unchanged. `main/match-host.ts` (`setLobbyPanelQuiet`, `lobbyQuiet`, `syncVrMode`), `main/ghost-host.ts`.
+
+### Added
+
 - **The voices and the others' table sound can play on outputs of their own** (D2.14; the owner, 2026-12-13: "The
   player's voice channel needs to be able to be sent to a different output than the VPX sounds"). Match tab, "Voice
   and table sound": **Voices play on** and **Their table sound plays on**, both the Windows default until picked; a
@@ -22,6 +38,9 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
   ghost's recorded voice and table follow the same two picks. An output that is unplugged or refused plays on the
   Windows default, and is used again when it is back. VPX's own outputs stay in VPX. `media/panel-page.ts`
   (`syncOutputs`), `media/rtc-host.ts`, `main/match-host.ts`.
+
+### Fixed
+
 - **[BUG] The picked microphone was forgotten at every start of Castcade**, and the Windows default used instead: the
   panel's session was in memory only, and Chromium gave every sound device a new id each time. The session is now
   kept (`PANEL_PARTITION`). A microphone picked in an earlier version has to be picked **once more**.
