@@ -24,7 +24,7 @@ describe('media settings (D2)', () => {
   });
 
   it('round-trips and drops invalid fields to the default', () => {
-    const s = { micDeviceId: 'abc123', muted: true, turn, stun: ['stun:stun.example.org:3478'], mainBounds: { x: 10, y: 20, width: 420, height: 640 }, videoPath: 'electron' as const, videoMaxKbps: 12_000, pupVideo: 'off' as const };
+    const s = { micDeviceId: 'abc123', muted: true, turn, stun: ['stun:stun.example.org:3478'], mainBounds: { x: 10, y: 20, width: 420, height: 640 }, videoPath: 'electron' as const, videoMaxKbps: 12_000, pupVideo: 'off' as const, ghostRecordVoice: true };
     expect(readMediaSettings(writeMediaSettings(s))).toEqual(s);
     const bad = readMediaSettings(JSON.stringify({ version: 1, micDeviceId: 7, muted: 'yes', turn: { url: 'http://x', username: 'u', credential: 'c' }, stun: 'stun:x' }));
     expect(bad).toEqual(DEFAULT_MEDIA_SETTINGS);
@@ -120,6 +120,20 @@ describe('the backglass picture (I11.5.2, 2026-12-06)', () => {
     expect(patchMediaSettings(cur, { pupVideo: 'auto' }).pupVideo).toBe('auto');
     expect(patchMediaSettings(cur, { pupVideo: 'yes' as never }).pupVideo).toBe('off');
     expect(JSON.parse(writeMediaSettings(cur))).toMatchObject({ pupVideo: 'off' });
+  });
+});
+
+describe('a ghost recorded with the voice (WORK A19.5)', () => {
+  it('off by default; kept once turned on; anything but a yes or no falls back to what was there', () => {
+    expect(DEFAULT_MEDIA_SETTINGS.ghostRecordVoice).toBe(false);
+    expect(readMediaSettings(JSON.stringify({ version: 1 })).ghostRecordVoice).toBe(false);
+    expect(readMediaSettings(JSON.stringify({ version: 1, ghostRecordVoice: true })).ghostRecordVoice).toBe(true);
+    expect(readMediaSettings(JSON.stringify({ version: 1, ghostRecordVoice: 'yes' })).ghostRecordVoice).toBe(false);
+    const cur = { ...DEFAULT_MEDIA_SETTINGS, ghostRecordVoice: true };
+    expect(patchMediaSettings(cur, { ghostRecordVoice: false }).ghostRecordVoice).toBe(false);
+    expect(patchMediaSettings(cur, { ghostRecordVoice: 1 as never }).ghostRecordVoice).toBe(true);
+    expect(patchMediaSettings(cur, { muted: true }).ghostRecordVoice).toBe(true);
+    expect(JSON.parse(writeMediaSettings(cur))).toMatchObject({ ghostRecordVoice: true });
   });
 });
 
