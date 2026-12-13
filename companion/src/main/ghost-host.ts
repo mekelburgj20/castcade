@@ -221,7 +221,7 @@ export interface GhostHost {
 export type GhostReplayLike = Pick<GhostReplayHost, 'prepare' | 'startTurn' | 'positionMs' | 'onTurnEnded' | 'skip' | 'close' | 'closed'>;
 
 export interface GhostHostOptions {
-  match: Pick<MatchHost, 'hostLocal' | 'isLocalLobby' | 'setLocalMembers' | 'setLocalLine' | 'setLocalSkip' | 'setGhostRecording' | 'status' | 'onStatus' | 'lobbyTable'>;
+  match: Pick<MatchHost, 'hostLocal' | 'isLocalLobby' | 'setLocalMembers' | 'setLocalLine' | 'setLocalSkip' | 'setGhostRecording' | 'setLobbyPanelQuiet' | 'status' | 'onStatus' | 'lobbyTable'>;
   /** A ghost's sound on the panel page (`RtcHost.ghostSound`); absent or null: ghosts are recorded and played without sound. */
   sound?: GhostSoundPort | null;
   /** "Record my voice too", kept in this PC's media settings; absent: the voice is never recorded. */
@@ -490,6 +490,9 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
   let lastSaid = '';
   const emit = (): void => {
     if (stopped) return;
+    // A19.17: from Record a ghost to the recorded game's end the lobby's panel stays out of the headset (the game's
+    // start, the lobby's own lines), as it does in a ghost lobby: the menu key opens it.
+    match.setLobbyPanelQuiet(armed || rec !== null);
     const s = status();
     const text = JSON.stringify(s);
     if (text === lastSaid) return;
