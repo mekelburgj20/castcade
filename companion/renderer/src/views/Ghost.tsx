@@ -15,6 +15,11 @@ import { describe } from '../useCastcade.js';
  * that its table cannot be shown, whose recorded ball is being replayed, and Skip. In a lobby where this PC is alone:
  * Record a ghost, "Recording this game as a ghost", and "Your ghost is ready" with Save ghost.
  *
+ * Sound (WORK A19.5): the table's sound is recorded with every ghost. The player's voice only when they tick "Record
+ * my voice too" (off until they do; kept), with "Recording your voice" on the card while it runs, and Save ghost
+ * offers "Save without my voice" for a game that holds it. What a recorded game lacks of its sound is said in the
+ * main process's own sentence under it.
+ *
  * No score of a ghost is on either card: the scores a challenger sees are the lobby's own rows, which hold a ghost's
  * score only as far as it has been replayed.
  */
@@ -80,6 +85,23 @@ function useRun(): { busy: boolean; error: string | null; run: (fn: () => Promis
   return { busy, error, run };
 }
 
+/** "Record my voice too": the player's choice for the games recorded from now on. */
+function VoiceChoice({ bridge, g, busy, run }: { bridge: CastcadeBridge; g: GhostStatus; busy: boolean; run: (fn: () => Promise<unknown>) => void }) {
+  return (
+    <>
+      <label className="cc-check">
+        <input type="checkbox" checked={g.record.voice} disabled={busy} onChange={(e) => run(() => bridge.ghost.recordVoice(e.target.checked))} />
+        <span>Record my voice too</span>
+      </label>
+      <small className="cc-help">
+        {g.record.voice
+          ? 'Your microphone is recorded with the game, and whoever plays against the ghost hears you. Nothing is recorded while your microphone is muted. You can still save the ghost without your voice.'
+          : "The table's sound is recorded with the game. Your microphone is not."}
+      </small>
+    </>
+  );
+}
+
 /** Recorded games that wait for Save ghost. */
 export function GhostReady({ bridge, g, busy, run }: { bridge: CastcadeBridge; g: GhostStatus; busy: boolean; run: (fn: () => Promise<unknown>) => void }) {
   if (g.record.ready.length === 0) return null;
@@ -87,16 +109,24 @@ export function GhostReady({ bridge, g, busy, run }: { bridge: CastcadeBridge; g
     <div className="cc-stack">
       <p className="cc-text">{g.record.ready.length === 1 ? 'Your ghost is ready.' : 'Your ghosts are ready.'} Save it as a file to send to somebody: they play a match against it in their own Castcade.</p>
       {g.record.ready.map((r) => (
-        <div key={r.id} className="cc-row">
-          <span className="cc-grow">
-            {r.table} · {ghostDay(r.recordedAt)} · {balls(r.ballsPerGame)}
-          </span>
-          <Button size="sm" disabled={busy} onClick={() => run(() => bridge.ghost.save(r.id))}>
-            Save ghost…
-          </Button>
-          <Button size="sm" variant="secondary" disabled={busy} onClick={() => run(() => bridge.ghost.discard(r.id))}>
-            Delete
-          </Button>
+        <div key={r.id} className="cc-stack">
+          <div className="cc-row">
+            <span className="cc-grow">
+              {r.table} · {ghostDay(r.recordedAt)} · {balls(r.ballsPerGame)} · {r.voice ? 'with your voice' : 'without your voice'}
+            </span>
+            <Button size="sm" disabled={busy} onClick={() => run(() => bridge.ghost.save(r.id))}>
+              Save ghost…
+            </Button>
+            {r.voice && (
+              <Button size="sm" variant="secondary" disabled={busy} title="Save the ghost with the table's sound only: your voice is left out of the file" onClick={() => run(() => bridge.ghost.save(r.id, { voice: false }))}>
+                Save without my voice…
+              </Button>
+            )}
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => run(() => bridge.ghost.discard(r.id))}>
+              Delete
+            </Button>
+          </div>
+          {r.sound && <small className="cc-help">{r.sound}</small>}
         </div>
       ))}
     </div>
@@ -131,7 +161,7 @@ export function GhostPlayCard({ bridge, g, blocked }: { bridge: CastcadeBridge; 
             <span className="cc-display">{p.player}</span> on {p.table}
           </p>
           <p className="cc-help">
-            Recorded {ghostDay(p.recordedAt)} · {balls(p.ballsPerGame)} · {p.voice ? 'with a voice track (not played yet)' : 'no voice track'} · {p.file}
+            Recorded {ghostDay(p.recordedAt)} · {balls(p.ballsPerGame)} · {p.voice ? 'with a voice track' : 'no voice track'} · {p.file}
           </p>
           <Note state={p.localTable ? 'ok' : 'attention'}>{p.tableLine}</Note>
           {p.state === 'starting' ? (
@@ -206,6 +236,7 @@ export function GhostLobbyCard({ bridge, g, st }: { bridge: CastcadeBridge; g: G
             Record your next game on this table as a ghost: a file somebody else plays a match against in their own Castcade. The game is your own, and it counts as any game
             you play alone. The table has to run in the Castcade VPX build, started from Castcade with 3D watch on.
           </p>
+          <VoiceChoice bridge={bridge} g={g} busy={busy} run={run} />
           <div className="cc-row">
             <Button variant="secondary" disabled={busy} onClick={() => run(() => bridge.ghost.arm(true))}>
               Record a ghost
@@ -216,6 +247,7 @@ export function GhostLobbyCard({ bridge, g, st }: { bridge: CastcadeBridge; g: G
       {r.state === 'armed' && (
         <>
           <Note state="ok">The next game you start on the table is recorded as a ghost.</Note>
+          <VoiceChoice bridge={bridge} g={g} busy={busy} run={run} />
           <div className="cc-row">
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => run(() => bridge.ghost.arm(false))}>
               Do not record
@@ -226,6 +258,12 @@ export function GhostLobbyCard({ bridge, g, st }: { bridge: CastcadeBridge; g: G
       {r.state === 'recording' && (
         <Note state="ok" role="status">
           Recording this game as a ghost. Play it to its end.
+        </Note>
+      )}
+      {r.state === 'recording' && r.recordingVoice && (
+        <Note state="attention" role="status" lead="Recording your voice">
+          Whoever plays against this ghost hears what your microphone picks up. Mute your microphone for anything that should not be in it; you can also save the ghost
+          without your voice.
         </Note>
       )}
       {r.failed && <Note state="attention">{r.failed}</Note>}

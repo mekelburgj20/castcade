@@ -159,13 +159,13 @@ describe('ghost match on the Match tab (Ghost.tsx)', () => {
   const ghost = (o: { play?: Play | null; record?: Partial<GhostStatus['record']>; openErrors?: string[] | null } = {}): GhostStatus => ({
     openErrors: o.openErrors ?? null,
     play: o.play ?? null,
-    record: { offered: false, state: 'idle', failed: null, saved: null, ready: [], ...o.record },
+    record: { offered: false, state: 'idle', failed: null, saved: null, voice: false, recordingVoice: false, ready: [], ...o.record },
   });
   const none = { role: 'none', phase: 'idle' } as unknown as MatchStatus;
   const bridge = {} as CastcadeBridge;
   const playCard = (g: GhostStatus | null, blocked: string | null = null): string => renderToStaticMarkup(createElement(GhostPlayCard, { bridge, g, blocked }));
   const lobbyCard = (g: GhostStatus | null, st: MatchStatus = status()): string => renderToStaticMarkup(createElement(GhostLobbyCard, { bridge, g, st }));
-  const game = { id: 'a1b2c3d4', table: 'Monster Bash', recordedAt: '2026-12-12T20:00:00.000Z', ballsPerGame: 3 };
+  const game = { id: 'a1b2c3d4', table: 'Monster Bash', recordedAt: '2026-12-12T20:00:00.000Z', ballsPerGame: 3, voice: false, sound: null };
 
   it('Play a ghost is offered only while no lobby is open or being joined', () => {
     expect(ghostShows(none, ghost())).toMatchObject({ play: true, lobby: false, record: false });
@@ -182,7 +182,9 @@ describe('ghost match on the Match tab (Ghost.tsx)', () => {
     for (const text of ['Krobs', 'Monster Bash (Williams 1998)', 'Recorded 2026-12-10', '3 balls a game', 'no voice track', 'The table file this ghost was recorded on is on this PC', '>Start<', 'Put it away']) expect(html).toContain(text);
     expect(html).not.toContain('Play a ghost…');
     expect(html).not.toMatch(/final score|points/i);
-    expect(playCard(ghost({ play: play({ voice: true }) }))).toContain('with a voice track');
+    expect(playCard(ghost({ play: play({ voice: true }) }))).toContain('with a voice track · ');
+    // The voice plays with the ghost's balls: nothing says otherwise any more.
+    expect(playCard(ghost({ play: play({ voice: true }) }))).not.toContain('not played yet');
     expect(playCard(ghost({ play: play({ state: 'starting' }) }))).toContain('Opening the lobby');
     expect(ghostDay('2026-12-10T20:00:00.000Z')).toBe('2026-12-10');
   });
@@ -237,11 +239,40 @@ describe('ghost match on the Match tab (Ghost.tsx)', () => {
     const ready = lobbyCard(ghost({ record: { offered: true, ready: [game] } }));
     expect(ready).toContain('Your ghost is ready.');
     expect(ready).toContain('Save ghost…');
-    expect(ready).toContain('Monster Bash · 2026-12-12 · 3 balls a game');
+    expect(ready).toContain('Monster Bash · 2026-12-12 · 3 balls a game · without your voice');
     const failed = lobbyCard(ghost({ record: { failed: 'The game was not played to its end, so it cannot be saved as a ghost.' } }));
     expect(failed).toContain('The game was not played to its end, so it cannot be saved as a ghost.');
     // A recorded game also waits on the card of a PC that is in no lobby, and in a lobby with others.
     expect(playCard(ghost({ record: { ready: [game] } }))).toContain('Save ghost…');
     expect(lobbyCard(ghost({ record: { ready: [game] } }))).toContain('Save ghost…');
+  });
+
+  it('the voice: "Record my voice too" is off until the player ticks it, "Recording your voice" marks a recording that holds it, and Save ghost offers to leave it out', () => {
+    // The checkbox, before the recording and while it is armed; not ticked by default.
+    const offered = lobbyCard(ghost({ record: { offered: true } }));
+    expect(offered).toMatch(/<input type="checkbox"\/?><span>Record my voice too<\/span>/);
+    expect(offered).toContain('The table&#x27;s sound is recorded with the game. Your microphone is not.');
+    const ticked = lobbyCard(ghost({ record: { offered: true, voice: true } }));
+    expect(ticked).toMatch(/<input type="checkbox" checked=""\/?><span>Record my voice too<\/span>/);
+    expect(ticked).toContain('whoever plays against the ghost hears you');
+    expect(ticked).toContain('Nothing is recorded while your microphone is muted.');
+    expect(lobbyCard(ghost({ record: { offered: true, state: 'armed', voice: true } }))).toContain('Record my voice too');
+    // While a game is recorded: the mark, only when the voice is in fact recorded; the choice is not changed mid-game.
+    const silent = lobbyCard(ghost({ record: { state: 'recording', voice: true, recordingVoice: false } }));
+    expect(silent).not.toContain('Recording your voice');
+    expect(silent).not.toContain('Record my voice too');
+    const voiced = lobbyCard(ghost({ record: { state: 'recording', voice: true, recordingVoice: true } }));
+    expect(voiced).toContain('Recording your voice');
+    expect(voiced).toContain('Recording this game as a ghost');
+    // A recorded game with the voice: both ways to save it. Without: one.
+    const withVoice = lobbyCard(ghost({ record: { offered: true, ready: [{ ...game, voice: true }] } }));
+    expect(withVoice).toContain('Monster Bash · 2026-12-12 · 3 balls a game · with your voice');
+    expect(withVoice).toContain('>Save ghost…</button>');
+    expect(withVoice).toContain('>Save without my voice…</button>');
+    expect(lobbyCard(ghost({ record: { offered: true, ready: [game] } }))).not.toContain('Save without my voice');
+    expect(playCard(ghost({ record: { ready: [{ ...game, voice: true }] } }))).toContain('>Save without my voice…</button>');
+    // What a recorded game lacks of its sound is said under it, in the main process's sentence.
+    const noSound = 'This ghost was recorded without sound: Castcade cannot record sound on this PC.';
+    expect(lobbyCard(ghost({ record: { ready: [{ ...game, sound: noSound }] } }))).toContain(noSound);
   });
 });

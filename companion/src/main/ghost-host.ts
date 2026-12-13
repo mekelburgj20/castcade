@@ -1,5 +1,5 @@
 /**
- * Ghost match in the app (ADR 0016, docs/design/ghost-match.md §3, §5; WORK A19.6, without sound): the two flows of
+ * Ghost match in the app (ADR 0016, docs/design/ghost-match.md §3, §5; WORK A19.6, and its sound, A19.5): the two flows of
  * the Match tab, built from the parts of `ghost/` (each of which is tested on its own; nothing is decided again here).
  *
  * **Play a ghost** (the challenger's side). A `.castghost` is picked and read (`readPackage`: its plain sentences
@@ -25,26 +25,40 @@
  * facts) so that Save works after a restart; Save ghost writes the signed package (`writePackage`) with this PC's
  * match key. A game that cannot be a ghost is said in plain words and leaves nothing on disk.
  *
+ * **Sound** (§3.4, §5.5; `media/ghost-sound.ts`). The state stream carries none, so the panel page records the
+ * table's sound and, when the player turned it on ("Record my voice too"), their voice, **one file per turn and
+ * track**: a take is started with the recording and again at every turn boundary (the recorder that is handed to
+ * `GhostRecording` is wrapped for that), the page says when each of its recorders started on the wall clock, and its
+ * pieces are written here as they come (`table-NN.webm`, `voice-NN.webm` in the pending folder). At the game's end
+ * each turn's entry gets its `offsetMs` (the recorder's start minus the turn's KEYFRAME); the files of a turn that
+ * was never finished are deleted. Sound never fails a ghost: a track that could not be recorded is left out and the
+ * tab says so. The voice exists only in the pending folder and in a package the player saved with it ("Save without
+ * my voice" leaves it out). On the challenger's side each recorded turn's files are read out of the package where
+ * they lie and handed to the page when the replay has started the turn, with where the turn's clock stands; the
+ * turn's end, Skip and the lobby's end stop them.
+ *
  * No Electron here: the dialogs, the folders, the table lists and the two worker threads' factories are handed in.
  */
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createWriteStream, existsSync, mkdirSync, type WriteStream } from 'node:fs';
+import { mkdir, open, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, win32 } from 'node:path';
 import type { GameFingerprint } from '@castcade/protocol';
 import { GhostPlayer, ghostDisplayName, ghostLobbyOptions, ghostPlayerId, type GhostProblem } from '../ghost/ghost-player.js';
 import { GhostRecording, type GhostRecorderLike, type GhostRecordingOutcome } from '../ghost/ghost-recording.js';
-import { fileMember, GAME_NAME, GHOST_FORMAT, GhostPackageError, readPackage, writePackage, type GhostManifest, type GhostManifestDraft, type MemberSource, type PackageMember } from '../ghost/package.js';
+import { fileMember, GAME_NAME, GHOST_FORMAT, GhostPackageError, readPackage, soundMemberName, writePackage, type GhostAudioKind, type GhostAudioTurns, type GhostManifest, type GhostManifestDraft, type MemberSource, type PackageMember } from '../ghost/package.js';
 import { checkGhost } from '../ghost/preflight.js';
 import { startGhostRecorder, type GhostRecorderOptions } from '../ghost/recorder-host.js';
 import { startGhostReplay, type GhostReplayHost, type GhostReplayOptions } from '../ghost/replay.js';
 import { STREAM_PROTOCOL } from '../ghost/stream-wire.js';
 import { TurnTracker } from '../ghost/turn-tracker.js';
-import type { GhostTurn } from '../ghost/types.js';
+import type { GhostReplay, GhostTurn } from '../ghost/types.js';
 import { findLocalTable, HASH_CANDIDATES_MAX, unhashedCandidates, type TableMatchKind } from '../launch/find-table.js';
 import type { KnownTable } from '../launch/known-tables.js';
 import { realClock, type Clock } from '../match/clock.js';
 import type { KeyPair } from '../match/keys.js';
 import { MemoryBus } from '../match/transport.js';
+import { ghostOffsetMs, type GhostPlayTrack, type GhostRecordEvent, type GhostSoundPort, type GhostTakeStarted } from '../media/ghost-sound.js';
 import type { GameEvent } from '../witness/journal-detector.js';
 import { describeError } from './log.js';
 import type { MatchHost, MatchStatus } from './match-host.js';
@@ -60,6 +74,11 @@ export const RECORDING_FILE = 'recording.json';
 const REPLAY_CLOSE_WAIT_MS = 3000;
 /** The link inside the process keeps every frame it carried (`MemoryBus.trace`, for tests): emptied past this. */
 const BUS_TRACE_MAX = 2000;
+/** How long the last pieces of a recording's sound files are waited for once the page's recorders were told to stop. */
+const SOUND_END_WAIT_MS = 3000;
+/** A turn's sound file larger than this is not played (the table's sound of a ball of ten hours). */
+const SOUND_PLAY_MAX_BYTES = 256 * 1024 * 1024;
+const SOUND_KINDS: readonly GhostAudioKind[] = ['table', 'voice'];
 
 // ------------------------------------------------------------------------------------- sentences --
 
@@ -70,6 +89,21 @@ export const NO_BALL_ENDS = 'This game is not recorded as a ghost: Castcade cann
 export const WATCH_OFF = '3D watch is off in Castcade, so the ghost\'s table cannot be shown on yours.';
 export const RADIO_WORDS = 'You can still play: the ghost\'s balls are then shown as scores on the scoreboard, without its table.';
 export const LOADING_WORDS = 'The table is still loading in the Castcade VPX build.';
+export const NO_SOUND_HERE = 'This ghost was recorded without sound: Castcade cannot record sound on this PC.';
+export const NO_TABLE_SOUND = "This ghost was recorded without the table's sound: Castcade could not record it on this PC.";
+export const NO_VOICE_RECORDED = 'Your voice was not recorded: Castcade could not record your microphone.';
+
+/** What a recorded game lacks of its sound, in sentences for the tab; null: nothing. `voice`: the player asked for it. */
+export function soundNote(turns: number, missing: { table: number; voice: number }, voice: boolean, canRecord: boolean): string | null {
+  if (!canRecord) return NO_SOUND_HERE;
+  const of = (n: number): string => `${n} of its ${turns} turns`;
+  const lines: string[] = [];
+  if (missing.table >= turns) lines.push(NO_TABLE_SOUND);
+  else if (missing.table > 0) lines.push(`The table's sound of ${of(missing.table)} is missing from this ghost.`);
+  if (voice && missing.voice >= turns) lines.push(NO_VOICE_RECORDED);
+  else if (voice && missing.voice > 0) lines.push(`Your voice is missing from ${of(missing.voice)}.`);
+  return lines.length > 0 ? lines.join(' ') : null;
+}
 
 /** "Krobs' recorded ball 2": whose turn it is while the ghost is up. */
 export function recordedBallLine(name: string, ball: number | null): string {
@@ -116,7 +150,7 @@ export interface GhostStatus {
     /** ISO 8601. */
     recordedAt: string;
     ballsPerGame: number;
-    /** A voice track of the recorded player is inside (it is not played yet). */
+    /** A voice track of the recorded player is inside: it plays with the ghost's balls. */
     voice: boolean;
     /** This PC's table for it, by name; null: none was found. */
     localTable: string | null;
@@ -141,8 +175,15 @@ export interface GhostStatus {
     failed: string | null;
     /** The last ghost that was saved: its file name. */
     saved: string | null;
-    /** Recorded games that wait for Save ghost, newest first. */
-    ready: Array<{ id: string; table: string; recordedAt: string; ballsPerGame: number }>;
+    /** "Record my voice too": the player's choice for the games recorded from now on (off until they turn it on). */
+    voice: boolean;
+    /** The game being recorded is recorded with the player's voice: the tab's mark. */
+    recordingVoice: boolean;
+    /**
+     * Recorded games that wait for Save ghost, newest first. `voice`: the player's voice is in it (Save ghost then
+     * offers to leave it out). `sound`: what it lacks of its sound, in sentences; null: nothing.
+     */
+    ready: Array<{ id: string; table: string; recordedAt: string; ballsPerGame: number; voice: boolean; sound: string | null }>;
   };
 }
 
@@ -163,8 +204,13 @@ export interface GhostHost {
   skip(): GhostStatus;
   /** Record a ghost: the next game on this table, or not after all. Throws the sentence when it cannot be. */
   arm(on: boolean): GhostStatus;
-  /** Save ghost: the save dialog, then the signed package. Throws the sentence the tab shows. */
-  save(id: string): Promise<GhostStatus>;
+  /** "Record my voice too": kept for the games recorded from now on; a recording that runs is not changed. */
+  setRecordVoice(on: boolean): GhostStatus;
+  /**
+   * Save ghost: the save dialog, then the signed package. `voice: false` ("Save without my voice"): the voice track
+   * is left out of the package, and goes with the pending folder. Throws the sentence the tab shows.
+   */
+  save(id: string, opts?: { voice?: boolean }): Promise<GhostStatus>;
   /** Delete a recorded game that waits for Save ghost. */
   discard(id: string): Promise<GhostStatus>;
   /** Castcade quits: the ghost, the replay and a recording that runs are closed. */
@@ -175,7 +221,11 @@ export interface GhostHost {
 export type GhostReplayLike = Pick<GhostReplayHost, 'prepare' | 'startTurn' | 'positionMs' | 'onTurnEnded' | 'skip' | 'close' | 'closed'>;
 
 export interface GhostHostOptions {
-  match: Pick<MatchHost, 'hostLocal' | 'isLocalLobby' | 'setLocalMembers' | 'setLocalLine' | 'status' | 'onStatus' | 'lobbyTable'>;
+  match: Pick<MatchHost, 'hostLocal' | 'isLocalLobby' | 'setLocalMembers' | 'setLocalLine' | 'setLocalSkip' | 'setGhostRecording' | 'status' | 'onStatus' | 'lobbyTable'>;
+  /** A ghost's sound on the panel page (`RtcHost.ghostSound`); absent or null: ghosts are recorded and played without sound. */
+  sound?: GhostSoundPort | null;
+  /** "Record my voice too", kept in this PC's media settings; absent: the voice is never recorded. */
+  recordVoice?: { get(): boolean; set(on: boolean): void };
   /** The state stream's shell; null: this build has none (every ghost ball is then scores only). */
   stream3d: Pick<Stream3dHost, 'forkFacts' | 'setLocalPeer'> | null;
   witness: Pick<WitnessHost, 'status' | 'onEvent'>;
@@ -256,6 +306,10 @@ interface PendingRecord {
   ballsPerGame: number;
   turns: GhostTurn[];
   finalScore: number;
+  /** The sound files beside the game, as the manifest will name them (absent: a game recorded without sound). */
+  audio?: GhostManifest['audio'];
+  /** What the game lacks of its sound, in sentences. */
+  soundNote?: string | null;
 }
 
 function parsePending(text: string, id: string): PendingRecord | null {
@@ -264,6 +318,7 @@ function parsePending(text: string, id: string): PendingRecord | null {
     if (!j || j.v !== 1 || j.ghostId !== id || typeof j.recordedAt !== 'string' || !Array.isArray(j.turns) || typeof j.finalScore !== 'number' || typeof j.ballsPerGame !== 'number') return null;
     const t = j.table;
     if (!t || typeof t.title !== 'string' || typeof t.fileName !== 'string' || !t.stream || typeof t.stream.hash !== 'string') return null;
+    if (j.audio !== undefined && (typeof j.audio !== 'object' || j.audio === null)) return null;
     return j as PendingRecord;
   } catch {
     return null;
@@ -277,6 +332,8 @@ interface Play {
   file: string;
   manifest: GhostManifest;
   game: PackageMember;
+  /** Every member of the package, where it lies in the file: the turns' sound files are read from there. */
+  members: Record<string, PackageMember>;
   local: GhostLocalTable | null;
   looked: boolean;
   phase: 'opened' | 'starting' | 'lobby';
@@ -289,6 +346,41 @@ interface Play {
   ghost: GhostPlayer | null;
   passed: boolean;
   problem: string | null;
+  /** Counts the turns whose sound was started and stopped: a file read for a turn that is over by then is not played. */
+  soundSerial: number;
+  offSound: (() => void) | null;
+}
+
+/** One sound file of a recording as it is written: a turn's take of a track. */
+interface SoundFile {
+  kind: GhostAudioKind;
+  /** The turn, from 0. */
+  turn: number;
+  path: string;
+  stream: WriteStream;
+  bytes: number;
+  failed: string | null;
+  ended: boolean;
+  /** The page said the file is whole, or the recording's end closed it. */
+  whole: Promise<void>;
+  markWhole(): void;
+  /** The file is closed on disk. */
+  closed: Promise<void>;
+}
+
+/** The sound of a recording that runs. */
+interface RecSound {
+  port: GhostSoundPort;
+  /** The player asked for their voice. */
+  voice: boolean;
+  /** Whether the voice is in fact being recorded; null until the first take has answered. */
+  voiceLive: boolean | null;
+  /** The page's number of this recording's first take: takes are numbered through a run, so that a late word of another recording is never taken for this one's. */
+  base: number;
+  /** `takes[i]`: turn `i`'s take, as the page answered it (never rejects). */
+  takes: Array<Promise<GhostTakeStarted>>;
+  files: Map<string, SoundFile>;
+  off: () => void;
 }
 
 interface Rec {
@@ -298,7 +390,11 @@ interface Rec {
   recording: GhostRecording;
   /** The recording is over and what it left is on disk, or gone. */
   settled: Promise<void>;
-  facts: Omit<PendingRecord, 'turns' | 'finalScore' | 'recordedAt' | 'v'>;
+  facts: Omit<PendingRecord, 'turns' | 'finalScore' | 'recordedAt' | 'v' | 'audio' | 'soundNote'>;
+  /** Null: this game is recorded without sound (no page to record it, or this PC cannot). */
+  sound: RecSound | null;
+  /** This PC said it cannot record sound at all. */
+  soundRefused: boolean;
 }
 
 export function createGhostHost(o: GhostHostOptions): GhostHost {
@@ -316,6 +412,8 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
   let failed: string | null = null;
   let saved: string | null = null;
   let pending: PendingRecord[] = [];
+  /** The next take's number on the page (`RecSound.base`). */
+  let nextTake = 0;
 
   // ---- status ----
 
@@ -364,7 +462,7 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
         table: m.table.title,
         recordedAt: m.recordedAt,
         ballsPerGame: m.ballsPerGame,
-        voice: m.audio.voice !== undefined,
+        voice: m.audio.voice?.some((t) => t !== null) ?? false,
         localTable: p.local?.name ?? null,
         tableLine: tableLine(m.table, p.local, p.looked),
         joined,
@@ -382,7 +480,9 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
         state: rec ? 'recording' : armed ? 'armed' : 'idle',
         failed,
         saved,
-        ready: pending.map((r) => ({ id: r.ghostId, table: r.table.title, recordedAt: r.recordedAt, ballsPerGame: r.ballsPerGame })),
+        voice: o.recordVoice?.get() ?? false,
+        recordingVoice: rec?.sound ? rec.sound.voice && rec.sound.voiceLive !== false : false,
+        ready: pending.map((r) => ({ id: r.ghostId, table: r.table.title, recordedAt: r.recordedAt, ballsPerGame: r.ballsPerGame, voice: r.audio?.voice?.some((t) => t !== null) ?? false, sound: r.soundNote ?? null })),
       },
     };
   };
@@ -413,6 +513,85 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
     }
   };
 
+  // ---- a recorded turn's sound ----
+
+  const readMember = async (path: string, m: PackageMember): Promise<Uint8Array> => {
+    const fh = await open(path, 'r');
+    try {
+      const buf = Buffer.alloc(m.bytes);
+      const { bytesRead } = await fh.read(buf, 0, m.bytes, m.offset);
+      if (bytesRead !== m.bytes) throw new Error('the ghost file is shorter than it was when it was opened');
+      return buf;
+    } finally {
+      await fh.close();
+    }
+  };
+
+  /** Turn `index`'s sound files, read out of the package where they lie; a turn without one plays silently. */
+  const turnTracks = async (p: Play, index: number): Promise<{ table: GhostPlayTrack | null; voice: GhostPlayTrack | null }> => {
+    const out: { table: GhostPlayTrack | null; voice: GhostPlayTrack | null } = { table: null, voice: null };
+    for (const kind of SOUND_KINDS) {
+      const t = p.manifest.audio[kind]?.[index] ?? null;
+      const m = t ? p.members[t.file] : undefined;
+      if (!t || !m || m.bytes === 0) continue;
+      if (m.bytes > SOUND_PLAY_MAX_BYTES) {
+        log.warn(`ghost: sound: ${t.file} is too large to play (${m.bytes} bytes)`);
+        continue;
+      }
+      out[kind] = { bytes: await readMember(p.path, m), offsetMs: t.offsetMs };
+    }
+    return out;
+  };
+
+  /**
+   * The replay has started turn `index`: its sound starts with it. Where the turn's clock stands is read now, with
+   * this PC's wall clock (a turn that follows on from the one before starts a little way in); the page works out
+   * from the two where each file has to be (`media/ghost-sound.ts`).
+   */
+  const startSound = (p: Play, replay: GhostReplayLike, index: number, serial: number): void => {
+    const sound = o.sound;
+    // (The serial is the one taken when the turn was asked for: a turn that ended meanwhile has moved it on.)
+    if (!sound || play !== p || p.soundSerial !== serial) return;
+    const at = Date.now();
+    const positionMs = replay.positionMs();
+    void turnTracks(p, index).then(
+      (f) => {
+        // Skipped, ended or closed while the files were read: nothing of this turn plays any more.
+        if (play !== p || p.soundSerial !== serial || (!f.table && !f.voice)) return;
+        log.info(`ghost: sound: recorded turn ${index + 1}: ${[f.table ? 'the table\'s sound' : null, f.voice ? 'the voice' : null].filter((x) => x !== null).join(' and ')}`);
+        sound.play({ turn: index, at, positionMs, table: f.table, voice: f.voice });
+      },
+      (e: unknown) => log.warn(`ghost: sound: recorded turn ${index + 1} plays without sound: ${describeError(e)}`),
+    );
+  };
+
+  /** The turn is over (its recorded end, Skip, the lobby's end): what plays fades out. */
+  const stopSound = (p: Play): void => {
+    p.soundSerial++;
+    o.sound?.stopPlay();
+  };
+
+  /** The replay as the ghost player drives it, with each turn's sound started behind the turn. */
+  const withSound = (p: Play, replay: GhostReplayLike): GhostReplay => ({
+    startTurn: (index) => {
+      const serial = ++p.soundSerial;
+      return replay.startTurn(index).then(() => startSound(p, replay, index, serial));
+    },
+    positionMs: () => replay.positionMs(),
+    onTurnEnded: (cb) => replay.onTurnEnded(cb),
+    skip: () => replay.skip(),
+    close: () => replay.close(),
+  });
+
+  /** Skip, from the Match tab and from the in-game menu: the recorded ball that is being replayed ends now. */
+  const skipNow = (): void => {
+    const p = play;
+    if (p && p.phase === 'lobby' && p.replay && ghostUp(p, match.status())) {
+      log.info('ghost: the recorded ball is skipped');
+      p.replay.skip();
+    }
+  };
+
   const seat = (p: Play): void => {
     if (p.ghost || p.phase !== 'lobby' || !p.bus || !p.replay || p.code === null || p.hostId === null) return;
     const table = lobbyTable();
@@ -429,7 +608,7 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
       game: table,
       turns: m.turns,
       ballsPerGame: m.ballsPerGame,
-      replay: p.replay,
+      replay: withSound(p, p.replay),
       clock,
       companionVersion: o.appVersion.slice(0, 32),
       onProblem: (problem) => {
@@ -457,7 +636,11 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
     } catch (e) {
       log.warn(`ghost: closing the ghost: ${describeError(e)}`);
     }
+    stopSound(p);
+    p.offSound?.();
+    p.offSound = null;
     stream3d?.setLocalPeer(p.ghostId, null);
+    match.setLocalSkip(null);
     match.setLocalLine(null);
     match.setLocalMembers([]);
     const replay = p.replay;
@@ -483,6 +666,8 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
       seat(p);
       const up = ghostUp(p, st);
       match.setLocalLine(up ? recordedBallLine(p.manifest.player.displayName, up.ball) : null);
+      // After the line: the menu's Skip names the recorded ball by it.
+      match.setLocalSkip(up ? skipNow : null);
       if (p.bus && p.bus.trace.length > BUS_TRACE_MAX) p.bus.trace.length = 0;
     }
     if (rec && match.status().phase !== 'lobby') rec.recording.cancel(match.status().role === 'none' ? 'The lobby was closed before the game ended, so it was not saved as a ghost.' : 'A match began before the game ended, so it was not saved as a ghost.');
@@ -523,7 +708,7 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
         return null;
       });
     }
-    play = { path, file, manifest: m, game: r.members[GAME_NAME] as PackageMember, local, looked: tables !== undefined, phase: 'opened', ghostId: ghostPlayerId(m.ghostId), bus: null, hostId: null, code: null, replay: null, replayPort: null, ghost: null, passed: false, problem: null };
+    play = { path, file, manifest: m, game: r.members[GAME_NAME] as PackageMember, members: r.members, soundSerial: 0, offSound: null, local, looked: tables !== undefined, phase: 'opened', ghostId: ghostPlayerId(m.ghostId), bus: null, hostId: null, code: null, replay: null, replayPort: null, ghost: null, passed: false, problem: null };
     log.info(`ghost: ${file} opened: recorded on ${m.table.fileName}, ${m.ballsPerGame} balls, ${m.turns.length} turns; this PC's table: ${local ? `${local.name} (${local.how === 'same_file' ? 'the recorded file' : 'another file of the game'})` : 'none found'}`);
     emit();
     return status();
@@ -542,7 +727,11 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
     const replay = makeReplay({ source: { path: p.path, offset: p.game.offset, bytes: p.game.bytes }, turns: m.turns, log: { info: (l) => log.info(`ghost: replay: ${l}`), warn: (l) => log.warn(`ghost: replay: ${l}`) } });
     p.bus = bus;
     p.replay = replay;
+    // Before the ghost player listens (it joins later): a turn's sound stops before the ball's end is said.
+    p.offSound = replay.onTurnEnded(() => stopSound(p));
     const undo = async (): Promise<void> => {
+      p.offSound?.();
+      p.offSound = null;
       stream3d?.setLocalPeer(p.ghostId, null);
       match.setLocalMembers([]);
       replay.close();
@@ -603,9 +792,134 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
     }
   };
 
+  // ---- a recording's sound ----
+
+  const soundFile = (r: Rec, s: RecSound, kind: GhostAudioKind, turn: number): SoundFile => {
+    const key = `${kind}-${turn}`;
+    const have = s.files.get(key);
+    if (have) return have;
+    const path = join(r.dir, soundMemberName(kind, turn));
+    mkdirSync(r.dir, { recursive: true });
+    const stream = createWriteStream(path);
+    let markWhole = (): void => undefined;
+    const whole = new Promise<void>((resolve) => (markWhole = resolve));
+    const f: SoundFile = { kind, turn, path, stream, bytes: 0, failed: null, ended: false, whole, markWhole, closed: new Promise<void>((resolve) => stream.once('close', () => resolve())) };
+    stream.on('error', (e) => {
+      if (f.failed === null) log.warn(`ghost: sound: ${soundMemberName(kind, turn)} could not be written: ${describeError(e)}`);
+      f.failed ??= describeError(e);
+    });
+    s.files.set(key, f);
+    return f;
+  };
+
+  const endSoundFile = (f: SoundFile): void => {
+    if (f.ended) return;
+    f.ended = true;
+    f.stream.end();
+    f.markWhole();
+  };
+
+  /** What the page's recorders hand over: a piece of a turn's file is written as it comes; the file's end closes it. */
+  const onSound = (r: Rec, s: RecSound, e: GhostRecordEvent): void => {
+    const turn = e.take - s.base;
+    // A take of this recording: numbered from its first, and asked for by now (its number is taken before the page is told).
+    if (turn < 0 || e.take >= nextTake) return;
+    const f = soundFile(r, s, e.kind, turn);
+    if (f.ended) return;
+    if (e.type === 'data') {
+      if (f.failed !== null) return;
+      f.bytes += e.bytes.byteLength;
+      f.stream.write(e.bytes);
+      return;
+    }
+    if (e.error !== null) {
+      log.warn(`ghost: sound: ${soundMemberName(e.kind, turn)}: ${e.error}`);
+      f.failed ??= e.error;
+    }
+    endSoundFile(f);
+  };
+
+  /** A turn's own files: its take is started (the take before it ends in the same step on the page). */
+  const startTake = (r: Rec): void => {
+    const s = r.sound;
+    if (!s) return;
+    const turn = s.takes.length;
+    const take = nextTake++;
+    const none = (error: string): GhostTakeStarted => ({ take, table: null, voice: null, error });
+    let started: Promise<GhostTakeStarted>;
+    try {
+      started = s.port.recordStart({ take, voice: s.voice }).catch((e: unknown) => none(describeError(e)));
+    } catch (e) {
+      started = Promise.resolve(none(describeError(e)));
+    }
+    s.takes.push(started);
+    void started.then((st) => {
+      if (st.error !== null) log.warn(`ghost: sound: turn ${turn + 1}: ${st.error}`);
+      const live = st.voice !== null;
+      if (s.voice && s.voiceLive !== live) {
+        s.voiceLive = live;
+        emit();
+      }
+    });
+  };
+
+  /** The end of a recording's sound: the page's recorders stop, the last pieces are waited for, every file is closed. */
+  const closeSound = async (r: Rec): Promise<GhostTakeStarted[]> => {
+    const s = r.sound;
+    if (!s) return [];
+    try {
+      s.port.recordStop();
+    } catch (e) {
+      log.warn(`ghost: sound: stopping the recorders: ${describeError(e)}`);
+    }
+    const takes = await Promise.all(s.takes);
+    // Every track that was started has a file, though its first piece may still be on its way.
+    takes.forEach((st, turn) => {
+      for (const kind of SOUND_KINDS) if (st[kind] !== null) soundFile(r, s, kind, turn);
+    });
+    const files = [...s.files.values()];
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const all = await Promise.race([Promise.all(files.map((f) => f.whole)).then(() => true), new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), SOUND_END_WAIT_MS)))]);
+    if (timer !== null) clearTimeout(timer);
+    if (!all) log.warn('ghost: sound: the last pieces of the sound did not come in time; the files are closed as they are');
+    s.off();
+    for (const f of files) endSoundFile(f);
+    await Promise.all(files.map((f) => f.closed));
+    return takes;
+  };
+
+  /**
+   * What each turn of a recorded game has of its sound: the manifest's entries, each with its `offsetMs` (the
+   * recorder's start minus the turn's KEYFRAME on the wall clock). What no turn plays is deleted: a file that failed
+   * or is empty, and the files of a turn that began and was never finished.
+   */
+  const soundOf = async (r: Rec, takes: GhostTakeStarted[], turns: GhostTurn[], firstChunkWallMs: number): Promise<{ audio: GhostManifest['audio']; note: string | null }> => {
+    const s = r.sound;
+    if (!s) return { audio: {}, note: r.soundRefused ? NO_SOUND_HERE : null };
+    const audio: GhostManifest['audio'] = {};
+    const missing = { table: 0, voice: 0 };
+    for (const kind of SOUND_KINDS) {
+      if (kind === 'voice' && !s.voice) continue;
+      const list: GhostAudioTurns = turns.map((t, i) => {
+        const at = takes[i]?.[kind] ?? null;
+        const f = s.files.get(`${kind}-${i}`);
+        return at !== null && f && f.bytes > 0 && f.failed === null ? { file: soundMemberName(kind, i), offsetMs: ghostOffsetMs(at, firstChunkWallMs, t.startUs) } : null;
+      });
+      missing[kind] = list.filter((x) => x === null).length;
+      if (missing[kind] < list.length) audio[kind] = list;
+    }
+    for (const f of s.files.values()) {
+      if (!audio[f.kind]?.[f.turn]) await rm(f.path, { force: true }).catch(() => undefined);
+    }
+    return { audio, note: soundNote(turns.length, missing, s.voice, s.port.canRecord() !== false) };
+  };
+
   const finish = async (r: Rec, outcome: GhostRecordingOutcome): Promise<void> => {
     if (rec === r) rec = null;
     r.tracker.close();
+    // The sound's files are closed before anything is made of the folder, or the folder is deleted.
+    const takes = await closeSound(r);
+    match.setGhostRecording(false);
     for (const line of outcome.problems) log.warn(`ghost: recording: ${line}`);
     if (!outcome.ok) {
       await rm(r.dir, { recursive: true, force: true }).catch(() => undefined);
@@ -622,6 +936,16 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
     };
     try {
       await mkdir(r.dir, { recursive: true });
+      // Sound never fails a ghost: whatever went wrong with it, the game is kept without it.
+      const sound = await soundOf(r, takes, outcome.turns, outcome.firstChunkWallMs).catch((e: unknown): { audio: GhostManifest['audio']; note: string | null } => {
+        log.warn(`ghost: sound: ${describeError(e)}`);
+        return { audio: {}, note: NO_TABLE_SOUND };
+      });
+      if (sound.audio.table || sound.audio.voice) record.audio = sound.audio;
+      if (sound.note !== null) {
+        record.soundNote = sound.note;
+        log.info(`ghost: sound: ${sound.note}`);
+      }
       await writeFile(join(r.dir, RECORDING_FILE), `${JSON.stringify(record, null, 2)}\n`);
     } catch (e) {
       await rm(r.dir, { recursive: true, force: true }).catch(() => undefined);
@@ -631,7 +955,8 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
     pending.unshift(record);
     await prune();
     failed = null;
-    log.info(`ghost: a game on ${record.table.fileName} was recorded as a ghost (${record.turns.length} turns, ${outcome.recorder.bytes} bytes); it waits for Save ghost`);
+    const tracks = [record.audio?.table ? "the table's sound" : null, record.audio?.voice ? "the player's voice" : null].filter((x) => x !== null);
+    log.info(`ghost: a game on ${record.table.fileName} was recorded as a ghost (${record.turns.length} turns, ${outcome.recorder.bytes} bytes, ${tracks.length > 0 ? `with ${tracks.join(' and ')}` : 'without sound'}); it waits for Save ghost`);
     emit();
   };
 
@@ -656,7 +981,21 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
     const recorder = makeRecorder({ port, partCount: fork.partCount, hash: fork.hash, tableFile: fileName, companionBuild: `castcade ${o.appVersion}`.slice(0, 60), file: join(dir, GAME_NAME) });
     recorder.onProblem((text) => log.warn(`ghost: recorder: ${text}`));
     const tracker = new TurnTracker({ clock, ballsPerGame, ...(o.settleMs !== undefined ? { settleMs: o.settleMs } : {}) });
-    const recording = new GhostRecording({ source: tracker, recorder, castrecPath: join(dir, GAME_NAME) });
+    // Sound: a turn boundary of the recording is also the boundary of its sound files (one take per turn).
+    let mine: Rec | null = null;
+    const withTakes: GhostRecorderLike = {
+      started: recorder.started,
+      turnBoundary: () => {
+        if (mine) startTake(mine);
+        return recorder.turnBoundary();
+      },
+      stop: () => recorder.stop(),
+      onProblem: (cb) => recorder.onProblem(cb),
+      onEnded: (cb) => recorder.onEnded(cb),
+    };
+    const recording = new GhostRecording({ source: tracker, recorder: withTakes, castrecPath: join(dir, GAME_NAME) });
+    const page = o.sound ?? null;
+    const cannot = page !== null && page.canRecord() === false;
     const r: Rec = {
       id,
       dir,
@@ -668,10 +1007,23 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
         table: { title, fileName, filePath, fileHash: sha && /^[0-9a-f]{64}$/.test(sha) ? sha : null, vpsGame: ws.currentIdentity?.vpsGame?.id ?? null, rom: null, stream: { protocol: STREAM_PROTOCOL, partCount: fork.partCount, hash: fork.hash, build: fork.build } },
         ballsPerGame,
       },
+      sound: null,
+      soundRefused: cannot,
     };
+    mine = r;
     rec = r;
     failed = null;
     log.info(`ghost: recording this game on ${fileName} as a ghost (${ballsPerGame} balls), from the stream on loopback port ${port}`);
+    if (cannot) log.warn(`ghost: sound: ${NO_SOUND_HERE}`);
+    else if (page) {
+      const sound: RecSound = { port: page, voice: o.recordVoice?.get() ?? false, voiceLive: null, base: nextTake, takes: [], files: new Map(), off: () => undefined };
+      sound.off = page.onRecord((e) => onSound(r, sound, e));
+      r.sound = sound;
+      // The tap first (the page is fed this table's sound for the whole recording), then turn 1's take.
+      match.setGhostRecording(true);
+      startTake(r);
+      log.info(`ghost: sound: the table's sound is recorded${sound.voice ? ", and the player's voice" : ''}, a file per turn`);
+    }
     r.settled = recording.done.then((outcome) => finish(r, outcome)).catch((e: unknown) => log.warn(`ghost: the recording's end: ${describeError(e)}`));
     tracker.feed(ev);
     // The ROM, for the challenger's search of their own tables: from this PC's table list, when the file is in it.
@@ -714,10 +1066,28 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
   };
   const loaded = loadPending().catch((e: unknown) => log.warn(`ghost: the recorded games could not be listed: ${describeError(e)}`));
 
-  /** The package's members beside the manifest: the game, and later the two sound tracks (WORK A19.7). */
-  const membersOf = (dir: string): { members: MemberSource[]; audio: GhostManifest['audio'] } => ({ members: [fileMember(GAME_NAME, join(dir, GAME_NAME))], audio: {} });
+  /**
+   * The package's members beside the manifest: the game, and each turn's sound files that are still in the folder.
+   * `withVoice` false: the voice track is left out, the manifest's entries and the files alike.
+   */
+  const membersOf = (dir: string, r: PendingRecord, withVoice: boolean): { members: MemberSource[]; audio: GhostManifest['audio'] } => {
+    const members: MemberSource[] = [fileMember(GAME_NAME, join(dir, GAME_NAME))];
+    const audio: GhostManifest['audio'] = {};
+    for (const kind of SOUND_KINDS) {
+      const track = r.audio?.[kind];
+      if (!Array.isArray(track) || track.length !== r.turns.length || (kind === 'voice' && !withVoice)) continue;
+      const list: GhostAudioTurns = track.map((t, i) => {
+        const file = soundMemberName(kind, i);
+        return t && t.file === file && Number.isFinite(t.offsetMs) && existsSync(join(dir, file)) ? { file, offsetMs: t.offsetMs } : null;
+      });
+      if (!list.some((t) => t !== null)) continue;
+      audio[kind] = list;
+      for (const t of list) if (t) members.push(fileMember(t.file, join(dir, t.file)));
+    }
+    return { members, audio };
+  };
 
-  const save = async (id: string): Promise<GhostStatus> => {
+  const save = async (id: string, opts: { voice?: boolean } = {}): Promise<GhostStatus> => {
     await loaded;
     const r = pending.find((x) => x.ghostId === id);
     if (!r) throw new Error('That recorded game is not on this PC any more.');
@@ -727,7 +1097,7 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
     if (!path) return status();
     const dir = join(o.pendingDir, id);
     const fileHash = r.table.fileHash ?? (r.table.filePath && o.hashTable ? await o.hashTable(r.table.filePath).catch(() => null) : null) ?? ZERO_SHA256;
-    const parts = membersOf(dir);
+    const parts = membersOf(dir, r, opts.voice !== false);
     const draft: GhostManifestDraft = {
       format: GHOST_FORMAT,
       ghostId: r.ghostId,
@@ -751,7 +1121,7 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     saved = win32.basename(path);
     failed = null;
-    log.info(`ghost: the ghost was saved as ${saved}`);
+    log.info(`ghost: the ghost was saved as ${saved}${parts.audio.voice ? ", with the player's voice" : r.audio?.voice ? ", without the player's voice" : ''}`);
     emit();
     return status();
   };
@@ -784,11 +1154,13 @@ export function createGhostHost(o: GhostHostOptions): GhostHost {
       return status();
     },
     skip() {
-      const p = play;
-      if (p && p.phase === 'lobby' && p.replay && ghostUp(p, match.status())) {
-        log.info('ghost: the recorded ball is skipped');
-        p.replay.skip();
-      }
+      skipNow();
+      return status();
+    },
+    setRecordVoice(on) {
+      o.recordVoice?.set(on);
+      log.info(`ghost: the player's voice is ${on ? 'recorded' : 'not recorded'} with the games recorded from now on`);
+      emit();
       return status();
     },
     arm(on) {

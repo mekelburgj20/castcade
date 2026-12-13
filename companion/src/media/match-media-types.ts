@@ -268,6 +268,11 @@ export interface TableAudioStatus {
 export interface TableAudioFlags {
   send: boolean;
   hear: boolean;
+  /**
+   * Ghost match (WORK A19.5): this rig's VPX sound is fed to the page although nothing may be sent: the page records
+   * it for a ghost. Absent or false: the frames are for sending only.
+   */
+  record?: boolean;
 }
 
 /**

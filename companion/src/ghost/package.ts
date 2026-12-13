@@ -2,9 +2,14 @@
  * Ghost match (ADR 0016, docs/design/ghost-match.md §4): the `.castghost` package, one file a player passes on.
  *
  * A POSIX ustar archive, members stored as they are (the stream's large messages are already deflated, Opus is
- * compressed), in this order: `manifest.json`, `game.castrec`, `table.webm` (optional), `voice.webm` (optional). The
+ * compressed), in this order: `manifest.json`, `game.castrec`, then each turn's sound, a turn after the other:
+ * `table-01.webm`, `voice-01.webm`, `table-02.webm`, … (each optional: a turn without a file plays silently). The
  * header block is the log bundle's (`witness/log-bundle.ts` `tarHeader`); the writer and the reader here work a
  * block at a time, because `game.castrec` is 2 to 8 MB a minute and is never held in memory.
+ *
+ * **One sound file per turn and track**, not one per game (WORK A19.5): a `MediaRecorder` WebM has no duration and
+ * no cues, so a place deep inside a long file cannot be found reliably, and a replay starts each turn's sound at the
+ * turn's start and may skip turns. `audio.table[i]` and `audio.voice[i]` are turn `i`'s files, or null.
  *
  * The manifest names every other member with its size and SHA-256, and is signed (`match/keys.ts` `signCanonical`,
  * over the manifest without its `signature`) with the recorded player's match key. So one check proves the whole
@@ -30,24 +35,60 @@ import type { GhostTurn } from './types.js';
 export const GHOST_FORMAT = 1;
 export const MANIFEST_NAME = 'manifest.json';
 export const GAME_NAME = 'game.castrec';
-export const TABLE_AUDIO_NAME = 'table.webm';
-export const VOICE_AUDIO_NAME = 'voice.webm';
 
-/** The members a manifest may name, in the order they are written. */
-const MEMBER_ORDER: readonly string[] = [GAME_NAME, TABLE_AUDIO_NAME, VOICE_AUDIO_NAME];
-const MEMBER_WORDS: Record<string, string> = { [GAME_NAME]: 'recorded game', [TABLE_AUDIO_NAME]: 'table sound', [VOICE_AUDIO_NAME]: 'voice track' };
+/** The two sound tracks of a ghost: the table's sound, and the recorded player's voice. */
+export type GhostAudioKind = 'table' | 'voice';
+const AUDIO_KINDS: readonly GhostAudioKind[] = ['table', 'voice'];
+const AUDIO_WORDS: Record<GhostAudioKind, string> = { table: 'table sound', voice: 'voice track' };
+/** A game with more turns than this is not one a ghost is made of (ten balls and their extra balls are far under it). */
+export const MAX_TURNS = 200;
+
+/** A turn's sound file: `table-01.webm`, `voice-12.webm`. `turn`: the ghost's own count of turns, from 0. */
+export function soundMemberName(kind: GhostAudioKind, turn: number): string {
+  return `${kind}-${String(turn + 1).padStart(2, '0')}.webm`;
+}
+
+/** Which turn's which track a member is; null: it is no sound file. */
+function soundMemberOf(name: string): { kind: GhostAudioKind; turn: number } | null {
+  const m = /^(table|voice)-(\d{2,3})\.webm$/.exec(name);
+  if (!m) return null;
+  const kind = m[1] as GhostAudioKind;
+  const turn = Number(m[2]) - 1;
+  return turn >= 0 && turn < MAX_TURNS && soundMemberName(kind, turn) === name ? { kind, turn } : null;
+}
+
+/** Where a member goes in the archive: the game, then each turn's table sound and voice. Under 0: no member of a ghost. */
+function memberRank(name: string): number {
+  if (name === GAME_NAME) return 0;
+  const sound = soundMemberOf(name);
+  return sound ? 1 + sound.turn * 2 + AUDIO_KINDS.indexOf(sound.kind) : -1;
+}
+
+/** What a member is, in words for the player. */
+function memberWords(name: string): string {
+  const sound = soundMemberOf(name);
+  return name === GAME_NAME ? 'recorded game' : sound ? `${AUDIO_WORDS[sound.kind]} of turn ${sound.turn + 1}` : name;
+}
+
 const BLOCK = 512;
 /** A manifest is a few kilobytes and a score timeline; anything near this is not one. */
 const MANIFEST_MAX_BYTES = 16 * 1024 * 1024;
 /** An archive with more members than this is not a ghost; the walk stops. */
-const MAX_MEMBERS = 16;
+const MAX_MEMBERS = 2 + 2 * MAX_TURNS;
 
+/** One turn's file of a sound track. */
 export interface GhostAudioTrack {
-  /** The member that holds the track. */
+  /** The member that holds it: `soundMemberName` of the track and the turn. */
   file: string;
-  /** The track's start minus the stream's first chunk on the wall clock, in milliseconds (negative: the track began first). */
+  /**
+   * When the track's recorder started minus the turn's KEYFRAME (`startUs`), on the recording PC's wall clock, in
+   * milliseconds. Negative: the sound began first.
+   */
   offsetMs: number;
 }
+
+/** A sound track, a turn after the other: turn `i`'s file, or null where that turn has none (it plays silently). */
+export type GhostAudioTurns = Array<GhostAudioTrack | null>;
 
 export interface GhostMemberEntry {
   bytes: number;
@@ -79,7 +120,8 @@ export interface GhostManifest {
   ballsPerGame: number;
   turns: GhostTurn[];
   finalScore: number;
-  audio: { table?: GhostAudioTrack; voice?: GhostAudioTrack };
+  /** The sound, a file per turn. A track that is absent was not recorded at all; one that is there is as long as `turns`. */
+  audio: { table?: GhostAudioTurns; voice?: GhostAudioTurns };
   witness: { scoreRef: string | null };
   /** Every member but the manifest itself, by name. */
   members: Record<string, GhostMemberEntry>;
@@ -166,6 +208,8 @@ export function validateManifest(value: unknown): string[] {
   const turns = value['turns'];
   if (!Array.isArray(turns) || turns.length === 0) {
     errors.push('The ghost holds no turns.');
+  } else if (turns.length > MAX_TURNS) {
+    errors.push(`The ghost holds ${turns.length} turns, which is more than a game has.`);
   } else {
     let before: GhostTurn | null = null;
     for (let i = 0; i < turns.length; i++) {
@@ -185,20 +229,41 @@ export function validateManifest(value: unknown): string[] {
   if (!isObject(members) || !named.includes(GAME_NAME)) errors.push('The ghost does not list its recorded game.');
   for (const name of named) {
     const entry = isObject(members) ? members[name] : null;
-    if (!MEMBER_ORDER.includes(name)) errors.push(`The ghost lists a file this version does not know (${name}).`);
-    else if (!isObject(entry) || !isCount(entry['bytes']) || typeof entry['sha256'] !== 'string' || !HEX64.test(entry['sha256'])) errors.push(`The ghost's entry for its ${MEMBER_WORDS[name]} is damaged.`);
+    if (memberRank(name) < 0) errors.push(`The ghost lists a file this version does not know (${name}).`);
+    else if (!isObject(entry) || !isCount(entry['bytes']) || typeof entry['sha256'] !== 'string' || !HEX64.test(entry['sha256'])) errors.push(`The ghost's entry for its ${memberWords(name)} is damaged.`);
   }
 
   const audio = value['audio'];
   if (!isObject(audio)) {
     errors.push('The ghost does not say which sound it carries.');
   } else {
-    for (const [key, file] of [['table', TABLE_AUDIO_NAME], ['voice', VOICE_AUDIO_NAME]] as const) {
-      const track = audio[key];
+    // Every sound file the manifest lists belongs to a turn that names it, and the other way round.
+    const used = new Set<string>();
+    for (const kind of AUDIO_KINDS) {
+      const track = audio[kind];
       if (track === undefined) continue;
-      if (!isObject(track) || track['file'] !== file || typeof track['offsetMs'] !== 'number' || !Number.isFinite(track['offsetMs'])) errors.push(`The ghost's ${MEMBER_WORDS[file]} entry is damaged.`);
-      else if (!named.includes(file)) errors.push(`The ghost names a ${MEMBER_WORDS[file]} it does not list.`);
+      if (!Array.isArray(track)) {
+        errors.push(`The ghost's ${AUDIO_WORDS[kind]} entry is damaged.`);
+        continue;
+      }
+      if (Array.isArray(turns) && track.length !== turns.length) {
+        errors.push(`The ghost's ${AUDIO_WORDS[kind]} is for ${track.length} ${track.length === 1 ? 'turn' : 'turns'}, and the ghost holds ${turns.length}.`);
+        continue;
+      }
+      for (let i = 0; i < track.length; i++) {
+        const t: unknown = track[i];
+        if (t === null) continue;
+        const file = soundMemberName(kind, i);
+        if (!isObject(t) || t['file'] !== file || typeof t['offsetMs'] !== 'number' || !Number.isFinite(t['offsetMs'])) {
+          // One sentence for the first turn that is wrong, as for the turns themselves.
+          errors.push(`The ghost's entry for its ${memberWords(file)} is damaged.`);
+          break;
+        }
+        if (!named.includes(file)) errors.push(`The ghost names a ${memberWords(file)} it does not list (${file}).`);
+        used.add(file);
+      }
     }
+    for (const name of named) if (soundMemberOf(name) && !used.has(name)) errors.push(`The ghost lists a sound file no turn plays (${name}).`);
   }
 
   const witness = value['witness'];
@@ -244,7 +309,7 @@ export function fileMember(name: string, path: string): MemberSource {
 
 export interface PackageInput {
   manifest: GhostManifestDraft;
-  /** `game.castrec`, and the sound tracks the manifest's `audio` names. Any order; they are written in the package's. */
+  /** `game.castrec`, and the sound files the manifest's `audio` names. Any order; they are written in the package's. */
   members: readonly MemberSource[];
   /** The match key whose public half is `manifest.player.publicKey`. */
   privateKey: KeyObject;
@@ -253,7 +318,7 @@ export interface PackageInput {
 }
 
 function inOrder(members: readonly MemberSource[]): MemberSource[] {
-  return [...members].sort((a, b) => MEMBER_ORDER.indexOf(a.name) - MEMBER_ORDER.indexOf(b.name));
+  return [...members].sort((a, b) => memberRank(a.name) - memberRank(b.name));
 }
 
 /**
@@ -264,7 +329,7 @@ function inOrder(members: readonly MemberSource[]): MemberSource[] {
 export async function sealManifest(draft: GhostManifestDraft, members: readonly MemberSource[], privateKey: KeyObject): Promise<GhostManifest> {
   const listed: Record<string, GhostMemberEntry> = {};
   for (const m of inOrder(members)) {
-    if (!MEMBER_ORDER.includes(m.name)) throw new GhostPackageError([`A ghost has no file called ${m.name}.`]);
+    if (memberRank(m.name) < 0) throw new GhostPackageError([`A ghost has no file called ${m.name}.`]);
     if (Object.hasOwn(listed, m.name)) throw new GhostPackageError([`${m.name} was given twice.`]);
     listed[m.name] = await sha256OfChunks(m.chunks());
   }
@@ -418,11 +483,11 @@ export async function readPackageFrom(source: RandomAccessReader): Promise<ReadP
   for (const [name, entry] of Object.entries(manifest.members)) {
     const m = inArchive.get(name);
     if (!m) {
-      errors.push(`The ghost file is missing its ${MEMBER_WORDS[name] ?? name} (${name}).`);
+      errors.push(`The ghost file is missing its ${memberWords(name)} (${name}).`);
       continue;
     }
     const sha256 = m.bytes === entry.bytes ? (await sha256OfChunks(readerChunks(sliceReader(source, m.offset, m.bytes)))).sha256 : null;
-    if (sha256 !== entry.sha256) errors.push(`The ghost's ${MEMBER_WORDS[name] ?? name} (${name}) is not the one that was saved: the file was changed, or it is damaged.`);
+    if (sha256 !== entry.sha256) errors.push(`The ghost's ${memberWords(name)} (${name}) is not the one that was saved: the file was changed, or it is damaged.`);
     members[name] = m;
   }
   return errors.length > 0 ? { ok: false, errors } : { ok: true, manifest, members };

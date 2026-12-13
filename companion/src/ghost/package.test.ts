@@ -21,11 +21,11 @@ import {
   readPackageBytes,
   sealManifest,
   signManifest,
-  TABLE_AUDIO_NAME,
+  soundMemberName,
   validateManifest,
   verifyManifest,
-  VOICE_AUDIO_NAME,
   writePackage,
+  type GhostAudioTurns,
   type GhostManifest,
   type GhostManifestDraft,
   type MemberSource,
@@ -36,6 +36,11 @@ const GAME = readFileSync(repo('fixtures/ghost/nudge-test.castrec'));
 const TABLE_SOUND = Buffer.concat([Buffer.from('\x1a\x45\xdf\xa3 not really Opus: '), randomBytes(3000)]);
 const VOICE = randomBytes(700);
 const KEYS = generateKeys();
+/** Turn 1's sound files; the draft's game has four turns, and the other three play silently. */
+const TABLE_AUDIO_NAME = soundMemberName('table', 0);
+const VOICE_AUDIO_NAME = soundMemberName('voice', 0);
+const tableAudio = (offsetMs = -120): GhostAudioTurns => [{ file: TABLE_AUDIO_NAME, offsetMs }, null, null, null];
+const voiceAudio = (offsetMs = -95): GhostAudioTurns => [{ file: VOICE_AUDIO_NAME, offsetMs }, null, null, null];
 const MTIME = Date.UTC(2026, 11, 12, 20, 0, 0);
 
 function draft(over: Partial<GhostManifestDraft> = {}): GhostManifestDraft {
@@ -60,7 +65,7 @@ function draft(over: Partial<GhostManifestDraft> = {}): GhostManifestDraft {
       { ballNumber: 3, shootAgain: false, finalScore: 9000, startUs: 3_000_000, endUs: 3_561_408, scores: [[0, 2500], [100, 9000]] },
     ],
     finalScore: 9000,
-    audio: { table: { file: TABLE_AUDIO_NAME, offsetMs: -120 } },
+    audio: { table: tableAudio() },
     witness: { scoreRef: null },
     ...over,
   };
@@ -131,7 +136,7 @@ describe('the manifest', () => {
   });
 
   it('validateManifest says what is wrong in plain words', async () => {
-    const good = await sealManifest(draft({ audio: { table: { file: TABLE_AUDIO_NAME, offsetMs: -120 }, voice: { file: VOICE_AUDIO_NAME, offsetMs: 35.5 } } }), [...members(), bytesMember(VOICE_AUDIO_NAME, VOICE)], KEYS.privateKey);
+    const good = await sealManifest(draft({ audio: { table: tableAudio(), voice: voiceAudio(35.5) } }), [...members(), bytesMember(VOICE_AUDIO_NAME, VOICE)], KEYS.privateKey);
     expect(validateManifest(good)).toEqual([]);
     const turn = good.turns[1]!;
     const wrong: Array<[Record<string, unknown>, RegExp]> = [
@@ -163,9 +168,19 @@ describe('the manifest', () => {
       [{ members: { [TABLE_AUDIO_NAME]: good.members[TABLE_AUDIO_NAME] } }, /does not list its recorded game/],
       [{ members: { ...good.members, 'run-me.exe': { bytes: 1, sha256: '0'.repeat(64) } } }, /a file this version does not know \(run-me\.exe\)/],
       [{ members: { ...good.members, [GAME_NAME]: { bytes: 10, sha256: 'short' } } }, /entry for its recorded game is damaged/],
-      [{ members: { [GAME_NAME]: good.members[GAME_NAME] } }, /names a table sound it does not list/],
-      [{ audio: { table: { file: 'elsewhere.webm', offsetMs: 0 } } }, /table sound entry is damaged/],
-      [{ audio: { voice: { file: VOICE_AUDIO_NAME, offsetMs: 'soon' } } }, /voice track entry is damaged/],
+      [{ members: { [GAME_NAME]: good.members[GAME_NAME] } }, /names a table sound of turn 1 it does not list \(table-01\.webm\)/],
+      [{ audio: { table: [{ file: 'elsewhere.webm', offsetMs: 0 }, null, null, null] } }, /entry for its table sound of turn 1 is damaged/],
+      [{ audio: { voice: [{ file: VOICE_AUDIO_NAME, offsetMs: 'soon' }, null, null, null] } }, /entry for its voice track of turn 1 is damaged/],
+      // The old shape, one file for the whole game, is not a ghost's sound.
+      [{ audio: { table: { file: 'table.webm', offsetMs: -120 } } }, /table sound entry is damaged/],
+      // A turn's file in another turn's place.
+      [{ audio: { table: [null, { file: TABLE_AUDIO_NAME, offsetMs: 0 }, null, null], voice: good.audio.voice } }, /entry for its table sound of turn 2 is damaged/],
+      // A list that is not as long as the game.
+      [{ audio: { table: tableAudio().slice(0, 3), voice: good.audio.voice } }, /table sound is for 3 turns, and the ghost holds 4/],
+      [{ audio: { table: good.audio.table, voice: [null] } }, /voice track is for 1 turn, and the ghost holds 4/],
+      // A sound file that is listed and that no turn plays.
+      [{ audio: { table: good.audio.table } }, /lists a sound file no turn plays \(voice-01\.webm\)/],
+      [{ members: { ...good.members, 'table.webm': { bytes: 1, sha256: '0'.repeat(64) } } }, /a file this version does not know \(table\.webm\)/],
       [{ audio: null }, /which sound/],
       [{ witness: {} }, /Witness score reference/],
       [{ signature: '' }, /not signed/],
@@ -181,7 +196,7 @@ describe('the manifest', () => {
     // What a later version adds is no error here.
     expect(validateManifest({ ...good, highlights: [1, 2, 3] })).toEqual([]);
     // A game that ended before its last ball is still a ghost.
-    expect(validateManifest({ ...good, turns: good.turns.slice(0, 2) })).toEqual([]);
+    expect(validateManifest({ ...good, turns: good.turns.slice(0, 2), audio: { table: good.audio.table!.slice(0, 2), voice: good.audio.voice!.slice(0, 2) } })).toEqual([]);
   });
 
   it('SHA-256 of bytes, whole or in chunks', async () => {
@@ -215,7 +230,7 @@ describe('the package in memory', () => {
     expect((await indexCastrecFrom(sliceReader(memoryReader(bytes), game.offset, game.bytes))).chunks).toEqual(indexCastrec(GAME).chunks);
 
     // Members are written in the package's order whatever order they were given in, and the same input gives the same bytes.
-    const voiced = { audio: { table: { file: TABLE_AUDIO_NAME, offsetMs: -120 }, voice: { file: VOICE_AUDIO_NAME, offsetMs: -95 } } };
+    const voiced = { audio: { table: tableAudio(), voice: voiceAudio() } };
     const shuffled = await pack(voiced, [bytesMember(VOICE_AUDIO_NAME, VOICE), bytesMember(TABLE_AUDIO_NAME, TABLE_SOUND), bytesMember(GAME_NAME, GAME)]);
     expect(listTar(shuffled.bytes).map((m) => m.name)).toEqual([MANIFEST_NAME, GAME_NAME, TABLE_AUDIO_NAME, VOICE_AUDIO_NAME]);
     expect((await pack(voiced, [...members(), bytesMember(VOICE_AUDIO_NAME, VOICE)])).bytes).toEqual(shuffled.bytes);
@@ -227,10 +242,45 @@ describe('the package in memory', () => {
     expect((await readPackageBytes(silent.bytes)).ok).toBe(true);
   });
 
+  it('a sound file per turn and track: written a turn after the other, a turn without one, a missing file, a list that is not as long as the game', async () => {
+    const table2 = randomBytes(900);
+    const voice4 = randomBytes(500);
+    const audio = {
+      table: [{ file: 'table-01.webm', offsetMs: -12 }, { file: 'table-02.webm', offsetMs: 4 }, null, null],
+      voice: [{ file: 'voice-01.webm', offsetMs: 7 }, null, null, { file: 'voice-04.webm', offsetMs: -3 }],
+    };
+    const list = [bytesMember('voice-04.webm', voice4), bytesMember('table-02.webm', table2), bytesMember(VOICE_AUDIO_NAME, VOICE), ...members()];
+    const { bytes, manifest } = await pack({ audio }, list);
+    // Each turn's table sound, then its voice, whatever order they were given in.
+    expect(listTar(bytes).map((m) => m.name)).toEqual([MANIFEST_NAME, GAME_NAME, 'table-01.webm', 'voice-01.webm', 'table-02.webm', 'voice-04.webm']);
+    const read = await readPackageBytes(bytes);
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    expect(read.manifest.audio).toEqual(audio);
+    const at = (name: string): Buffer => bytes.subarray(read.members[name]!.offset, read.members[name]!.offset + read.members[name]!.bytes);
+    expect(at('table-02.webm')).toEqual(table2);
+    expect(at('voice-04.webm')).toEqual(voice4);
+    expect(soundMemberName('table', 11)).toBe('table-12.webm');
+    expect(soundMemberName('voice', 99)).toBe('voice-100.webm');
+
+    // An archive that lacks a turn's sound file its manifest lists.
+    const parts: Uint8Array[] = [];
+    for await (const piece of packageStream(manifest, list.filter((m) => m.name !== 'table-02.webm'), MTIME)) parts.push(piece);
+    expect(await readPackageBytes(Buffer.concat(parts))).toEqual({ ok: false, errors: ['The ghost file is missing its table sound of turn 2 (table-02.webm).'] });
+
+    // Saving: a file a turn names and nobody gave, a list for another number of turns, a file no turn plays, a name that is no turn's.
+    await expect(pack({ audio }, list.filter((m) => m.name !== 'voice-04.webm'))).rejects.toThrow(/names a voice track of turn 4 it does not list \(voice-04\.webm\)/);
+    await expect(pack({ audio: { table: tableAudio().slice(0, 3) } })).rejects.toThrow(/table sound is for 3 turns, and the ghost holds 4/);
+    await expect(pack({ audio: { table: [...tableAudio(), null] } })).rejects.toThrow(/table sound is for 5 turns, and the ghost holds 4/);
+    await expect(pack({ audio: {} })).rejects.toThrow(/lists a sound file no turn plays \(table-01\.webm\)/);
+    await expect(pack({ audio }, [...list, bytesMember('table-5.webm', table2)])).rejects.toThrow(/A ghost has no file called table-5\.webm/);
+    await expect(pack({ audio }, [...list, bytesMember('table.webm', table2)])).rejects.toThrow(/A ghost has no file called table\.webm/);
+  });
+
   it('one flipped byte in a member is found, and the member is named', async () => {
     const { bytes } = await pack();
     const tar = listTar(bytes);
-    for (const [member, words] of [[tar[1]!, /recorded game \(game\.castrec\) is not the one that was saved/], [tar[2]!, /table sound \(table\.webm\) is not the one that was saved/]] as const) {
+    for (const [member, words] of [[tar[1]!, /recorded game \(game\.castrec\) is not the one that was saved/], [tar[2]!, /table sound of turn 1 \(table-01\.webm\) is not the one that was saved/]] as const) {
       for (const at of [member.at, member.at + Math.floor(member.size / 2), member.at + member.size - 1]) {
         const flipped = Buffer.from(bytes);
         flipped[at] = flipped[at]! ^ 0x01;
@@ -270,27 +320,27 @@ describe('the package in memory', () => {
       for await (const piece of packageStream(manifest, list, MTIME)) parts.push(piece);
       return Buffer.concat(parts);
     };
-    expect(await readPackageBytes(await archive([bytesMember(GAME_NAME, GAME)]))).toEqual({ ok: false, errors: ['The ghost file is missing its table sound (table.webm).'] });
+    expect(await readPackageBytes(await archive([bytesMember(GAME_NAME, GAME)]))).toEqual({ ok: false, errors: ['The ghost file is missing its table sound of turn 1 (table-01.webm).'] });
     expect(await readPackageBytes(await archive([bytesMember(TABLE_AUDIO_NAME, TABLE_SOUND)]))).toEqual({ ok: false, errors: ['The ghost file is missing its recorded game (game.castrec).'] });
 
     // An archive that carries more than its manifest lists: a whole second archive's members appended after the first's.
     const whole = await archive(members());
-    const extra = (await pack({ audio: { table: { file: TABLE_AUDIO_NAME, offsetMs: 0 }, voice: { file: VOICE_AUDIO_NAME, offsetMs: 0 } } }, [...members(), bytesMember(VOICE_AUDIO_NAME, VOICE)])).bytes;
+    const extra = (await pack({ audio: { table: tableAudio(0), voice: voiceAudio(0) } }, [...members(), bytesMember(VOICE_AUDIO_NAME, VOICE)])).bytes;
     const voice = listTar(extra)[3]!;
     const withVoice = Buffer.concat([whole.subarray(0, whole.length - 1024), extra.subarray(voice.at - 512)]);
-    expect(await readPackageBytes(withVoice)).toEqual({ ok: false, errors: ['The ghost file holds a file its manifest does not list (voice.webm).'] });
+    expect(await readPackageBytes(withVoice)).toEqual({ ok: false, errors: ['The ghost file holds a file its manifest does not list (voice-01.webm).'] });
     const game = listTar(whole)[1]!;
     const twice = Buffer.concat([whole.subarray(0, whole.length - 1024), whole.subarray(game.at - 512)]);
-    expect(await readPackageBytes(twice)).toEqual({ ok: false, errors: ['The ghost file holds game.castrec twice.', 'The ghost file holds table.webm twice.'] });
+    expect(await readPackageBytes(twice)).toEqual({ ok: false, errors: ['The ghost file holds game.castrec twice.', 'The ghost file holds table-01.webm twice.'] });
   });
 
   it('a file that is cut off, or is not a ghost at all, says so', async () => {
     const { bytes } = await pack();
     const tar = listTar(bytes);
     expect(await readPackageBytes(bytes.subarray(0, tar[1]!.at + 5000))).toEqual({ ok: false, errors: ['The ghost file is cut off: it ends inside game.castrec.'] });
-    expect(await readPackageBytes(bytes.subarray(0, tar[2]!.at + 10))).toEqual({ ok: false, errors: ['The ghost file is cut off: it ends inside table.webm.'] });
+    expect(await readPackageBytes(bytes.subarray(0, tar[2]!.at + 10))).toEqual({ ok: false, errors: ['The ghost file is cut off: it ends inside table-01.webm.'] });
     // Cut between two members: the archive is whole as far as it goes, and a listed member is not there.
-    expect(await readPackageBytes(bytes.subarray(0, tar[2]!.at - 512))).toEqual({ ok: false, errors: ['The ghost file is missing its table sound (table.webm).'] });
+    expect(await readPackageBytes(bytes.subarray(0, tar[2]!.at - 512))).toEqual({ ok: false, errors: ['The ghost file is missing its table sound of turn 1 (table-01.webm).'] });
     for (const junk of [Buffer.alloc(0), Buffer.from('hello'), Buffer.alloc(4096), randomBytes(4096), GAME]) {
       expect(await readPackageBytes(junk)).toEqual({ ok: false, errors: ['This file is not a Castcade ghost.'] });
     }
@@ -307,7 +357,7 @@ describe('the package in memory', () => {
     await expect(pack({}, [...members(), bytesMember('notes.txt', Buffer.from('hi'))])).rejects.toThrow(/no file called notes\.txt/);
     await expect(pack({}, [...members(), bytesMember(GAME_NAME, GAME)])).rejects.toThrow(/given twice/);
     await expect(pack({}, [bytesMember(TABLE_AUDIO_NAME, TABLE_SOUND)])).rejects.toThrow(/does not list its recorded game/);
-    await expect(pack({}, [bytesMember(GAME_NAME, GAME)])).rejects.toThrow(/names a table sound it does not list/);
+    await expect(pack({}, [bytesMember(GAME_NAME, GAME)])).rejects.toThrow(/names a table sound of turn 1 it does not list/);
     await expect(pack({ ballsPerGame: 0 })).rejects.toBeInstanceOf(GhostPackageError);
     await expect(pack({ finalScore: Number.NaN })).rejects.toBeInstanceOf(GhostPackageError);
 

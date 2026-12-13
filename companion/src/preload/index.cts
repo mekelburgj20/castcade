@@ -111,6 +111,7 @@ const CH = {
   ghostArm: 'ghost:arm',
   ghostSave: 'ghost:save',
   ghostDiscard: 'ghost:discard',
+  ghostRecordVoice: 'ghost:recordVoice',
   witnessStatusEvent: 'witness:status',
   streamStatusEvent: 'stream:statusEvent',
   streamPreviewEvent: 'stream:previewEvent',
@@ -291,8 +292,9 @@ const castcade: CastcadeApi = {
     playAnyway: () => ipcRenderer.invoke(CH.ghostPlayAnyway),
     skip: () => ipcRenderer.invoke(CH.ghostSkip),
     arm: (on) => ipcRenderer.invoke(CH.ghostArm, on),
-    save: (id) => ipcRenderer.invoke(CH.ghostSave, id),
+    save: (id, opts) => ipcRenderer.invoke(CH.ghostSave, id, opts),
     discard: (id) => ipcRenderer.invoke(CH.ghostDiscard, id),
+    recordVoice: (on) => ipcRenderer.invoke(CH.ghostRecordVoice, on),
     onStatus(cb) {
       const listener = (_e: Electron.IpcRendererEvent, s: GhostStatus): void => cb(s);
       ipcRenderer.on(CH.ghostStatusEvent, listener);

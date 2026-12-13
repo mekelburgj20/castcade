@@ -48,6 +48,12 @@ export interface MediaSettings {
    * are; `off` sends none and shows none. Native video only.
    */
   pupVideo: PupVideo;
+  /**
+   * Ghost match (WORK A19.5, docs/design/ghost-match.md §3.4): "Record my voice too" on the Match tab's Record a ghost
+   * card: the games recorded as ghosts from now on are recorded with this PC's microphone, a track of its own. Off
+   * until the player turns it on; kept here, beside the microphone it is about.
+   */
+  ghostRecordVoice: boolean;
 }
 
 export type VideoPath = 'native' | 'electron';
@@ -57,7 +63,7 @@ export const DEFAULT_STUN = ['stun:stun.l.google.com:19302', 'stun:stun1.l.googl
 export const DEFAULT_VIDEO_MAX_KBPS = 20_000;
 const VIDEO_MAX_KBPS_RANGE = { min: 500, max: 50_000 } as const;
 
-export const DEFAULT_MEDIA_SETTINGS: MediaSettings = { micDeviceId: null, muted: false, turn: null, stun: [...DEFAULT_STUN], mainBounds: null, videoPath: 'native', videoMaxKbps: DEFAULT_VIDEO_MAX_KBPS, pupVideo: 'auto' };
+export const DEFAULT_MEDIA_SETTINGS: MediaSettings = { micDeviceId: null, muted: false, turn: null, stun: [...DEFAULT_STUN], mainBounds: null, videoPath: 'native', videoMaxKbps: DEFAULT_VIDEO_MAX_KBPS, pupVideo: 'auto', ghostRecordVoice: false };
 
 /** `RTCIceServer` without the DOM lib. */
 export interface IceServer {
@@ -114,6 +120,7 @@ function sanitize(o: Record<string, unknown>, d: MediaSettings): MediaSettings {
     videoPath: o.videoPath === 'native' || o.videoPath === 'electron' ? o.videoPath : d.videoPath,
     videoMaxKbps: readVideoMaxKbps(o.videoMaxKbps) ?? d.videoMaxKbps,
     pupVideo: o.pupVideo === 'auto' || o.pupVideo === 'off' ? o.pupVideo : d.pupVideo,
+    ghostRecordVoice: typeof o.ghostRecordVoice === 'boolean' ? o.ghostRecordVoice : d.ghostRecordVoice,
   };
 }
 

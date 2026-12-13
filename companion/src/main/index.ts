@@ -65,7 +65,7 @@ import { createOverlayServer, overlayStateFrom, type OverlayServer } from '../me
 import { resolveFfmpeg } from '../media/ffmpeg-path.js';
 import { createStreamHost, type StreamHost } from './stream-host.js';
 import { createMatchHost, type MatchHost } from './match-host.js';
-import { readAbout, readAwayAnswer, readEndMatch, readGhostArm, readGhostId, readOrderMove, readPlayer, readStance } from './match-ipc.js';
+import { readAbout, readAwayAnswer, readEndMatch, readGhostArm, readGhostId, readGhostSave, readGhostVoice, readOrderMove, readPlayer, readStance } from './match-ipc.js';
 import { matchSignalling, parseMatchIdentity } from './match-setup.js';
 import { linkFromArgv, linkIsTrusted, looksLikePastedLink, registerLinkProtocol } from './deep-link.js';
 import { askLeave, askQuit, oneAtATime, type QuitAnswer } from './quit-question.js';
@@ -78,6 +78,7 @@ import { createVpxLauncher } from '../launch/vpx-launch.js';
 import { createWatchHost, type WatchHost } from './watch-host.js';
 import { createGhostHost, type GhostHost } from './ghost-host.js';
 import { smokeGhostWorkers } from './ghost-smoke.js';
+import { smokeGhostSound } from '../media/ghost-sound-smoke.js';
 import { createStream3dHost, type ForkQuit, type Stream3dHost } from './stream3d-host.js';
 import { createTunnelEnd, freeLoopbackPort } from '../watch/tunnel-end.js';
 import { HiddenVpx } from '../witness/hidden-vpx.js';
@@ -197,10 +198,16 @@ if (argv.includes('--smoke')) {
     // Ghost match (A19.6): the replay's and the recorder's worker threads start from this build (inside the asar when
     // packaged), do one small job on loopback and a temporary folder of their own, and end. Full edition only.
     const ghosts = features.match ? smokeGhostWorkers().catch((err: unknown) => ({ ok: false, detail: `(${err instanceof Error ? err.message : String(err)})` })) : Promise.resolve(null);
-    void ghosts.then((g) => {
-      if (g) process.stdout.write(`ghost-workers ${g.ok ? 'ok' : 'FAILED'} ${g.detail}\n`);
-      app.exit(ok && kit.ok && (g?.ok ?? true) ? 0 : 1);
-    });
+    // Ghost match (A19.5): a ghost's sound is recorded by a page's MediaRecorder as Opus in WebM: asked of one hidden
+    // page of this build (`media/ghost-sound-smoke.ts`). `ghost-sound ok`; `FAILED` (a page said no) fails the smoke;
+    // `unknown` (no page could be asked) is printed and fails nothing: the app asks again at its first panel page.
+    void ghosts
+      .then(async (g) => ({ g, sound: features.match ? await smokeGhostSound() : null }))
+      .then(({ g, sound }) => {
+        if (g) process.stdout.write(`ghost-workers ${g.ok ? 'ok' : 'FAILED'} ${g.detail}\n`);
+        if (sound) process.stdout.write(`ghost-sound ${sound.ok === null ? 'unknown' : sound.ok ? 'ok' : 'FAILED'} ${sound.detail}\n`);
+        app.exit(ok && kit.ok && (g?.ok ?? true) && sound?.ok !== false ? 0 : 1);
+      });
   };
   const smokeGiveUp = setTimeout(() => smokeDone(false, '(no answer within 30 s)'), 30_000);
   void smokeJournalPipe().then(
@@ -865,8 +872,9 @@ function registerIpc(
   ipcMain.handle(IPC.ghostPlayAnyway, () => gh().playAnyway());
   ipcMain.handle(IPC.ghostSkip, () => gh().skip());
   ipcMain.handle(IPC.ghostArm, (_e, on: unknown) => gh().arm(readGhostArm(on)));
-  ipcMain.handle(IPC.ghostSave, (_e, id: unknown) => gh().save(readGhostId(id)));
+  ipcMain.handle(IPC.ghostSave, (_e, id: unknown, opts: unknown) => gh().save(readGhostId(id), readGhostSave(opts)));
   ipcMain.handle(IPC.ghostDiscard, (_e, id: unknown) => gh().discard(readGhostId(id)));
+  ipcMain.handle(IPC.ghostRecordVoice, (_e, on: unknown) => gh().setRecordVoice(readGhostVoice(on)));
   ipcMain.handle(IPC.appClipboardText, () => clipboard.readText());
   ipcMain.handle(IPC.appPickFolder, async (_e, defaultPath: unknown) => {
     const opts: Electron.OpenDialogOptions = { properties: ['openDirectory'], title: 'Choose a folder' };
@@ -1384,6 +1392,9 @@ async function main(): Promise<void> {
         return id ? { displayName: st.settings.displayName ?? st.defaultName, keys: id.keys } : null;
       },
       pendingDir: join(userData, 'ghosts', 'pending'),
+      // A19.5: a ghost's sound is recorded and played by the panel page; "Record my voice too" is kept beside the microphone.
+      sound: matchMedia?.ghostSound ?? null,
+      recordVoice: { get: () => mediaSettings.get().ghostRecordVoice, set: (on) => mediaSettings.patch({ ghostRecordVoice: on }) },
       dialogs: {
         openGhost: async () => {
           const opts: Electron.OpenDialogOptions = { properties: ['openFile'], title: 'Play a ghost', filters: ghostFilter };
