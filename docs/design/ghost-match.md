@@ -173,9 +173,13 @@ The signature (`match/keys.ts` `signCanonical`) proves the manifest and the memb
 
 ## 5. Playing against a ghost (B's PC)
 
-**5.1 Preflight**, before the lobby may start, each refusal in plain words: the package verifies (hashes, signature);
-B's fork has said `hello` and its part count and hash equal the manifest's; its build string equals the manifest's;
-the stream protocol version is one this companion speaks; the match's balls per game are the manifest's.
+**5.1 Preflight**, in plain words. Refused when the file is opened: a package that does not verify (hashes,
+signature), a recording with no game, a stream protocol version this companion does not speak. The lobby is opened
+with the manifest's balls per game, so that cannot differ. What makes the 3D view impossible is **a warning passed
+with one press** ("Play anyway"), never a refusal (ADR 0007): B's fork has not said `hello` (plain VPX, 3D watch off),
+its part count or hash is not the manifest's, its build string is not the manifest's. The ghost takes its place in
+the lobby only once the check holds or the warning was passed, so no match starts before it was seen; a match passed
+that way is played in the radio view (§5.4).
 
 **5.2 The ghost is a member.** A scripted `ClientMatch` (`companion/src/match/client.ts`), modelled on `fakeclient`'s
 `FakePlayer` (`fakeclient/src/lib.ts:98-501`), on a `MemoryBus` link (`match/transport.ts:259`) whose host end is one
@@ -201,7 +205,9 @@ the recorded `finalScore` and `shootAgain`; after its last turn, GAME_OVER. It s
    the longest recorded turn. `HostMatch` reads it once, in its constructor (`host.ts:701`): **the lobby must be opened
    for the ghost**; a lobby that already exists cannot take one.
 4. Never a host hand-over target (`transferHost` throws in a lobby, `host.ts:1877`); never AWAY (its link cannot drop).
-5. The lobby's member limit counts it. Its id is `ghost.<ghost id>` and its name `<recorded name> (ghost)`
+5. A ghost lobby is **this PC's alone** (`MatchHost.hostLocal`): no listener, no relay room, no invite code, no UPnP,
+   a member limit of 2, so a second person is refused as from a full lobby; its table cannot be changed. Another PC
+   would open voice and video to the ghost (A19.14 is the protocol flag that lifts this). Its id is `ghost.<ghost id>` and its name `<recorded name> (ghost)`
    (`ghostPlayerId`, `ghostDisplayName`, `isGhostPlayerId`): the mark the lobby's rows can show, with no protocol change.
 6. **The restart record** (`main/match-resume.ts`) saves the ghost's row like any member's and, after a restart, waits
    for a HELLO signed with that row's key (`host.ts:785-857, 2449`). A ghost lobby is not resumed in version 1: the
@@ -300,7 +306,8 @@ export interface GhostReplay {
 | File | Edit |
 |---|---|
 | `companion/src/main/stream3d-host.ts` | `forkFacts()` (build, part count, hash, stream port of the connected fork); `setLocalPeer(id, { port, caps })`, read by the `aim` dep and given to `machine.peerCaps` |
-| `companion/src/main/match-host.ts` | the ghost filtered in `mediaPeersOf`; the bus part added to the `CompositeTransport`; lobby options for a ghost (`ballEndTimeoutMs`, order of play); the recorder's lifecycle; the recording override in `syncTableAudio` |
+| `companion/src/main/ghost-host.ts` (new) | both flows: open a package, the ghost lobby, the replay, the ghost member, the preflight warning, Skip; arm a recording, the recorder and the turn tracker at the detector's game start, the pending recordings under `<userData>/ghosts/pending`, Save ghost |
+| `companion/src/main/match-host.ts` | `hostLocal` (a lobby of this PC alone, the ghost's link as its only transport part, `size: 2`, the recording's `ballEndTimeoutMs`, no restart record); local members left out of `mediaPeersOf` and of the voice adapter (`remoteVoice`); the radio view in `syncVrMode`; the recording override in `syncTableAudio` |
 | `companion/src/media/table-audio-policy.ts` | a `recording` input to `tableAudioPlan` |
 | `companion/src/media/panel-page.ts` | the two record destinations and `MediaRecorder`s; ghost playback; their IPC channels |
 | `companion/src/witness/log-bundle.ts` | export the tar header builder |
