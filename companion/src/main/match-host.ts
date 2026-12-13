@@ -125,7 +125,7 @@ import { clipFolderName, listClips, loadClip, type ClipSummary, type SaveFramesR
 import { benchHint, benchRequestFrom, benchStep, liveRefusal, type BenchState, type BenchStatus, type BenchView } from '../media/bench.js';
 import { tuneWords, VR_LAYER_POINTER_PROTOCOL, VR_LAYER_SCOREBOARD_ROOM_PROTOCOL, VR_LAYER_STICK_PROTOCOL } from '../media/vr-layer.js';
 import type { TableAudioHelper } from '../media/audio-helper.js';
-import { tableAudioPid, tableAudioPlan } from '../media/table-audio-policy.js';
+import { tableAudioPid, tableAudioPlan, tapWanted } from '../media/table-audio-policy.js';
 import { RECIPE_VERSION } from '../patcher/render.js';
 import { openPort, portMappingLine, type PortMapping, type PortMapResult } from './port-mapping.js';
 import type { MatchStream3d, Stream3dHost, Stream3dView } from './stream3d-host.js';
@@ -603,6 +603,17 @@ export interface MatchHost {
    */
   setLocalLine(line: string | null): void;
   /**
+   * Ghost match (§5.4): what "Skip this recorded ball" in the in-game menu does while a member inside this process is
+   * up (the Match tab's Skip); null: nobody recorded is up, and the menu has no such line.
+   */
+  setLocalSkip(skip: (() => void) | null): void;
+  /**
+   * Ghost match (§3.4, WORK A19.5): a game on this PC is being recorded as a ghost: this rig's VPX is tapped for the
+   * whole recording, whatever the phase and whoever is up, and the panel page is fed its sound to record. Nothing is
+   * muted and nothing more is sent to anybody by it (`tableAudioPlan`'s `recording`).
+   */
+  setGhostRecording(on: boolean): void;
+  /**
    * On quit: leave any match and close the cue window. A15: `keepForRestart` (Castcade restarts to install an update):
    * a started match is not left; it is closed here and rejoined at the next start.
    */
@@ -964,6 +975,8 @@ interface Active {
   local?: true;
   /** Ghost match: the line `setLocalLine` put on the panel, to take down no other. */
   localLine?: string | null;
+  /** Ghost match: the in-game menu's "Skip this recorded ball" (`setLocalSkip`); absent or null: no such line. */
+  localSkip?: (() => void) | null;
 }
 
 /** D2.9: the saved TURN relay as the Match tab sees it: never the credential itself. */
@@ -1693,6 +1706,8 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
    * this rig's own table audible (the controller's status change reaches here through `emit`).
    */
   let tableLogged = '';
+  /** Ghost match: a game on this PC is being recorded as a ghost (`setGhostRecording`). */
+  let ghostRecording = false;
   const syncTableAudio = (): void => {
     const a = active;
     const panel = a ? a.controller.panel() : null;
@@ -1700,17 +1715,18 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     // not played the table of the player who is up.
     const own = a ? ownGameNow(a) : false;
     const hold = a ? a.controller.status().initialsHold || own : false;
-    const plan = tableAudioPlan(panel, settings, { initialsHold: hold, ownGame: own });
+    const plan = tableAudioPlan(panel, settings, { initialsHold: hold, ownGame: own, recording: ghostRecording });
     // For the log: the hold is what keeps this table unmuted right now.
     const heldOpen = hold && !plan.muteMine && tableAudioPlan(panel, settings).muteMine;
     const why = own ? "a game of this player's own" : 'initials hold';
     const pid = a ? tableAudioPid(opts.media?.capturePid?.(), witness.vpxPid?.()) : null;
-    opts.tableAudio?.apply({ mutePid: plan.muteMine ? pid : null, tapPid: plan.tapMine ? pid : null });
+    // Ghost match: the tap is also held on for a ghost's recording; the page then records what it brings.
+    opts.tableAudio?.apply({ mutePid: plan.muteMine ? pid : null, tapPid: tapWanted(plan) ? pid : null });
     // D2.10: my table under my voice while I am up; back to its own volume the moment I am not.
     if (plan.levelMine !== null && pid !== null) opts.tableAudio?.level(pid, plan.levelMine);
     else opts.tableAudio?.unlevel();
-    opts.media?.setTableAudio?.({ send: plan.tapMine && pid !== null, hear: plan.playTableOf !== null });
-    const words = `mute ${plan.muteMine ? 'on' : heldOpen ? `off (${why})` : 'off'}, send ${plan.tapMine ? 'on' : 'off'}, play ${plan.playTableOf ?? 'nobody'}, mine at ${plan.levelMine ?? 100} %, VPX pid ${pid ?? 'unknown'}`;
+    opts.media?.setTableAudio?.({ send: plan.tapMine && pid !== null, hear: plan.playTableOf !== null, record: plan.recordMine === true && pid !== null });
+    const words = `mute ${plan.muteMine ? 'on' : heldOpen ? `off (${why})` : 'off'}, send ${plan.tapMine ? 'on' : 'off'}${plan.recordMine ? ', recorded for a ghost' : ''}, play ${plan.playTableOf ?? 'nobody'}, mine at ${plan.levelMine ?? 100} %, VPX pid ${pid ?? 'unknown'}`;
     if (opts.tableAudio && a && words !== tableLogged) {
       tableLogged = words;
       log.info(`match: table sound: ${words}`);
@@ -2897,6 +2913,8 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       mic: st.panel.mic,
       scoreboardPlace: scoreboardPlaceFact(a),
       endBall: st.endBall,
+      // Ghost match: a recorded player is up: Skip this recorded ball, as the Match tab's Skip.
+      skipRecorded: a.localSkip && a.localLine ? { line: a.localLine } : null,
       // A17 step 7: every member's menu is the lobby's (match-menu.ts): the start for anyone, Play or watch, End
       // match, Leave lobby; on the lobby's PC also what to do about a player who is away at their own turn.
       lobby: menuLobby(a, st),
@@ -3086,6 +3104,11 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
         log.info('match: End my ball chosen in the menu');
         // The grant the menu's question was about: the main process refuses any other.
         void api.endMyBall(effect.grantSeq ?? -1).catch((e: unknown) => log.warn(`match: End my ball from the menu: ${describeError(e)}`));
+        return;
+      case 'skipRecorded':
+        // Ghost match: what the Match tab's Skip does (`main/ghost-host.ts`); nothing when the recorded ball is over by now.
+        log.info('match: Skip this recorded ball chosen in the menu');
+        active?.localSkip?.();
         return;
       case 'leave':
         log.info('match: Leave lobby (or Close lobby) chosen in the menu');
@@ -4803,6 +4826,17 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       a.localLine = line;
       // Only a line this call put up is taken down: the panel may hold another word by now (a notice, the click hint).
       if (line !== null || a.controller.status().panel.message === was) a.controller.setMessage(line);
+    },
+    setLocalSkip(skip) {
+      const a = active;
+      if (!a || (a.localSkip ?? null) === skip) return;
+      a.localSkip = skip;
+      pushMenu();
+    },
+    setGhostRecording(on) {
+      if (ghostRecording === on) return;
+      ghostRecording = on;
+      syncTableAudio();
     },
     forgetResume() {
       const rec = pendingResume;
