@@ -39,7 +39,7 @@
 import { createServer, type Socket } from 'node:net';
 import { win32 } from 'node:path';
 import { forkExeFor, forkMatchEnv, type ForkLaunch } from '../launch/vpx-launch.js';
-import { CONTROL_VERSION, QUIET_LOG_MS, Stream3d, parseControlLine, viewWords, type StartWait, type Stream3dStatus, type Watch3dSetting, type Why2d } from '../match/stream3d.js';
+import { CONTROL_VERSION, QUIET_LOG_MS, Stream3d, decodeCaps, encodeCaps, parseControlLine, viewWords, type ControlLine, type StartWait, type Stream3dStatus, type Watch3dSetting, type Why2d } from '../match/stream3d.js';
 import type { MediaSignal } from '../media/match-media-types.js';
 import type { IceServer } from '../media/media-settings.js';
 import type { TunnelEnd, TunnelEndOptions } from '../watch/tunnel-end.js';
@@ -259,7 +259,52 @@ export interface Stream3dHost {
    * each that differs from what it was told.
    */
   pupChanged(): void;
+  /**
+   * Ghost match (ADR 0016, docs/design/ghost-match.md §5.1, §8): the Castcade VPX build on the control connection, as
+   * its `hello` named it; null while none is connected, and for a `hello` of another version or one whose table
+   * identity is not a part count and sixteen hex digits. From the `hello` on: its first `state playing` is not waited for.
+   */
+  forkFacts(): ForkFacts | null;
+  /**
+   * Ghost match (§5.3, §5.4, §8): `id` is a player who lives inside this process (a ghost). This PC's VPX is sent to
+   * `port` on loopback to watch them (the replay server), never to the tunnel; no data connection is opened to them;
+   * and the machine holds `caps` as what their PC said of its VPX, from this call on and in every match opened while
+   * it stands, so the first start is never made to wait for a connection that will not come. Null undoes all of it:
+   * `id` is a player like any other again. Kept across matches until it is taken back.
+   */
+  setLocalPeer(id: string, peer: LocalPeer | null): void;
   stop(): Promise<void>;
+}
+
+/** Ghost match: what the Castcade VPX build on the control connection said of itself in its `hello`. */
+export interface ForkFacts {
+  build: string;
+  /** The table's part count (`hello`'s editables) and its hash, sixteen hex digits in lower case: the table identity the stream checks. */
+  partCount: number;
+  hash: string;
+  /** The loopback port its stream listener is bound to; null: it has none (`hello`'s port 0). */
+  streamPort: number | null;
+}
+
+/** Ghost match: a player inside this process, for `setLocalPeer`. */
+export interface LocalPeer {
+  /** The loopback port their table is watched on (the replay server's listener). */
+  port: number;
+  /** The Castcade VPX build and the table identity of the recording: what a live PC says over the tunnel (`encodeCaps`). */
+  caps: { build: string; partCount: number; hash: string };
+  /** Their name for the log and the Match tab's lines; default: the id. */
+  name?: string;
+}
+
+/**
+ * The table identity as the build writes it in its `hello` (`%u %016llx`: castcade-vpx `CastcadeStream.cpp`), which is
+ * what the machine compares as text.
+ */
+const tableIdentity = (partCount: number, hash: string): string => `${partCount} ${hash.toLowerCase()}`;
+
+function forkFactsOf(l: Extract<ControlLine, { kind: 'hello' }>): ForkFacts | null {
+  if (l.version !== CONTROL_VERSION || !/^\d{1,10}$/.test(l.editables) || !/^[0-9a-fA-F]{16}$/.test(l.tableHash)) return null;
+  return { build: l.build, partCount: Number(l.editables), hash: l.tableHash.toLowerCase(), streamPort: l.streamPort > 0 ? l.streamPort : null };
 }
 
 /** A17 step 3: what the shell's table closer (`launch/vpx-close.ts`) asks of the control connection. The match host never does. */
@@ -300,6 +345,12 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
   const ringsTold: { pup: string | null; dmd: string | null } = { pup: null, dmd: null };
   /** The fork on the connection speaks this Castcade's version of the control connection. */
   let connSpeaks = false;
+  /** Ghost match: what that fork's `hello` said of itself (`forkFacts`). */
+  let connFacts: ForkFacts | null = null;
+  /** Ghost match: the players inside this process (`setLocalPeer`): the port each is watched on, and its caps as a PC would send them. */
+  const localPeers = new Map<string, { port: number; caps: string; name: string | null }>();
+  /** The current match's look at its peers again, after `localPeers` changed for `id`. */
+  let peersChanged: ((id: string) => void) | null = null;
   const RING_WHAT = { pup: 'backglass', dmd: 'DMD' } as const;
   /** `pup <token>` then `dmd <token>` (or `… off` when the fork had been told one and the setting is now off). */
   const tellPup = (c: ControlConnection): void => {
@@ -400,7 +451,12 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
   const machine = new Stream3d({
     log: info,
     send: (line) => conn?.send(line) ?? false,
-    aim: (peer) => (tunnel ? tunnel.watch(peer) : Promise.reject(new Error('no data connections are open on this PC'))),
+    aim: (peer) => {
+      // Ghost match: a player inside this process is watched on its own loopback port, not through the tunnel.
+      const local = localPeers.get(peer);
+      if (local) return Promise.resolve(local.port);
+      return tunnel ? tunnel.watch(peer) : Promise.reject(new Error('no data connections are open on this PC'));
+    },
     setPlayerPort: (port) => tunnel?.setPlayerPort(port),
     setCaps: (caps) => tunnel?.setInfo(caps),
     onChange: () => {
@@ -502,6 +558,7 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
       ringsTold.pup = null;
       ringsTold.dmd = null;
       connSpeaks = l.version === CONTROL_VERSION;
+      connFacts = forkFactsOf(l);
       // The VPX of a start that was being watched is up, and a build that was taken for silent is not.
       silentExe = null;
       for (const settle of [...starts]) settle(false);
@@ -521,6 +578,7 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
       ringsTold.pup = null;
       ringsTold.dmd = null;
       connSpeaks = false;
+      connFacts = null;
       // I11.4.12: it reconnects by itself in a moment; what is said of a table without the fork waits that long.
       lostAt = Date.now();
       const t = setTimeout(() => notify(), (o.forkReconnectGraceMs ?? FORK_RECONNECT_GRACE_MS) + 50);
@@ -555,6 +613,7 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
     if (current !== m) return;
     current = null;
     check = null;
+    peersChanged = null;
     const t = tunnel;
     // The fork is called back before the tunnel goes (the `play` travels on the control connection, not the tunnel).
     machine.reset();
@@ -652,6 +711,14 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
       let end: TunnelEnd | null = null;
       let broken = false;
       const mine = (): boolean => current === self;
+      /** Ghost match: the roster without the players inside this process: who a data connection is held with. */
+      const remote = (): string[] => (localPeers.size === 0 ? roster : roster.filter((id) => !localPeers.has(id)));
+      /** The machine's players: the roster, and the players inside this process, each with what it "said" of its VPX. */
+      const tellMachine = (): void => {
+        for (const [id, p] of localPeers) if (p.name !== null) names.set(id, p.name);
+        machine.setPeers(localPeers.size === 0 ? roster : [...roster, ...[...localPeers.keys()].filter((id) => !roster.includes(id))]);
+        for (const [id, p] of localPeers) machine.peerCaps(id, p.caps);
+      };
       const openTunnel = (late: boolean): void => {
         if (end || broken || !mine()) return;
         let t: TunnelEnd | null = null;
@@ -681,11 +748,12 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
           info(`stream3d: the data connections to the other players open${late ? ' now (this PC can use them from here on)' : ' in the lobby'}`);
           // What this PC's VPX is goes out on the new connections; the time each PC takes to be heard from counts from here.
           machine.tunnelOpened();
-          if (roster.length > 0) {
+          const others = remote();
+          if (others.length > 0) {
             // The others offered long ago, to nobody: each is told to start its side over, before anything of this
             // end's reaches it (the order `dropPeer` of tunnel-end.ts keeps).
-            if (late) for (const id of roster) m.sendSignal(id, { kind: 'reset' });
-            t.setPeers(roster);
+            if (late) for (const id of others) m.sendSignal(id, { kind: 'reset' });
+            t.setPeers(others);
           }
         } catch (e) {
           // No half-open end is left behind (its hidden page and its ipc listeners).
@@ -716,8 +784,8 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
           // this from its own change handler.
           if (ids.length === roster.length && ids.every((id, i) => id === roster[i])) return;
           roster = ids;
-          end?.setPeers(ids);
-          machine.setPeers(ids);
+          end?.setPeers(remote());
+          tellMachine();
         },
         setTarget: (peer, turn = null) => void (mine() && machine.setTarget(peer, turn)),
         setSetting(s) {
@@ -766,6 +834,14 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
       // A fresh match: nothing known of anyone.
       machine.reset();
       machine.setSetting(setting);
+      // Ghost match: a player inside this process is known from the first moment (nothing of it comes over a tunnel).
+      if (localPeers.size > 0) tellMachine();
+      peersChanged = (id) => {
+        if (!mine()) return;
+        // The data connections change only when the match had named that player as a peer.
+        if (roster.includes(id)) end?.setPeers(remote());
+        tellMachine();
+      };
       check = () => {
         if (wanted()) openTunnel(true);
       };
@@ -793,6 +869,27 @@ export function createStream3dHost(o: Stream3dHostOptions): Stream3dHost & ForkQ
 
     pupChanged() {
       if (!stopped && conn && connSpeaks) tellPup(conn);
+    },
+
+    forkFacts: () => (stopped || !connFacts ? null : { ...connFacts }),
+
+    setLocalPeer(id, peer) {
+      if (peer === null) {
+        if (!localPeers.delete(id)) return;
+        // What it "said" is taken back as a closed channel takes a PC's word back.
+        if (current) machine.peerCaps(id, null);
+        info(`stream3d: ${id} is no longer a player inside this Castcade: a player like any other from here on`);
+      } else {
+        let caps = encodeCaps({ build: peer.caps.build, table: tableIdentity(peer.caps.partCount, peer.caps.hash) });
+        if (decodeCaps(caps) === null) {
+          // Never left unknown (a start would wait 45 s for word that cannot come): a build that cannot be read is none.
+          o.log.warn(`stream3d: the Castcade VPX build and table of the recorded player ${id} do not read as a build and a table; shown without 3D`);
+          caps = encodeCaps(null);
+        }
+        localPeers.set(id, { port: peer.port, caps, name: peer.name ?? null });
+        info(`stream3d: ${id} is a player inside this Castcade (a recording): watched on 127.0.0.1:${peer.port}, no data connection to them`);
+      }
+      peersChanged?.(id);
     },
 
     quitFork(pid) {
