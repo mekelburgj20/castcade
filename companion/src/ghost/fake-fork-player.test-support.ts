@@ -13,6 +13,11 @@
  *
  * A FRAME's and a KEYFRAME's payload begin as the real ones (`u64 stamp`, `u32 seq`); the rest is filler, which no
  * recorder reads. Stamps come from one clock that never goes back (`PhysicsStamp`). Nothing here is VPX.
+ *
+ * `keyframeInTick` is how the real builds were seen to time a KEYFRAME (ghost-record-harness, 2026-12-12, builds up
+ * to castcade-df9d3bd): a watcher's HELLO is read on the render thread, so its KEYFRAME is made in the tick of the
+ * FRAME that follows it and carries that FRAME's stamp, or, the stamp being read through two counters once for each
+ * message, a stamp one microsecond after it (`keyframeAheadUs: 1`).
  */
 import { createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import { deflateRawSync } from 'node:zlib';
@@ -55,6 +60,10 @@ export interface FakeForkOptions {
   deflateKeyframes?: boolean;
   /** Hold each new watcher this long before its HELLO; its own HELLO is not read meanwhile. */
   holdMs?: number;
+  /** A KEYFRAME is made in the next tick, just before that tick's FRAME, with that FRAME's stamp (as the real fork). */
+  keyframeInTick?: boolean;
+  /** With `keyframeInTick`: the KEYFRAME's stamp is this much after the FRAME's that follows it (the real builds: 0 or 1). */
+  keyframeAheadUs?: number;
 }
 
 /** One message this player sent. */
@@ -74,6 +83,8 @@ interface Watcher {
   /** Its HELLO, read while it was held. */
   waiting: StreamHello | null;
   helloOk: boolean;
+  /** Its HELLO passed; its KEYFRAME is made in the next tick (`keyframeInTick`). */
+  keyDue: boolean;
   gone: boolean;
 }
 
@@ -125,6 +136,8 @@ export class FakeForkPlayer {
   private readonly frameBytes: number;
   private readonly keyframeBytes: number;
   private readonly deflateKeyframes: boolean;
+  private readonly keyframeInTick: boolean;
+  private readonly keyframeAheadUs: number;
   private counter: number;
   private clock: number;
   private timer: NodeJS.Timeout | null = null;
@@ -144,6 +157,8 @@ export class FakeForkPlayer {
     this.frameBytes = opts.frameBytes ?? 300;
     this.keyframeBytes = opts.keyframeBytes ?? 20_000;
     this.deflateKeyframes = opts.deflateKeyframes ?? false;
+    this.keyframeInTick = opts.keyframeInTick ?? false;
+    this.keyframeAheadUs = opts.keyframeAheadUs ?? 0;
     this.holdMs = opts.holdMs ?? 0;
     server.on('connection', (socket) => this.onConnection(socket));
   }
@@ -187,6 +202,12 @@ export class FakeForkPlayer {
   tick(n = 1): void {
     for (let i = 0; i < n; i++) {
       this.clock += this.stampStepUs;
+      for (const w of this.watchers) {
+        if (!w.keyDue || w.gone) continue;
+        w.keyDue = false;
+        w.helloOk = true;
+        this.sendKeyframe(w, this.clock + this.keyframeAheadUs);
+      }
       const to = this.watchers.filter((w) => w.helloOk && !w.gone);
       if (to.length === 0) continue;
       const seq = ++this.counter;
@@ -248,7 +269,7 @@ export class FakeForkPlayer {
 
   private onConnection(socket: Socket): void {
     socket.setNoDelay(true);
-    const w: Watcher = { id: this.accepted++, socket, splitter: new MessageSplitter(), held: this.holdMs > 0, waiting: null, helloOk: false, gone: false };
+    const w: Watcher = { id: this.accepted++, socket, splitter: new MessageSplitter(), held: this.holdMs > 0, waiting: null, helloOk: false, keyDue: false, gone: false };
     this.watchers.push(w);
     socket.on('error', () => undefined);
     socket.on('close', () => {
@@ -257,7 +278,7 @@ export class FakeForkPlayer {
     socket.on('data', (chunk: Buffer) => {
       for (const m of w.splitter.push(chunk)) {
         if (w.gone) return;
-        if (m.type === MSG_HELLO && !w.helloOk && w.waiting === null) {
+        if (m.type === MSG_HELLO && !w.helloOk && !w.keyDue && w.waiting === null) {
           let hello: StreamHello | null;
           try {
             hello = parseHello(inflatePayload(m));
@@ -295,13 +316,22 @@ export class FakeForkPlayer {
     if (hello.version !== STREAM_PROTOCOL) return this.refuse(w, `protocol version ${hello.version}`);
     if (hello.role !== ROLE_WATCH) return this.refuse(w, `role ${hello.role}`);
     if (hello.partCount !== this.partCount || hello.hash !== this.hash) return this.refuse(w, 'table mismatch');
+    if (this.keyframeInTick) {
+      w.keyDue = true;
+      return;
+    }
     w.helloOk = true;
     // A stamp of its own, between the last frame's and the next one's.
     this.clock += 1;
-    const payload = statePayload(this.clock, this.counter, this.keyframeBytes);
+    this.sendKeyframe(w, this.clock);
+  }
+
+  /** One KEYFRAME with the counter as it stands. */
+  private sendKeyframe(w: Watcher, stamp: number): void {
+    const payload = statePayload(stamp, this.counter, this.keyframeBytes);
     const bytes = this.deflateKeyframes ? frameDeflated(MSG_KEYFRAME, payload) : frameMessage(MSG_KEYFRAME, payload);
     this.keyframes.push(bytes);
-    this.send(w, bytes, MSG_KEYFRAME, this.counter, this.clock);
+    this.send(w, bytes, MSG_KEYFRAME, this.counter, stamp);
   }
 
   private refuse(w: Watcher, why: string): void {

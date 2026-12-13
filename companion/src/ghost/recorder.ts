@@ -22,7 +22,13 @@
  * **Chunk times** are `stamp − the first KEYFRAME's stamp` (design §3.2). Every stamp of a session comes from one
  * place, `PhysicsStamp()` (1933-1941; a KEYFRAME's at 1647, a FRAME's at 1907 and 2008), whose `PlayStamp`
  * (`CastcadeTimeline.h` 79-100) never gives a stamp before the one it gave last: one clock across connections, a
- * KEYFRAME's stamp between those of the frames around it. A player whose HELLO has no features bit 0
+ * KEYFRAME's stamp between those of the frames around it. **That is the fork's source, not yet a build**: none of
+ * the builds run on 2026-12-12 has `PlayStamp` (the testers' `castcade-df9d3bd`, `9e78aef` and the handoff build; its
+ * `CASTCADE_STREAM_PAUSECLOCK` is in none of the three exes; all three send the features bit). They stamp with the
+ * physics clock read through two counters, once for each message: a KEYFRAME and the FRAME after it are made in one
+ * tick and carry the same stamp to within a microsecond, and at one to five joins in thirteen that FRAME's stamp is
+ * the microsecond before its KEYFRAME's. It is held, below, and `timesHeld` counts it: on those builds `timesHeld`
+ * above 0 says nothing is wrong. A player whose HELLO has no features bit 0
  * (`HELLO_PHYSICS_STAMPS`; a build from before 2026-11-16) stamped a frame when it was sent, and what it stamped a
  * KEYFRAME with cannot be read in today's code: for such a player the chunk times are the times the messages
  * arrived here (`usedArrivalTime`). Either way a time never goes back: one that would is written as the time before

@@ -285,6 +285,34 @@ describe('StreamStitcher: a turn boundary', () => {
     r.castrec();
   });
 
+  // Seen on the real fork (ghost-record-harness, 2026-12-12; builds castcade-df9d3bd, 9e78aef and the handoff build).
+  // A KEYFRAME and the FRAME after it are made in one tick of the render thread and carry the same stamp; the stamp is
+  // read through two counters, once for each message, and at one to five joins in thirteen the FRAME's is the
+  // microsecond before the KEYFRAME's.
+  it('the FRAME after a KEYFRAME carries its stamp, or one a microsecond before it: the turn still starts at the KEYFRAME', () => {
+    const r = new Rig().begin(0, 2);
+    const first = r.boundary();
+    const k2 = stampOf(2) + 15_000;
+    r.msg(1, hello(), keyframe(2, k2), frame(3, k2), frame(4, k2 + 16_000)); // the same stamp: nothing is held
+    expect(r.s.stats().timesHeld).toBe(0);
+    const second = r.boundary();
+    const k4 = k2 + 16_000 + 15_001;
+    r.msg(2, hello(), keyframe(4, k4), frame(5, k4 - 1), frame(6, k4 + 16_000)); // a microsecond before its KEYFRAME
+    expect(r.line()).toBe('H K0 1 2 K2 3 4 K4 5 6');
+    const origin = stampOf(0) + 1_000;
+    expect(r.turns).toEqual([
+      { request: first, startUs: k2 - origin },
+      { request: second, startUs: k4 - origin },
+    ]);
+    const times = r.chunks.map((c) => c.timeUs);
+    expect(times.slice(4)).toEqual([k2 - origin, k2 - origin, k2 + 16_000 - origin, k4 - origin, k4 - origin, k4 + 16_000 - origin]);
+    expect(r.s.stats()).toMatchObject({ timesHeld: 1, seqBreaks: 0, lostFrames: 0 });
+    expect(r.problems).toEqual([]);
+    const index = indexCastrec(r.castrec());
+    expect(turnChunks(index, { startUs: k2 - origin, endUs: k4 - origin }).chunks.map((c) => c.index)).toEqual([4, 5, 6]);
+    expect(turnChunks(index, { startUs: k4 - origin, endUs: index.durationUs }).chunks.map((c) => c.index)).toEqual([7, 8, 9]);
+  });
+
   it('a KEYFRAME with the number of the last frame written (nothing in between) is placed at once', () => {
     const r = new Rig().begin(0, 2);
     r.boundary();

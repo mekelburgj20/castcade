@@ -120,6 +120,7 @@ export function attachGhostRecorder(endpoint: RecorderEndpoint, opts: { stopTime
     repairs: 0,
     connectionsLost: 0,
     lostFrames: 0,
+    seqBreaks: 0,
     timesHeld: 0,
     usedArrivalTime: begun?.usedArrivalTime ?? false,
     firstChunkWallMs: begun?.firstChunkWallMs ?? null,
