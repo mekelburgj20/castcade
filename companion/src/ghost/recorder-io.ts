@@ -82,6 +82,8 @@ export interface RecorderResult extends RecorderStats {
   connectionsLost: number;
   /** Frames the player sent that the file does not hold. */
   lostFrames: number;
+  /** Frames whose number was not the one before plus 1 on their connection: the player's counter did not run as a join needs it to. */
+  seqBreaks: number;
   /** Chunks whose own time was before the chunk ahead of them. */
   timesHeld: number;
   /** Chunk times are arrival times, not the player's stamps (its HELLO did not promise physics-clock stamps). */
@@ -214,6 +216,7 @@ export function runGhostRecorder(port: RecorderPort, data: GhostRecorderWorkerDa
       repairs: s.repairs,
       connectionsLost: s.connectionsLost,
       lostFrames: s.lostFrames,
+      seqBreaks: s.seqBreaks,
       timesHeld: s.timesHeld + (w?.timesHeld ?? 0),
       usedArrivalTime: s.usedArrivalTime,
       firstChunkWallMs,

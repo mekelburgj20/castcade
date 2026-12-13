@@ -129,7 +129,7 @@ describe('the recorder against a player on loopback', () => {
     const result = await recorder.stop();
     p.pause();
 
-    expect(result).toMatchObject({ how: 'stopped', reason: null, repairs: 0, lostFrames: 0, connectionsLost: 0, timesHeld: 0, usedArrivalTime: false, firstChunkWallMs: started.firstChunkWallMs });
+    expect(result).toMatchObject({ how: 'stopped', reason: null, repairs: 0, lostFrames: 0, seqBreaks: 0, connectionsLost: 0, timesHeld: 0, usedArrivalTime: false, firstChunkWallMs: started.firstChunkWallMs });
     expect(result.turns).toEqual([{ startUs: 0 }, t1, t2]);
     expect(t1.startUs).toBeGreaterThan(0);
     expect(t2.startUs).toBeGreaterThan(t1.startUs);
@@ -166,6 +166,44 @@ describe('the recorder against a player on loopback', () => {
     expect(stats.length).toBeGreaterThan(0);
     expect(stats.at(-1)!.bytes).toBeGreaterThan(0);
     expect(await recorder.stop()).toBe(result); // safe to call twice
+  });
+
+  it('a player that stamps as the real builds do: each KEYFRAME made in the tick of the frame after it, that frame a microsecond before it', async () => {
+    const p = await player({ keyframeInTick: true, keyframeAheadUs: 1, deflateKeyframes: true });
+    p.run(2, 3); // a real table answers a watcher on its render thread: no KEYFRAME while it stands
+    const { recorder, file, problems } = record(p);
+    await recorder.started;
+    await frames(p, 30);
+    const t1 = await recorder.turnBoundary();
+    await frames(p, 30);
+    const t2 = await recorder.turnBoundary();
+    await frames(p, 30);
+    const result = await recorder.stop();
+    p.pause();
+    // Nothing is wrong with such a recording: the three frames are written at their KEYFRAME's time and counted.
+    expect(result).toMatchObject({ how: 'stopped', lostFrames: 0, seqBreaks: 0, repairs: 0, connectionsLost: 0, timesHeld: 3, usedArrivalTime: false });
+    expect(result.turns).toEqual([{ startUs: 0 }, t1, t2]);
+    expect(problems).toEqual([]);
+    const { index, chunks } = expectWhole(file, p, result, { stamps: false });
+    const origin = chunks[1]!.stamp;
+    let keys = 0;
+    chunks.forEach((c, i) => {
+      if (c.type === MSG_KEYFRAME) {
+        keys++;
+        const next = chunks[i + 1]!;
+        expect(next.type).toBe(MSG_FRAME);
+        expect(next.stamp).toBe(c.stamp - 1);
+        expect(next.timeUs).toBe(c.timeUs);
+        expect(c.timeUs).toBe(c.stamp - origin);
+      } else if (c.type === MSG_FRAME && chunks[i - 1]!.type !== MSG_KEYFRAME) expect(c.timeUs).toBe(c.stamp - origin);
+    });
+    expect(keys).toBe(3);
+    // A turn's start is its KEYFRAME's chunk time exactly, and each turn reads back from it.
+    for (const [i, t] of [t1, t2].entries()) {
+      const turn = turnChunks(index, { startUs: t.startUs, endUs: i === 0 ? t2.startUs : index.durationUs }).chunks;
+      expect(turn[0]!.type).toBe(MSG_KEYFRAME);
+      expect(turn.filter((c) => c.type === MSG_KEYFRAME)).toHaveLength(1);
+    }
   });
 
   it('two boundaries asked for at once: each gets its own connection and KEYFRAME, in order', async () => {

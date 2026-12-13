@@ -88,6 +88,7 @@ class FakeRecorder implements GhostRecorderLike {
       repairs: 0,
       connectionsLost: 0,
       lostFrames: this.lostFrames,
+      seqBreaks: 0,
       timesHeld: 0,
       usedArrivalTime: this.begun?.usedArrivalTime ?? false,
       firstChunkWallMs: this.begun?.firstChunkWallMs ?? null,
