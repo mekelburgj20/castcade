@@ -41,6 +41,7 @@ Table: ________ (ROM ______)
 - [ ] **SteamVR running** (the headset panel is drawn through it).
 - [ ] **A headset microphone chosen** on the Castcade **Match** tab. Do not leave it on "default": in VR the Windows
   default is often a virtual device (Steam Streaming Microphone, Virtual Desktop Audio) that records silence.
+  On the first start of the release after 0.2.61, pick it **once more**: older versions forgot it at every restart.
   On Virtual Desktop the headset microphone is "Microphone (Virtual Desktop Audio)" and only exists while microphone
   passthrough is on in the Virtual Desktop settings (the Streamer or the in-headset menu); reconnect the headset after
   turning it on.
