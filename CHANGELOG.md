@@ -7,6 +7,15 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+- **In a ghost match the headset panel opens with the menu button only** (A19.17; the owner after his first ghost on
+  0.2.61, 2026-12-13: the panel "stayed visible while I started the ghost game and it was annoying. That should close
+  now and only open when we press the quest menu button"). His log: the lobby's panel stood over the table for 8 s at
+  every change of the lobby (the ghost taking its place, the recorded game's start) and through the 5 s countdown. In
+  a ghost lobby, and in a lobby of one from Record a ghost to the recorded game's end, the lobby now puts nothing over
+  the table by itself, the countdown included; the menu button opens the panel as before. The scoreboard that stands
+  in for a recorded ball that cannot be shown in 3D, and the result, still come by themselves. An ordinary lobby is
+  unchanged. `main/match-host.ts` (`setLobbyPanelQuiet`, `lobbyQuiet`, `syncVrMode`), `main/ghost-host.ts`.
+
 ## [0.2.61] — 2026-12-12
 
 Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.60. One feature, the **ghost match** (A19,

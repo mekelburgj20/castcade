@@ -614,6 +614,14 @@ export interface MatchHost {
    */
   setGhostRecording(on: boolean): void;
   /**
+   * Ghost match (WORK A19.17; the owner after his first ghost, 2026-12-13: the panel "should close now and only open
+   * when we press the quest menu button"): while on, the lobby puts nothing over this PC's table in the headset by
+   * itself: no panel for 8 s at each change of the lobby, none for a start that counts down or waits. The menu key
+   * opens the panel as ever. A lobby opened by `hostLocal` is always so; this is for the game that is recorded as a
+   * ghost in a lobby of one (from Record a ghost to the game's end). A ball, a pause and the result are untouched.
+   */
+  setLobbyPanelQuiet(on: boolean): void;
+  /**
    * On quit: leave any match and close the cue window. A15: `keepForRestart` (Castcade restarts to install an update):
    * a started match is not left; it is closed here and rejoined at the next start.
    */
@@ -1367,6 +1375,8 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
   // ---- D8.9 (2026-11-14): the lobby panel stays out of the way of a table that is free to play ----
   const clock = opts.now ?? Date.now;
   let peekKey = '';
+  /** A19.17: `setLobbyPanelQuiet`. */
+  let lobbyPanelQuiet = false;
   let peekUntil = 0;
   let peekTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -1376,6 +1386,12 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
    * menu key brings it up at any time.
    */
   const lobbyQuiet = (p: PanelState): boolean => {
+    // A19.17: a ghost lobby, and a lobby of one whose game is recorded as a ghost, say nothing in the headset by
+    // themselves: not at a change, not for the countdown of a start this player pressed. The menu key opens the panel.
+    if (p.phase === 'idle' && (active?.local === true || lobbyPanelQuiet)) {
+      peekKey = '';
+      return true;
+    }
     // I11.4.9: a start held for the 3D connections keeps the panel up, as the countdown that follows it does.
     const w = active?.controller.status().wait3d;
     // A17 step 7: so does a start that is announced and waits (for a table, a game of one's own, a 3D connection).
@@ -1509,7 +1525,10 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
     // Ghost match (§5.3): a member inside this process sends no picture. While they are up and this PC's VPX does not
     // show them in 3D, the headset gets the panel (the scoreboard: a ball on the radio), never an empty theater.
     const radio = radioView(turn, in3d, p.playerUp !== null && localMembers.has(p.playerUp));
-    const mode: VrViewMode = in3d ? 'hidden' : radio ? 'panel' : turn;
+    // A19.17: in a ghost lobby the moment between the countdown's end and the first ball (a game on, nobody up yet)
+    // is no reason for the panel either: it would flash over the table of the player who is about to play.
+    const gap = a.local === true && turn === 'panel' && !menu.open && p.phase === 'playing' && p.playerUp === null;
+    const mode: VrViewMode = in3d || gap ? 'hidden' : radio ? 'panel' : turn;
     if (a.vrMode?.mode === mode && a.vrMode.to === to) return;
     a.vrMode = { mode, to };
     log.info(`match: headset mode ${mode}${in3d ? ' (the player up is on this table in 3D: no theater picture)' : radio ? ' (a recorded ball that is not shown in 3D: the scoreboard, no picture)' : ''}`);
@@ -4837,6 +4856,11 @@ export function createMatchHost(opts: MatchHostOptions): MatchHost {
       if (ghostRecording === on) return;
       ghostRecording = on;
       syncTableAudio();
+    },
+    setLobbyPanelQuiet(on) {
+      if (lobbyPanelQuiet === on) return;
+      lobbyPanelQuiet = on;
+      if (active) emit();
     },
     forgetResume() {
       const rec = pendingResume;

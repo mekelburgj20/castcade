@@ -643,9 +643,23 @@ describe('play a ghost', () => {
     stranger.close();
     expect(names(s)).toEqual(['Owner', 'Krobs (ghost)']);
 
+    // A19.17: the ghost lobby put nothing over the table in the headset: not when it opened, not when the ghost took
+    // its place. The menu key opens the panel, and Close menu clears the table again.
+    expect(s.modes.at(-1)).toBe('hidden');
+    expect(s.modes).not.toContain('panel');
+    s.keys.get('Control+Alt+M')!();
+    await until(() => s.menus.at(-1) != null && s.modes.at(-1) === 'panel');
+    s.keys.get('Up')!();
+    await until(() => s.menus.at(-1)!.items[s.menus.at(-1)!.index]!.label === 'Close menu');
+    s.keys.get('Control+Alt+K')!();
+    await until(() => s.menus.at(-1) === null && s.modes.at(-1) === 'hidden');
+    const before = s.modes.length;
+
     // The challenger plays first (ADR 0016 decision 2).
     await s.mh.start();
     await until(() => upMe(s, 1));
+    // A19.17: nor did the start's countdown bring the panel.
+    expect(s.modes.slice(before)).not.toContain('panel');
     s.r.gameStart();
     s.r.ball(1, 500);
 
@@ -1174,6 +1188,39 @@ describe('record a ghost', () => {
     expect(sound.listeners()).toBe(0);
     expect(s.tableFlags.at(-1)).toMatchObject({ record: false });
   }, 30_000);
+
+  it('in the headset the lobby`s panel stays away from Record a ghost to the recorded game`s end, and comes back with the lobby`s changes after it (A19.17)', async () => {
+    const s = await alone('quiet', { vr: true });
+    // A lobby of one as it always was: the panel shows at each change, for 8 s.
+    await until(() => s.modes.at(-1) === 'panel');
+    s.gh.arm(true);
+    await until(() => s.modes.at(-1) === 'hidden');
+    const armedAt = s.modes.length;
+    s.r.gameStart();
+    expect(s.gh.status().record.state).toBe('recording');
+    // (The recorder has its first picture a moment into ball 1.)
+    await sleep(20);
+    for (const [ball, score] of [[1, 100], [2, 250]] as const) {
+      s.r.ball(ball, score);
+      await sleep(80);
+    }
+    // The game's start and its balls changed the lobby (this player is in a game of their own), and nothing came
+    // over the table.
+    expect(s.gh.status().record.state).toBe('recording');
+    expect(s.modes.slice(armedAt)).not.toContain('panel');
+    // The menu key still opens the panel.
+    s.keys.get('Control+Alt+M')!();
+    await until(() => s.modes.at(-1) === 'panel');
+    s.keys.get('Up')!();
+    await until(() => s.menus.at(-1)!.items[s.menus.at(-1)!.index]!.label === 'Close menu');
+    s.keys.get('Control+Alt+K')!();
+    await until(() => s.modes.at(-1) === 'hidden');
+    s.r.ball(3, 400);
+    s.r.gameEnd(400);
+    await until(() => s.gh.status().record.ready.length === 1);
+    // The recording is over: the lobby is an ordinary one again, and shows itself as before.
+    await until(() => s.modes.at(-1) === 'panel');
+  });
 
   it('refused in plain words: no Castcade VPX build, ball ends that cannot be read, a game of two players; nothing is left on disk', async () => {
     const none = await alone('nofork', { fork: false });
