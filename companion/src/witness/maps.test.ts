@@ -15,7 +15,11 @@ import {
   romFromNvName,
   sameGame,
   samAuditValue,
+  SAM_BALL_AUDIT_INDEX,
+  SAM_BALL_WATCH_BYTES,
+  SAM_EXTRA_BALL_AUDIT_INDEX,
   samBallCounter,
+  samExtraBallCounter,
   samEndCounter,
   ballyLiveInputs,
   liveSupport,
@@ -358,6 +362,13 @@ describe('C18.2: samBallCounter and samAuditValue (Stern SAM balls-played audit)
     two.set(record(1), 0x10);
     two.set(record(2), 0x20);
     expect(samBallCounter(two)).toBeNull();
+  });
+
+  it('C18.4: the extra-balls audit is the record after balls played, and both are watched', () => {
+    expect(SAM_EXTRA_BALL_AUDIT_INDEX).toBe(SAM_BALL_AUDIT_INDEX + 1);
+    expect(samExtraBallCounter(0x2440)).toBe(0x2450);
+    expect(samExtraBallCounter(0x2700)).toBe(0x2710);
+    expect(SAM_BALL_WATCH_BYTES).toBe(32);
   });
 });
 

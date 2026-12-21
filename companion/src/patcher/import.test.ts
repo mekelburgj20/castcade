@@ -305,10 +305,11 @@ describe('watch list through applyImport', () => {
     expect(fs.text(sidecarPathFor(MB))).toContain('Castcade_WatchBytes Array(5792, 5793, 5901)');
   });
 
-  it('C18.2: a Stern SAM balls-played audit joins the watch list (its 16 bytes) and the manifest keeps its offset', async () => {
+  it('C18.2, C18.4: a Stern SAM balls-played audit joins the watch list with the extra-balls audit after it (16 bytes each) and the manifest keeps its offset', async () => {
     const plan = await planImport(fs, { paths: [MB], manifestDir: MANIFESTS });
     await applyImport(fs, plan, { ...applyOpts, watchOffsetsFor: async () => [5792], samBallCounterFor: async () => 0x2440 });
-    const audit = Array.from({ length: 16 }, (_, i) => 0x2440 + i);
+    // 0x2440..0x244F is balls played, 0x2450..0x245F extra balls (smanve_101).
+    const audit = Array.from({ length: 32 }, (_, i) => 0x2440 + i);
     expect(fs.text(sidecarPathFor(MB))).toContain(`Castcade_WatchBytes Array(${[5792, ...audit].join(', ')})`);
     expect((await readManifest(fs, manifestPathFor(MANIFESTS, tableIdFor(MB))))?.samBallCounter).toBe(0x2440);
   });

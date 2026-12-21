@@ -10,7 +10,8 @@ first `engine` line), recorded 2026-10-25; two Stern SAM sessions, `nvram/acd_17
 `nvram/smanve_101/2026-11-05-1` (three table loads) and `nvram/smanve_101/2026-11-21-1` (the owner's side of a two-player
 match in which no ball end reached the match: C18, "Stern SAM ball ends" below), watched bytes only; and
 `nvram/mtl_180h/2026-12-04-1` (Metallica, three games played unattended with every NVRAM byte journaled: the C18.2
-ball ends), recorded 2026-12-04.
+ball ends), recorded 2026-12-04; and `nvram/smanve_101/2026-12-20-1` (Spider-Man Vault Edition's ROM played headless,
+three games with an extra ball in each: C18.4; **not the hook's journal**, see its meta file), 2026-12-20.
 Used by CI from Phase 2–3.** A fourth, hand-played MM session (2026-10-17, two games + one abandoned at
 exit) is archived locally only, 18.7 MB gzipped is too large for git; see `docs/phase-0-spike.md` §8 "Owner's hands-on pass". Journals are written by the hook to
 `%LOCALAPPDATA%\Castcade\journal\<table-id>.jsonl`; copy a session here under the names below. NVRAM journals are large
@@ -81,7 +82,7 @@ A meta with `"oracle": false` is skipped there (Stern SAM: the tailer has no rul
 replay alone. A new fixture needs only its `.meta.json` with `games` (and `recipe`) set; bump the pins here and in
 `ci.yml` together.
 
-## Stern SAM ball ends: from the balls-played audit (C18, C18.2)
+## Stern SAM ball ends: from the balls-played audit (C18, C18.2, C18.4)
 
 The maps put a Stern SAM machine's ball in play, player up and game over in CPU RAM, which `ChangedNVRAM` never
 reports. Before C18.2 live mode followed SAM for its scores and its game end (`samEndCounter`) and derived **no ball
@@ -109,17 +110,40 @@ patched without it and re-made by the sidecar watch once the `.nv` exists (`chec
 promises ball ends on SAM only when the manifest names the audit and the patch VPX ran is 0.3.3 or later
 (`samBallsJournaled`); the detector finds the audit itself in the hook-time snapshot (`JournalDetector.samBallAudit`)
 and turns a rise of 1 to 4 with a game open into that many `ball_end`s, player and ball from the count and the player
-count (`samBallEnds`). No extra-ball flag is read (`extraBalls` null).
+count (`samBallEnds`).
+
+**C18.4: a drain an extra ball answers is not a ball end.** The balls-played audit rises on every drain, the one before
+"shoot again" included, and until 0.3.4 nothing told the two apart: in the match MDBKLE (2026-12-19, smanve_101) each
+player's extra ball passed the turn. The record after it, index 8 (`samExtraBallCounter`: `0x2450` on smanve_101),
+counts extra balls, and rises when one is awarded, with the ball that earned it still in play. The detector counts the
+awards of the open game; while one is pending a drain is the same player's ball going on: no `ball_end`, the pending
+count goes down by one and the ball numbering does not move, which is what the generic rule does on a machine whose
+ball number is read (no ball end until the ball number or the player changes). Recipe A 0.3.4 puts that record's 16
+bytes on the watch list after the 16 of balls played; a journal from an older patch never shows it move, so on it
+every drain is a ball end as before (the witness's log line of the load says which). `extraBalls` stays null on the
+ball ends that are reported.
+
+| Evidence | Balls played | Extra balls | What it shows |
+|---|---|---|---|
+| `smanve_101/2026-12-20-1` (headless libpinmame; the truth is the ROM's own ball and player bytes) | 16 rises | 4 rises | each award in play, 83 to 254 s before the drain it answers; after those 4 drains the machine served the same ball again, after the 12 others it went on; a 2-player game with one each |
+| the same driver, a second run (not kept) | 24 | 6 | the same, drain for drain |
+| the owner's rig, smanve_101, table-load snapshots 2026-11-05 to 2026-12-19 | 3, 3, 2, 3, 6, 1, 8, 0, 1, 4 per sitting | 0 except +2 with the 8 and +1 with the 4 | it moves only in the sittings whose ball count is not whole games; the 4 is the match night |
+| the owner's rig, twd_160h, 2026-10-26 | 7 | 1 | the same record on a second ROM |
+
+In both headless runs the trough filled and the machine served again without ending the ball 12 times (the ball
+saver, or a multiball still launching: the driver cannot tell them apart); neither audit moved.
 
 Not recorded yet (WORK C18.3), and what to look for in a hand-played session with every byte journaled:
 
-1. **A ball the ball saver returns.** The unattended recordings never flip, so a ball saved and returned is not in them.
-   The count must not rise for it; if it does, the detector gives a ball end the game did not have.
-2. **An extra ball.** Each drain should rise the count; with no extra-ball flag the detector then numbers the next ball
-   as the next player's (on 1 player: ball 4). Whether a turn should pass there is the match's call.
+1. **The same in VPX, by hand.** The extra ball and the returned ball above were measured on the ROM alone (libpinmame,
+   a scripted player). One game in VPX on a 0.3.4 patch with an extra ball earned shows the hook journaling the record
+   (the owner's rig watches it from its first load on 0.2.63).
+2. **An extra ball awarded after its ball has drained** (a replay score passed by the end-of-ball bonus, where the
+   replay award is an extra ball). The drain was then already a ball end; the award stays pending and the next drain
+   is swallowed, so no ball is lost to the match but the turn passes once too early. Not seen; not provoked.
 3. **A tilt**, and a game left in the middle of a ball.
-4. **Other SAM ROMs.** The index-7 rule holds on the four ROMs above; a ROM whose audit list is laid out otherwise would
-   give no ball end, or a wrong one, until it is recorded.
+4. **Other SAM ROMs.** The index-7 rule holds on the four ROMs above, and index 8 moved with an extra ball on two of
+   them; a ROM whose audit list is laid out otherwise would give no ball end, or a wrong one, until it is recorded.
 
 The journal format does not change.
 ## What does not live here

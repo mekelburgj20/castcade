@@ -659,6 +659,22 @@ export function samBallCounter(nvram: Uint8Array): number | null {
   return null;
 }
 
+/** C18.4: the record of SAM's audit table that counts extra balls: the 9th (index 8), the one after balls played. */
+export const SAM_EXTRA_BALL_AUDIT_INDEX = 8;
+
+/**
+ * C18.4: Stern SAM's extra-balls audit, as an NVRAM offset, from the balls-played audit's (`samBallCounter`). It goes up
+ * by one when an extra ball is awarded, while the ball that earned it is still in play, so it has risen before that
+ * ball's drain raises balls played (smanve_101 played headless, 2026-12-20: every award before its drain). On the
+ * owner's rig it rose on smanve_101 (0x2450) and twd_160h only in the sittings whose ball count is not whole games.
+ */
+export function samExtraBallCounter(ballCounter: number): number {
+  return ballCounter + (SAM_EXTRA_BALL_AUDIT_INDEX - SAM_BALL_AUDIT_INDEX) * 16;
+}
+
+/** C18.4: how many bytes from the balls-played audit a Stern SAM watch list holds: that record and the extra-balls one. */
+export const SAM_BALL_WATCH_BYTES = (SAM_EXTRA_BALL_AUDIT_INDEX - SAM_BALL_AUDIT_INDEX + 1) * 16;
+
 /** True when every byte of the descriptor sits inside the platform's NVRAM region (what the hook can see). */
 function nvramTest(map: CompiledMap): (entry: JsonObject) => boolean {
   const region = map.platform.layout.find((r) => r.type === 'nvram');

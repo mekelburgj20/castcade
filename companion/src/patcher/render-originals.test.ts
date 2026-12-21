@@ -56,9 +56,9 @@ const subLines = (L: string[], name: string): string[] => {
 };
 
 describe('recipe versions', () => {
-  it('each recipe carries its own version; recipe A is 0.3.3 (C18.2: the Stern SAM balls-played audit in the watch list)', () => {
+  it('each recipe carries its own version; recipe A is 0.3.4 (C18.4: the Stern SAM extra-balls audit joins the balls-played one in the watch list)', () => {
     expect(RECIPE_VERSIONS).toEqual({ A: RECIPE_VERSION, B: '0.3.3', C: '0.2.0', D: '0.1.0' });
-    expect(RECIPE_VERSION).toBe('0.3.3');
+    expect(RECIPE_VERSION).toBe('0.3.4');
     expect(recipeVersionFor('B')).toBe('0.3.3');
     expect(recipeVersionFor('E')).toBeNull();
     expect(isRecipe('D')).toBe(true);

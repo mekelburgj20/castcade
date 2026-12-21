@@ -281,6 +281,8 @@ export { parseSessionStamp };
 /** `a` is an older dotted version than `b` ("0.3.0" before "0.3.1"); false when either does not parse. */
 /** C18.2: the recipe-A version whose Stern SAM patches watch the balls-played audit. */
 export const SAM_BALLS_RECIPE = '0.3.3';
+/** C18.4: the recipe-A version whose Stern SAM patches also watch the extra-balls audit after it. */
+export const SAM_EXTRA_BALLS_RECIPE = '0.3.4';
 
 /**
  * C18.2: does this Stern SAM table's patch journal its balls-played audit? Its manifest names the audit, and the patch
@@ -1945,7 +1947,16 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
         const samBalls = support.via === 'sam_end_counter' && samBallsJournaled(live.manifest, ev.recipeVersion);
         live.ballEnds = (support.readable && support.ballEnds) || samBalls;
         live.noBallEnds = samBalls ? null : noBallEndsReason(support);
-        if (samBalls) log(`witness: ${live.tableId}: ball ends are read from the Stern SAM balls-played audit (ROM ${ev.rom}, NVRAM offset 0x${(live.manifest?.samBallCounter ?? 0).toString(16)})`);
+        if (samBalls) {
+          // C18.4: said per load, so a log shows whether an extra ball could be told from a ball end that night.
+          const extra = !versionOlder(ev.recipeVersion ?? live.manifest?.recipeVersion ?? '', SAM_EXTRA_BALLS_RECIPE);
+          log(
+            `witness: ${live.tableId}: ball ends are read from the Stern SAM balls-played audit (ROM ${ev.rom}, NVRAM offset 0x${(live.manifest?.samBallCounter ?? 0).toString(16)}); ` +
+              (extra
+                ? 'an extra ball is read from the audit after it: its drain is not a ball end'
+                : `this table loaded on a patch older than ${SAM_EXTRA_BALLS_RECIPE}, which does not journal the extra-balls audit: a drain with an extra ball pending is still taken for a ball end until the table is opened again`),
+          );
+        }
         if (live.noBallEnds) log(`witness: ${live.tableId}: ball ends can't be read on this machine (ROM ${ev.rom}, ${support.reason}): every game posts as it ends; in a match each turn on it is passed by hand`);
       } else {
         const be = await ballEndsFor(ev.recipe, ev.rom);

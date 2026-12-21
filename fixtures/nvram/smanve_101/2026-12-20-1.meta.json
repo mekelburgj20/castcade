@@ -1,0 +1,33 @@
+{
+  "vpx_version": "none: not recorded in VPX. Headless libpinmame (pinmame64.dll of the VPX 10.8.1 test install's PinMAME plugin), driven by the SAM driver of the maps work (ArcAid tmp/table-cert/authoring/tools/sam_drive.py, a copy with a capture step)",
+  "vpinmame_version": "libpinmame (see vpx_version)",
+  "rig": "owner's PC, Windows 11, no window, throttle off",
+  "companion_version": "0.2.62 (worktree build, C18.4)",
+  "lib_version": "0.6.0 (named in table_loaded; the hook did not run)",
+  "recipe": "A",
+  "recipe_version": "0.3.4",
+  "recorded": "2026-12-20",
+  "rom": "smanve_101",
+  "platform": "stern-sam",
+  "table_file": "none (the ROM alone, factory NVRAM); the driver closes the switches the script of Spider-Man Classic (Stern 2007) VPW Mod 2.1 wires",
+  "table_id": "Spider-Man Classic (Stern 2007) VPW Mod 2.1",
+  "journal_sha256": "ea459f5929df1adce8305449aea647bbfbdf382dc7f02c5261316e719daac36a",
+  "journal_file": "2026-12-20-1.jsonl.gz",
+  "played_by": "nobody: the driver's scripted player (random scoring switches at 3 a second, both locks, the three motors, every ball drained after 110 s, 70 s for the later ones; rng seed 11): a 1-player game, a 1-player game, a 2-player game, each to game over. The journal's t=0 is 28.1 s after the ROM's boot.",
+  "games": 3,
+  "oracle": false,
+  "expected": "Stern SAM with ball ends and extra balls (C18.4): three game_start (the first at the first points: factory NVRAM, no last game); ball_end x3 (P1 B1, B2, B3), game_end 250082040; ball_end x3, game_end 385004600; ball_end x6 in the order P1B1 P2B1 P1B2 P2B2 P1B3 P2B3, game_end 245507540 / 229222140 (players 2). 16 drains raised the balls-played audit; the four at t=375.7, 1172.8, 1667.6 and 2220.3 came with an extra ball pending and are no ball end. No game_abandoned.",
+  "extra_ball_awards_t": [
+    266.4,
+    918.9,
+    1584.7,
+    2123.0
+  ],
+  "extra_ball_drains_t": [
+    375.7,
+    1172.8,
+    1667.6,
+    2220.3
+  ],
+  "notes": "C18.4. NOT the hook's journal: the lines were written by the driver in the hook's format, from the emulated machine's NVRAM (CPU 0x02100000, the .nv file's offsets), compared every two emulated frames (the hook's ChangedNVRAM callback runs about four times as often, so a record half written shows less often here than in VPX). Only the bytes a recipe-A 0.3.4 patch watches are in it: the 117 offsets of the owner's 0.3.3 sidecar of this table and the 16 of the extra-balls audit at 0x2450 (9296); 11746 ticks changed nothing watched. What the expected outcome is checked against is the machine itself (fixtures/check.py skips Stern SAM, as for the other SAM fixtures): the driver logged its ball byte (CPU RAM 0x32AB9) and player byte (0x32AB8) beside the two audits, and after each of the four drains listed the machine served the same player the same ball number again, after the 12 others it went on. Balls played is 0x2440 (9280), extra balls 0x2450: each award (extra_ball_awards_t) came with a ball in play, 21 to 50 s after the trough last filled and 83 to 254 s before the drain it answered. A second run of the same driver the same day (five games, 24 drains, six with an extra ball pending, not kept) agrees drain for drain. In both runs, when every ball was in the trough and the machine served again without the ball ending (the ball saver, or a multiball still launching: the driver cannot tell them apart; 12 times), neither audit moved."
+}

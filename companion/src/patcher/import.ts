@@ -17,6 +17,7 @@
  */
 import { createHash } from 'node:crypto';
 import { isNotFound, type WitnessFs } from '../witness/fs.js';
+import { SAM_BALL_WATCH_BYTES } from '../witness/maps.js';
 import { readVpxScript, sha256File } from '../witness/vpx-file.js';
 import { classifyScript, describeClass, type ClassifyResult, type ScriptClass } from './classify.js';
 import { readManifest, writeManifest, type Manifest } from './manifest.js';
@@ -373,8 +374,9 @@ async function patchOne(fs: WitnessFs, item: PlanItem, opts: ApplyOptions, now: 
   const rom = cls.facts.rom ?? null;
   const mapWatch = opts.watchOffsetsFor && rom && recipe === 'A' ? await opts.watchOffsetsFor(rom) : undefined;
   // C18.2: on Stern SAM, the balls-played audit's 16 bytes too (only into a watch list: without one every byte is journaled).
+  // C18.4: and the 16 of the extra-balls audit after it, so a drain an extra ball answers is told from a ball end.
   const samBallCounter = opts.samBallCounterFor && rom && recipe === 'A' ? await opts.samBallCounterFor(rom).catch(() => null) : null;
-  const watchOffsets = mapWatch !== undefined && samBallCounter !== null ? [...mapWatch, ...Array.from({ length: 16 }, (_, i) => samBallCounter + i)] : mapWatch;
+  const watchOffsets = mapWatch !== undefined && samBallCounter !== null ? [...mapWatch, ...Array.from({ length: SAM_BALL_WATCH_BYTES }, (_, i) => samBallCounter + i)] : mapWatch;
   const rendered = renderSidecar(text, cls, {
     tableId: item.tableId,
     rom,

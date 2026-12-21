@@ -262,6 +262,101 @@ describe('Stern SAM: games from NVRAM alone (B10, owner\'s rig 2026-10-25/26)', 
     expect(ends.map((e) => e.scores.slice(0, e.players ?? 1))).toEqual([[1798460], [1643520], [1453600, 1199800]]);
     expect(ends.map((e, i) => e.t - be[[2, 5, 11][i]!]!.t).every((dt) => dt > 1 && dt < 5)).toBe(true);
   });
+
+  describe('C18.4: a drain that an extra ball answers is no ball end (the match of 2026-12-19 on smanve_101)', () => {
+    /** The 16 bytes of an audit record: value, 0, value, 0xFFFFFFFF minus the byte sum of those twelve. */
+    const recordBytes = (v: number): number[] => {
+      const b = new Uint8Array(16);
+      const dv = new DataView(b.buffer);
+      dv.setUint32(0, v, true);
+      dv.setUint32(8, v, true);
+      let sum = 0;
+      for (let i = 0; i < 12; i++) sum += b[i]!;
+      dv.setUint32(12, (0xffffffff - sum) >>> 0, true);
+      return [...b];
+    };
+    const timeOf = (l: string): number => Number(/"t":([0-9.]+)/.exec(l)?.[1] ?? 0);
+    /** mtl_180h's extra-balls audit: the record after balls played (0x2700). The recording never moves it. */
+    const EXTRA = 0x2710;
+
+    /** The Metallica recording with `n` extra balls awarded at `at` seconds: one delta that rewrites the audit record. */
+    const withAward = (lines: string[], at: number, n: number): string[] => {
+      const first = lines.find((l) => l.includes('"nvram_full"'));
+      const was = samRecord(Uint8Array.from((JSON.parse(first!) as { bytes: number[] }).bytes), EXTRA);
+      if (was === null) throw new Error('no extra-balls record in the snapshot');
+      const from = recordBytes(was);
+      const to = recordBytes(was + n);
+      const d = to.flatMap((b, i) => (b === from[i] ? [] : [[EXTRA + i, b, from[i]]]));
+      const award = JSON.stringify({ event: 'nvram_delta', t: at, n: d.length, d });
+      // After the last line at or before `at`; the periodic snapshots of this unwatched recording are left out, since
+      // one would put the record back (a watched journal has only the snapshot at hook time).
+      let seen = false;
+      const one = lines.filter((l) => {
+        if (!l.includes('"nvram_full"')) return true;
+        if (seen) return false;
+        seen = true;
+        return true;
+      });
+      const i = one.findIndex((l) => timeOf(l) > at && l.includes('"nvram_delta"'));
+      return [...one.slice(0, i), award, ...one.slice(i)];
+    };
+
+    const plain = async () => {
+      const { lines } = loadFixture('fixtures/nvram/mtl_180h/2026-12-04-1');
+      const lookup = await samLookup();
+      const { events } = replayDetector(lines, { mapFor: lookup });
+      return { lines, lookup, ballEnds: ofKind(events, 'ball_end'), starts: ofKind(events, 'game_start') };
+    };
+
+    it('one award during ball 2: its drain is not a ball end, the ball after it is still ball 2, and the next game is whole', async () => {
+      const { lines, lookup, ballEnds } = await plain();
+      // Between the first and the second drain of game 1: the extra ball is earned on ball 2.
+      const at = (ballEnds[0]!.t + ballEnds[1]!.t) / 2;
+      const { events } = replayDetector(withAward(lines, at, 1), { mapFor: lookup });
+      expect(order(events)).toEqual(['game_start', ...balls(2), 'game_end', 'game_start', ...balls(3), 'game_end', 'game_start', ...balls(6), 'game_end']);
+      const be = ofKind(events, 'ball_end');
+      // The drain at ballEnds[1].t is gone; the recording's third drain is now the end of ball 2.
+      expect(be.slice(0, 2).map((e) => [e.player, e.ball, e.t])).toEqual([
+        [1, 1, ballEnds[0]!.t],
+        [1, 2, ballEnds[2]!.t],
+      ]);
+      expect(be.slice(2).map((e) => [e.player, e.ball])).toEqual([[1, 1], [1, 2], [1, 3], [1, 1], [2, 1], [1, 2], [2, 2], [1, 3], [2, 3]]);
+    });
+
+    it('two awards answer two drains; an award left over when the game ends does not reach the next game', async () => {
+      const { lines, lookup, ballEnds } = await plain();
+      const at = (ballEnds[0]!.t + ballEnds[1]!.t) / 2;
+      // Three awards, two drains left in game 1: both are swallowed, and game 2 still has its three ball ends.
+      const { events } = replayDetector(withAward(lines, at, 3), { mapFor: lookup });
+      expect(order(events)).toEqual(['game_start', ...balls(1), 'game_end', 'game_start', ...balls(3), 'game_end', 'game_start', ...balls(6), 'game_end']);
+    });
+
+    it('in a 2-player game the extra ball stays with the player who earned it: the turn order after it is unchanged', async () => {
+      const { lines, lookup, ballEnds } = await plain();
+      // Game 3 is the 2-player one: its drains are ballEnds[6..11], P1 P2 P1 P2 P1 P2. Award during player 2's ball 1.
+      const at = (ballEnds[6]!.t + ballEnds[7]!.t) / 2;
+      const { events } = replayDetector(withAward(lines, at, 1), { mapFor: lookup });
+      const be = ofKind(events, 'ball_end').slice(6);
+      // Player 2's first drain is swallowed, so the recording's five drains after it number P2 b1, P1 b2, P2 b2, P1 b3.
+      expect(be.map((e) => [e.player, e.ball])).toEqual([[1, 1], [2, 1], [1, 2], [2, 2], [1, 3]]);
+      expect(be[1]!.t).toBe(ballEnds[8]!.t);
+    });
+
+    it('an award with no game open counts for nothing', async () => {
+      const { lines, lookup, starts } = await plain();
+      const { events } = replayDetector(withAward(lines, starts[0]!.t / 2, 1), { mapFor: lookup });
+      expect(order(events)).toEqual(['game_start', ...balls(3), 'game_end', 'game_start', ...balls(3), 'game_end', 'game_start', ...balls(6), 'game_end']);
+    });
+
+    it('a patch older than 0.3.4 journals no extra-balls audit: every drain is a ball end, as before', async () => {
+      const { lines, lookup, ballEnds } = await plain();
+      const at = (ballEnds[0]!.t + ballEnds[1]!.t) / 2;
+      // What a 0.3.3 watch list lets through: the award's bytes are not on it.
+      const older = withAward(lines, at, 1).filter((l) => !(l.includes('"nvram_delta"') && (JSON.parse(l) as { d: number[][] }).d.every(([o]) => o! >= EXTRA && o! < EXTRA + 16)));
+      const { events } = replayDetector(older, { mapFor: lookup });
+      expect(order(events)).toEqual(['game_start', ...balls(3), 'game_end', 'game_start', ...balls(3), 'game_end', 'game_start', ...balls(6), 'game_end']);
+    });
+  });
 });
 
 /**
@@ -1103,5 +1198,60 @@ describe('B28: a start with no game played (congo_21, the owner\'s rig, 2026-11-
     atOnce.delta(10, [GAME_OVER, 0]);
     expect(atOnce.exit(10.4)).toEqual([]);
     expect(atOnce.d.pendingStart).toBeNull();
+  });
+});
+
+describe('C18.4: smanve_101 played headless with an extra ball in every game (libpinmame, 2026-12-20)', () => {
+  const order = (events: JournalEvent[]) => games(events).filter((e) => e.kind !== 'current_scores').map((e) => e.kind);
+  const balls = (n: number): string[] => Array.from({ length: n }, () => 'ball_end');
+  /** The four drains the machine answered with the same player's ball again (its own ball and player bytes; the meta file). */
+  const EXTRA_BALL_DRAINS = [375.7, 1172.8, 1667.6, 2220.3];
+  /** smanve_101's extra-balls audit, the record after balls played (0x2440). */
+  const EXTRA = 0x2450;
+
+  it('two 1-player games and a 2-player game: 16 drains, 12 ball ends, numbered the way the machine numbered its balls', async () => {
+    const { lines, meta } = loadFixture('fixtures/nvram/smanve_101/2026-12-20-1');
+    const map = await corpus.mapFor('smanve_101');
+    const { events, detector } = replayDetector(lines, { mapFor: () => map });
+    expect(order(events)).toEqual(['game_start', ...balls(3), 'game_end', 'game_start', ...balls(3), 'game_end', 'game_start', ...balls(6), 'game_end']);
+    const be = ofKind(events, 'ball_end');
+    expect(be.map((e) => [e.player, e.ball, Math.round(e.t)])).toEqual([
+      [1, 1, 245],
+      [1, 2, 457],
+      [1, 3, 534],
+      [1, 1, 890],
+      [1, 2, 1261],
+      [1, 3, 1353],
+      // The 2-player game: player 1 shot again on ball 1, player 2 on ball 2; the turn order is the machine's.
+      [1, 1, 1857],
+      [2, 1, 1966],
+      [1, 2, 2073],
+      [2, 2, 2291],
+      [1, 3, 2360],
+      [2, 3, 2500],
+    ]);
+    for (const t of EXTRA_BALL_DRAINS) expect(be.some((e) => Math.abs(e.t - t) < 2), `a ball end at the extra-ball drain t=${t}`).toBe(false);
+    const ends = ofKind(events, 'game_end');
+    expect(ends.map((e) => e.scores.slice(0, e.players ?? 1))).toEqual([[250082040], [385004600], [245507540, 229222140]]);
+    expect(detector.samBallAudit).toBe(0x2440);
+    expect(meta.games).toBe(3);
+    expect(detector.summary()).toMatchObject({ exited: true, inGame: false, torn: 0, counts: { ball_end: 12, game_end: 3, game_abandoned: 0 } });
+  });
+
+  it('the same games as a 0.3.3 patch journals them (no extra-balls audit): every drain is a ball end, which is what passed the turn on 2026-12-19', async () => {
+    const { lines } = loadFixture('fixtures/nvram/smanve_101/2026-12-20-1');
+    const map = await corpus.mapFor('smanve_101');
+    const older = lines.flatMap((l) => {
+      if (!l.includes('"nvram_delta"')) return [l];
+      const e = JSON.parse(l) as { t: number; d: [number, number, number][] };
+      const d = e.d.filter(([o]) => o < EXTRA || o >= EXTRA + 16);
+      return d.length ? [JSON.stringify({ event: 'nvram_delta', t: e.t, n: d.length, d })] : [];
+    });
+    const { events } = replayDetector(older, { mapFor: () => map });
+    expect(order(events)).toEqual(['game_start', ...balls(4), 'game_end', 'game_start', ...balls(4), 'game_end', 'game_start', ...balls(8), 'game_end']);
+    const be = ofKind(events, 'ball_end');
+    // The extra-ball drain of game 1 is "ball 2", and the real ball 2 and 3 come out as balls 3 and 4.
+    expect(be.slice(0, 4).map((e) => [e.player, e.ball])).toEqual([[1, 1], [1, 2], [1, 3], [1, 4]]);
+    for (const t of EXTRA_BALL_DRAINS) expect(be.some((e) => Math.abs(e.t - t) < 2), `the extra-ball drain t=${t}`).toBe(true);
   });
 });
