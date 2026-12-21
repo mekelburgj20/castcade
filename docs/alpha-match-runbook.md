@@ -150,6 +150,13 @@ Both of you heard the table over the other player's voice on 2026-11-04. Three s
   outputs stay in VPX (Audio Options): pick the same one for "Their table sound plays on". An output that is unplugged
   plays on the Windows default until it is back (the log: `sound outputs: …`). A stream or a recording takes what
   plays on the Windows default output, so voices sent elsewhere are not in it.
+- **Voices in a Quest, tables on the speakers (D2.16):** the headset needs a sound output of its own in Windows. With
+  Virtual Desktop: in the Streamer's Options tick "Use virtual audio driver"; if "Speakers (Virtual Desktop Audio)" is
+  then missing from the Windows output list, it is disabled: Win+R, `mmsys.cpl`, right-click, Show Disabled Devices,
+  Enable. On the owner's rig it was heard in the headset only while it was the Windows output, so leave it as that
+  while you play. The Match tab then shows "Voices in the headset" under "Voices play on": press it, pick your
+  speakers by name under "Their table sound plays on" and as the sound device in VPX's Audio Options ("Windows
+  default" would follow the headset).
 - **The in-game menu (from 0.2.42):** with VPX in focus, Ctrl+Alt+M brings up a menu on the match panel (in the
   headset too): Start match and Next game for the host, the three volumes, the microphone, Leave match. Ctrl+Alt+M
   again moves down a line; Ctrl+Alt+K, or Ctrl+Alt+M twice quickly, chooses; the arrow keys work while it is open

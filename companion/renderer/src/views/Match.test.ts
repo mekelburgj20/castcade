@@ -8,7 +8,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { GhostLobbyCard, GhostPlayCard, ghostDay, ghostShows, inGhostLobby } from './Ghost.js';
-import { hasControls, LobbyInvite, LobbyOrder, memberWords, ordinal } from './Match.js';
+import { hasControls, HeadsetPreset, headsetOutput, headsetPlan, LobbyInvite, LobbyOrder, memberWords, ordinal } from './Match.js';
 
 type Lobby = NonNullable<MatchStatus['lobby']>;
 type Member = Lobby['members'][number];
@@ -92,6 +92,36 @@ describe('a member`s row (memberWords)', () => {
   it('says AWAY with the time since, as this PC has known it', () => {
     const st = status({ lobby: { members: [member('owner', { starter: true }), member('dana', { rig: 'pc', flags: ['away'], awaySince: 0 })] } });
     expect(memberWords(st, 'dana', 42_000)).toEqual({ text: ' · PC · PLAY', flags: ['AWAY 0:42'] });
+  });
+});
+
+describe('D2.16: the headset preset under "Voices play on" (HeadsetPreset)', () => {
+  const vd = { deviceId: 'vd', label: 'Speakers (Virtual Desktop Audio)' };
+  const speakers = { deviceId: 'foc', label: 'Speakers (2- Focusrite USB Audio)' };
+  const draw = (outputs: Array<{ deviceId: string; label: string }>, voice: string | null, table: string | null): string =>
+    renderToStaticMarkup(createElement(HeadsetPreset, { outputs, voiceOutputId: voice, tableOutputId: table, pick: () => undefined }));
+
+  it('finds the output of Virtual Desktop and of Meta Link by name, and none on a PC without a headset', () => {
+    expect(headsetOutput([speakers, vd])).toEqual(vd);
+    expect(headsetOutput([{ deviceId: 'o', label: 'Headphones (Oculus Virtual Audio Device)' }])?.deviceId).toBe('o');
+    expect(headsetOutput([speakers, { deviceId: 's', label: 'Speakers (Steam Streaming Speakers)' }])).toBeNull();
+    expect(draw([speakers], null, null)).toBe('');
+  });
+
+  it('offers the button until the voices are on the headset, then says where they play', () => {
+    expect(draw([speakers, vd], null, null)).toContain('Voices in the headset');
+    const set = draw([speakers, vd], 'vd', 'foc');
+    expect(set).not.toContain('<button');
+    expect(set).toContain('The voices play in the headset (Speakers (Virtual Desktop Audio)).');
+    expect(set).toContain('set the same one in VPX');
+  });
+
+  it('asks for the speakers by name while the tables are on Windows default, on the headset, or on an output that is gone', () => {
+    expect(headsetPlan([speakers, vd], 'vd', null)?.tablePick).toBe(true);
+    expect(headsetPlan([speakers, vd], 'vd', 'vd')?.tablePick).toBe(true);
+    expect(headsetPlan([speakers, vd], 'vd', 'gone')?.tablePick).toBe(true);
+    expect(headsetPlan([speakers, vd], 'vd', 'foc')?.tablePick).toBe(false);
+    expect(draw([speakers, vd], 'vd', null)).toContain('pick the speakers by name');
   });
 });
 

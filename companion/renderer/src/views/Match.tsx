@@ -1276,6 +1276,7 @@ export function Match({ state }: { state: CastcadeState }) {
           >
             <OutputPicker id="match-voice-output" outputs={st.outputs} picked={st.voiceOutputId} pick={(d) => pickOutput('voice', d)} />
           </Field>
+          <HeadsetPreset outputs={st.outputs} voiceOutputId={st.voiceOutputId} tableOutputId={st.tableOutputId} pick={(d) => pickOutput('voice', d)} />
           <Field label={`Their table sound (${theirTable ?? st.settings.othersTableVolume} %)`} htmlFor="match-their-table" help="The player up's table as you hear it, under their voice; above 100 % is a boost.">
             <input
               id="match-their-table"
@@ -1387,6 +1388,47 @@ function OutputPicker({ id, outputs, picked, pick }: { id: string; outputs: Matc
         </option>
       ))}
     </select>
+  );
+}
+
+/**
+ * D2.16 (2026-12-20): the sound output that plays in a VR headset, by the name its streamer gives it in Windows:
+ * "Speakers (Virtual Desktop Audio)" (Virtual Desktop with "Use virtual audio driver" ticked; seen on the owner's rig)
+ * and "Headphones (Oculus Virtual Audio Device)" (Meta's Link). Null when this PC has none.
+ */
+export function headsetOutput(outputs: MatchStatus['outputs']): MatchStatus['outputs'][number] | null {
+  return outputs.find((o) => /Virtual Desktop Audio|Oculus Virtual Audio/i.test(o.label)) ?? null;
+}
+
+/**
+ * D2.16: what the headset preset has to say. `voiceSet`: the voices already play on the headset's output. `tablePick`:
+ * the tables are not on a named output of their own (Windows default, the headset itself, or one that is not connected),
+ * so they would follow the headset whenever Windows makes it the default: the person picks the speakers by name.
+ */
+export function headsetPlan(outputs: MatchStatus['outputs'], voiceOutputId: string | null, tableOutputId: string | null): { headset: MatchStatus['outputs'][number]; voiceSet: boolean; tablePick: boolean } | null {
+  const headset = headsetOutput(outputs);
+  if (!headset) return null;
+  const tableNamed = tableOutputId !== null && tableOutputId !== headset.deviceId && outputs.some((o) => o.deviceId === tableOutputId);
+  return { headset, voiceSet: voiceOutputId === headset.deviceId, tablePick: !tableNamed };
+}
+
+/** D2.16: one press sends the voices to the headset; the tables' speakers are picked by name below it. Nothing is drawn on a PC without a headset output. */
+export function HeadsetPreset({ outputs, voiceOutputId, tableOutputId, pick }: { outputs: MatchStatus['outputs']; voiceOutputId: string | null; tableOutputId: string | null; pick: (deviceId: string) => void }) {
+  const plan = headsetPlan(outputs, voiceOutputId, tableOutputId);
+  if (!plan) return null;
+  return (
+    <div>
+      {!plan.voiceSet && (
+        <Button size="sm" variant="secondary" onClick={() => pick(plan.headset.deviceId)}>
+          Voices in the headset
+        </Button>
+      )}
+      <small className="cc-help">
+        {plan.voiceSet ? `The voices play in the headset (${plan.headset.label}).` : `Your headset's sound output is here: ${plan.headset.label}.`}
+        {plan.voiceSet && plan.tablePick && ' For the tables on your speakers, pick the speakers by name under "Their table sound plays on", and the same ones in VPX, under Audio Options: "Windows default" goes to the headset while it is the Windows output.'}
+        {plan.voiceSet && !plan.tablePick && ' Their table plays on the output picked below; set the same one in VPX, under Audio Options, for your own table.'}
+      </small>
+    </div>
   );
 }
 
