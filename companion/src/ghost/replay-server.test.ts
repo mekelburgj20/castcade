@@ -26,6 +26,11 @@ const WATCHER_HELLO: HelloInput = { role: ROLE_WATCH, ...TABLE, tableFile: 'Nudg
 /** The tests' clock: ten times real time. */
 const RATE = 10;
 const fast = replayClock(RATE);
+/**
+ * A timer may fire a fraction of a real millisecond before another clock says its time has come (0.45 ms on the Ubuntu
+ * runner, which is 4.5 ms of the tests' clock): what a test of "not before its time" allows, in real milliseconds.
+ */
+const EARLY_MS = 2;
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 async function until(cond: () => boolean, ms = 5_000, what = 'the condition'): Promise<void> {
@@ -219,7 +224,7 @@ describe('ReplayServer: one turn to a watcher', () => {
     expect(r.server.positionMs()).toBeGreaterThan(200);
     expect(r.ended).toEqual([]);
     await until(() => r.ended.length === 1, 3_000, 'the turn to end');
-    expect(fast.now() - t0).toBeGreaterThanOrEqual(1_000);
+    expect(fast.now() - t0).toBeGreaterThanOrEqual(1_000 - EARLY_MS * RATE);
     expect(r.ended).toEqual([0]);
     expect((r.events.find((e) => e.type === 'turnEnded') as Extract<ReplayEvent, { type: 'turnEnded' }>).stats.chunks).toBe(0);
   });
@@ -234,7 +239,7 @@ describe('ReplayServer: one turn to a watcher', () => {
     await server.startTurn(0);
     const start = events.find((e) => e.type === 'turnStarted') as Extract<ReplayEvent, { type: 'turnStarted' }>;
     await until(() => endedAt > 0, 3_000, 'the turn to end');
-    expect(endedAt - start.startMs).toBeGreaterThanOrEqual(100 + 100);
+    expect(endedAt - start.startMs).toBeGreaterThanOrEqual(100 + 100 - EARLY_MS * RATE);
   });
 });
 
@@ -505,7 +510,7 @@ describe('startGhostReplay: the replay on its worker thread', () => {
     expect(pos).toBeGreaterThanOrEqual(490);
     expect(pos).toBeLessThan(1_500);
     await until(() => h.ended.length === 1, 6_000, 'the turn to end');
-    expect(real.now() - start!.startMs).toBeGreaterThanOrEqual(3_561.387);
+    expect(real.now() - start!.startMs).toBeGreaterThanOrEqual(3_561.387 - EARLY_MS);
     await until(() => w.got.length === 551, 2_000, 'every message');
     expect(w.bytes().equals(wire(fixture, fixtureIndex, 0, 550))).toBe(true);
     expect(w.count(MSG_HELLO)).toBe(1);
@@ -594,7 +599,7 @@ describe('startGhostReplay: the replay on its worker thread', () => {
     await until(() => w.closed, 3_000, 'the worker to die');
     expect(h.ended).toEqual([]);
     await until(() => h.ended.length === 1, 3_000, 'the turn to end on this thread');
-    expect(fast.now() - start!.startMs).toBeGreaterThanOrEqual(2_000);
+    expect(fast.now() - start!.startMs).toBeGreaterThanOrEqual(2_000 - EARLY_MS * RATE);
     expect(h.log.filter((l) => /the worker stopped/.test(l))).toHaveLength(1);
     expect(h.replay.port()).toBeNull();
     // A turn started after that: this thread's clock, nothing sent.
@@ -603,7 +608,7 @@ describe('startGhostReplay: the replay on its worker thread', () => {
     await sleep(20);
     expect(h.replay.positionMs()).toBeGreaterThan(100);
     await until(() => h.ended.length === 2, 3_000, 'the next turn to end');
-    expect(fast.now() - t0).toBeGreaterThanOrEqual(2_000);
+    expect(fast.now() - t0).toBeGreaterThanOrEqual(2_000 - EARLY_MS * RATE);
     await expect(h.replay.begin(5)).rejects.toThrow('the recording has no turn 5');
   });
 });
