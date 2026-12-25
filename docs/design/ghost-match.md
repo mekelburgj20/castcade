@@ -264,7 +264,7 @@ the recorded `finalScore` and `shootAgain`; after its last turn, GAME_OVER. It s
   replay's clock runs on regardless and the turn ends at its recorded length. B then sees the scoreboard, the score
   and hears the sound ("radio" view).
 - **Skip** ends the turn now: stop sending, BALL_END. No pause in version 1.
-- **The headset panel opens with the menu key only** (A19.17; the owner after his first ghost, 2026-12-13: it "should
+- **The headset panel opens with the menu key only** (A19.17, 0.2.62; the owner after his first ghost, 2026-12-13: it "should
   close now and only open when we press the quest menu button"). An ordinary lobby shows its panel for 8 s at each
   change and through a start's countdown; a ghost lobby does neither, and neither does a lobby of one from Record a
   ghost to the recorded game's end (`MatchHost.setLobbyPanelQuiet`, `lobbyQuiet` in `main/match-host.ts`). The moment
