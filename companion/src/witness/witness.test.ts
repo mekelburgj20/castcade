@@ -1356,7 +1356,26 @@ describe('createWitness: live mode (a table with a Castcade sidecar posts every 
       await h.poll();
       await h.until(() => logs.some((l) => l.includes('balls-played audit')));
       expect(h.witness.status()).toMatchObject({ captureMode: 'live', ballEnds: true, ballEndsNote: null });
-      expect(logs.filter((l) => l.includes('balls-played audit'))).toEqual([`witness: ${SMAN_TABLE}: ball ends are read from the Stern SAM balls-played audit (ROM smanve_101, NVRAM offset 0x2440)`]);
+      // C18.4: a 0.3.3 patch journals no extra-balls audit, and the log of that load says what it costs.
+      expect(logs.filter((l) => l.includes('balls-played audit'))).toEqual([
+        `witness: ${SMAN_TABLE}: ball ends are read from the Stern SAM balls-played audit (ROM smanve_101, NVRAM offset 0x2440); this table loaded on a patch older than 0.3.4, which does not journal the extra-balls audit: a drain with an extra ball pending is still taken for a ball end until the table is opened again`,
+      ]);
+    });
+
+    it('C18.4: a table that loads on a 0.3.4 patch says its extra balls are read', async () => {
+      const logs: string[] = [];
+      const h = smanHarness(true, logs);
+      samBallManifest(h);
+      await h.witness.start();
+      await h.launch(SMAN_CMD, 31);
+      await h.until(() => h.witness.status().captureMode === 'live');
+      h.fs.put(SMAN_JOURNAL, smanJournalAt(h.clock.now() + 4000).replace('"recipe_version":"0.3.2"', '"recipe_version":"0.3.4"').split('\n').slice(0, 4).join('\n') + '\n');
+      await h.poll();
+      await h.until(() => logs.some((l) => l.includes('balls-played audit')));
+      expect(h.witness.status()).toMatchObject({ captureMode: 'live', ballEnds: true, ballEndsNote: null });
+      expect(logs.filter((l) => l.includes('balls-played audit'))).toEqual([
+        `witness: ${SMAN_TABLE}: ball ends are read from the Stern SAM balls-played audit (ROM smanve_101, NVRAM offset 0x2440); an extra ball is read from the audit after it: its drain is not a ball end`,
+      ]);
     });
 
     it('C18.2: a table that loads on an older patch than its manifest is not promised ball ends (VPX ran the patch it had)', async () => {

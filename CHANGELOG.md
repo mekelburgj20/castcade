@@ -7,6 +7,31 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+### Fixed
+
+- **On a Stern SAM table an extra ball no longer passes the turn** (C18.4; the owner and Krobs, match MDBKLE on
+  Spider-Man Vault Edition, 2026-12-19). Since 0.2.55 a SAM table's ball ends are read from the machine's
+  balls-played audit, which rises on every drain, the one before "shoot again" included, and nothing told the two
+  apart. That night Krobs' extra ball waited on his locked table and was then played as his ball 3, so his third ball
+  was never part of the match; the owner's drain with an extra ball pending was taken for his last ball
+  (135,977,830), he played the extra ball during the 90 s the table stays open for initials, and when those ran out
+  his view went to Krobs' table in the middle of it: his game ended at 171,376,160, 35.4M outside the match. Not
+  VPinMAME, not the ROM. The record after balls played in the same audit table counts extra balls, and it rises when
+  one is awarded, with the ball that earned it still in play. A drain while one is pending is now the same player's
+  ball going on: no ball end, the turn stays, the balls keep their numbers, as on every machine whose ball number is
+  read. **Recipe A is 0.3.4**: a SAM patch also journals that record's 16 bytes, so every ROM table's patch is
+  re-made at the next start of Castcade (nothing to do; a table that is open at that moment keeps its old patch until
+  it is opened again, and the log line of each SAM load says which it ran). Every PC reads its own table, so **each
+  player needs this release**; on an older one, or an older patch, an extra ball still passes the turn. Measured on
+  `smanve_101` played headless (libpinmame, 2026-12-20, two runs): 40 drains over eight games, ten of them with an
+  extra ball pending, two 2-player games with one each; the rule agrees with the machine's own ball and player bytes
+  on all 40, every award came with a ball in play, and a ball the machine served back without ending it (the ball
+  saver, or a multiball still launching, 12 times) raised nothing. The owner's sittings agree (the audit rose by 2
+  over 8 balls and by 1 over 4, never over whole games), and on `twd_160h` by 1 over 7.
+  **Not played in VPX or in a match before the release**; other SAM ROMs are taken to keep the record in the same
+  place, as they do balls played (four ROMs). `witness/journal-detector.ts` (`samBallEnds`), `witness/maps.ts`
+  (`samExtraBallCounter`), `patcher/import.ts`, `patcher/render.ts`; fixture `nvram/smanve_101/2026-12-20-1`.
+
 ## [0.2.62] — 2026-12-13
 
 Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.61. Released on the owner's word ("release it as

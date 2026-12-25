@@ -41,7 +41,8 @@ export interface Manifest {
   partial?: string[];
   /**
    * C18.2, recipe A: the NVRAM offset of the Stern SAM balls-played audit the sidecar journals (its 16 bytes are on the
-   * watch list); null when the ROM is not SAM or had no `.nv` to find it in. Absent in manifests written before C18.2.
+   * watch list, and from recipe 0.3.4, C18.4, the 16 of the extra-balls audit after it); null when the ROM is not SAM
+   * or had no `.nv` to find it in. Absent in manifests written before C18.2.
    */
   samBallCounter?: number | null;
   /** ISO 8601. */
