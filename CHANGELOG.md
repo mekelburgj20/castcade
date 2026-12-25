@@ -7,6 +7,19 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+## [0.2.63] — 2026-12-24
+
+Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.62. Released on the owner's word ("merge and
+release"): **it was not played in VPX or in a match before the tag**; unit tests, and Spider-Man Vault Edition's ROM
+played headless. The check in VPX is C18.3. Companion-only: the OpenXR layer, the helpers and the hook library are
+unchanged and no new Castcade VPX build is needed. **Recipe A is 0.3.4**: every ROM table's patch is re-made at the
+next start of Castcade, and a table that was open at the update is closed and opened once. Every PC reads its own
+table, so **each player of a match needs this release**.
+
+Wire / journal: no score parameter, no protocol message and no journal format change. A Stern SAM patch's watch list
+holds 16 more bytes (the extra-balls audit), so its journal has `nvram_delta` lines for them; fixture
+`fixtures/nvram/smanve_101/2026-12-20-1`.
+
 ### Fixed
 
 - **On a Stern SAM table an extra ball no longer passes the turn** (C18.4; the owner and Krobs, match MDBKLE on
