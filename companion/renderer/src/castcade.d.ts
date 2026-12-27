@@ -189,6 +189,18 @@ interface Attestation {
     atStart: EngineSample | null;
     changes: EngineSample[];
   } | null;
+  /** B7.3 (mirrors witness/nudge.ts NudgeEvidence). */
+  tilt: {
+    state: 'measured' | 'off' | 'unsupported' | 'no_pad' | 'failed';
+    why: string | null;
+    play: number;
+    seen: number;
+    holds: { ball: number | null; at: number; seconds: number; mean: number; up: number }[];
+    idle: number;
+    nudges: number;
+    hardest: number;
+    flag: string | null;
+  } | null;
 }
 
 type MatchConfidence = 'exact' | 'likely' | 'ambiguous' | 'none';

@@ -99,6 +99,7 @@ const attestation = (o: Partial<any> = {}): any => ({
     atStart: { t: 0, reason: 'game_start', difficulty: 0.5, slopeMin: 6, slopeMax: 6.5, physicsSet: 0, gravity: null, friction: null, elasticity: null, elasticityFalloff: null, scatter: null, nudgeTime: null, nudge: { xmax: null, ymax: null, xgain: null, ygain: null, deadZone: null, tilt: 400 } },
     changes: [],
   },
+  tilt: { state: 'measured', why: null, play: 412, seen: 1, holds: [], idle: 0, nudges: 37, hardest: 9.4, flag: null },
   ...o,
 });
 

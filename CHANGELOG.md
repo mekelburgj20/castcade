@@ -7,6 +7,19 @@ and back-filled from the GitHub release notes on 2026-10-29 (H2).
 
 ## [Unreleased]
 
+Wire / journal: one new score parameter, `nudge` (live mode; `docs/arcaid-side-changes.md` §29), which ArcAid does not
+read yet. No protocol message and no journal format change.
+
+### Added
+
+- **Tilts of the controller held during a game are found, shown and sent with the score** (B7.3; the owner's probe run
+  2026-12-26). VPX 10.8.0 pushes the ball for as long as an accelerometer controller is kept tilted, which can stall it
+  or steer it. Castcade reads the same XInput stick beside VPX (`witness/pad-reader.ts`), and a push one way for 0.5 s
+  or more while the player is playing counts as a held tilt (`witness/nudge.ts`): Status has a "Held tilts" row, and the
+  score carries how many, how long and on which ball. A flag, never a reason to refuse a score. Both editions. Not
+  checked, and said so, when VPX reads the controller through another input API than XInput. **Tested against the
+  recorded probe run and by unit tests; not yet run with a table open in VPX.**
+
 ## [0.2.63] — 2026-12-24
 
 Protocol 7 is unchanged: this build plays a match with 0.2.51 to 0.2.62. Released on the owner's word ("merge and

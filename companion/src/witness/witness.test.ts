@@ -10,6 +10,7 @@ import { readJournalLines, replayJournal } from './journal-replay.js';
 import { createMapCorpus } from './maps.js';
 import { utcOffsetMinutes } from './midnight.js';
 import { createStaticRegistry, NVRAM_DIRECTORY_VALUE, VPM_GLOBALS_KEY } from './nvram-dir.js';
+import type { PadBatch } from './nudge.js';
 import type { ProcessInfo } from './process-watch.js';
 import { buildOwnerStyleVpx } from './synth-vpx.test-support.js';
 import type { LastCapture, LiveGame, WitnessSettings, WitnessStatus, WitnessNotice } from './types.js';
@@ -2013,6 +2014,98 @@ describe('createWitness: live mode (a table with a Castcade sidecar posts every 
     expect(h.captures[0]?.attestation?.engine?.changes).toHaveLength(1);
     expect(h.captures[0]?.detail).toMatch(/CHANGED DURING THE GAME \(1 change, last at \+\d+ s\): difficulty 20% → 80%/);
     expect(h.errors).toEqual([]);
+  });
+
+  /** B7.3: a live harness whose controller the test plays; `pads` are the readers started. */
+  function padHarness(ini = '[Player]\nInputApi = 1\n') {
+    const pads: { on: (b: PadBatch) => void; end: (why: string) => void; stopped: boolean }[] = [];
+    const h = harness({}, {
+      journalDir: '/journal',
+      journalPollMs: 250,
+      padReader: (on, end) => {
+        const pad = { on, end, stopped: false };
+        pads.push(pad);
+        return { stop: () => void (pad.stopped = true) };
+      },
+    });
+    h.fs.put(TFTC_PATH, MM_VPX);
+    h.fs.put(TFTC_SIDECAR, SIDECAR_HEAD + 'Sub Table1_KeyDown(ByVal KeyCode)\r\nEnd Sub\r\n');
+    h.fs.put('C:\\VPX\\VPinballX.ini', ini);
+    return { h, pads };
+  }
+  /** The journal up to its game's start, and the rest of it. */
+  const splitAtStart = (journal: { text: string; gameStartT: number }) => {
+    const lines = journal.text.split('\n');
+    const cut = lines.findIndex((l) => Number(/"t":([\d.]+)/.exec(l)?.[1] ?? 'NaN') > journal.gameStartT);
+    return lines.slice(0, cut).join('\n') + '\n';
+  };
+
+  it('B7.3: a tilt held during the game rides on the score as `nudge`, and the reader stops with the table', async () => {
+    const { h, pads } = padHarness();
+    await h.fs.mkdir('/nv');
+    await h.witness.start();
+    await h.launch(TFTC_CMD, 34);
+    const loadedAt = h.clock.now() + 4000;
+    const journal = tftcJournalAt(loadedAt);
+    h.fs.put(TFTC_JOURNAL, splitAtStart(journal));
+    await h.poll();
+    await h.flush();
+    expect(pads).toHaveLength(1);
+    const start = loadedAt + journal.gameStartT * 1000;
+    const end = loadedAt + journal.gameEndT * 1000;
+    for (let t = start - 1000; t < end + 1000; t += 250) {
+      const held = t >= start + 5000 && t < start + 9000;
+      pads[0]!.on({ t: t + 250, connected: true, samples: [{ t, lx: 0, ly: held ? 20000 : 0, rx: 0, ry: 0, buttons: (t / 250) & 1, lt: 0, rt: 0 }] });
+    }
+    h.fs.put(TFTC_JOURNAL, journal.text);
+    await h.poll();
+    await h.flush();
+    await h.flush();
+
+    expect(h.paths('/score')).toHaveLength(1);
+    const wire = JSON.parse(h.paths('/score')[0]?.params['nudge'] ?? 'null') as { seen: number; holds: number; held: number; flag: string };
+    expect(wire).toMatchObject({ v: 1, state: 'measured', seen: 1, holds: 1 });
+    expect(wire.held).toBeCloseTo(4, 0);
+    expect(h.captures[0]?.detail).toMatch(/HELD TILT: controller held tilted once on ball 1, 4\.\d s in all/);
+    expect(h.captures[0]?.attestation?.tilt?.holds).toHaveLength(1);
+    expect(h.captures[0]?.outcome).toBe('ingested');
+    await h.exit();
+    await h.settle(8000);
+    expect(pads[0]!.stopped).toBe(true);
+    expect(h.errors).toEqual([]);
+  });
+
+  it('B7.3: a controller VPX does not read through XInput is not followed, and the score says so', async () => {
+    const { h, pads } = padHarness('[Player]\nInputApi = 0\n');
+    await h.fs.mkdir('/nv');
+    await h.witness.start();
+    await h.launch(TFTC_CMD, 34);
+    h.fs.put(TFTC_JOURNAL, tftcJournalAt(h.clock.now() + 4000).text);
+    await h.poll();
+    await h.flush();
+    await h.flush();
+    expect(pads).toHaveLength(0);
+    expect(JSON.parse(h.paths('/score')[0]?.params['nudge'] ?? 'null')).toMatchObject({ state: 'unsupported' });
+  });
+
+  it('B7.3: a reader that stops is started again twice, then the score says it was not read', async () => {
+    const { h, pads } = padHarness();
+    await h.fs.mkdir('/nv');
+    await h.witness.start();
+    await h.launch(TFTC_CMD, 34);
+    const journal = tftcJournalAt(h.clock.now() + 4000);
+    h.fs.put(TFTC_JOURNAL, splitAtStart(journal));
+    await h.poll();
+    for (let n = 0; n < 4; n++) {
+      pads.at(-1)!.end('exit 1');
+      await h.settle(6000);
+    }
+    expect(pads).toHaveLength(3);
+    h.fs.put(TFTC_JOURNAL, journal.text);
+    await h.poll();
+    await h.flush();
+    await h.flush();
+    expect(JSON.parse(h.paths('/score')[0]?.params['nudge'] ?? 'null')).toEqual({ v: 1, state: 'failed', why: 'the controller reader stopped' });
   });
 
   it('B6.1: how the score moved rides on the score as `score_plausibility` (facts, no flag on a clean game)', async () => {

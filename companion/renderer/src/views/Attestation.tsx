@@ -100,6 +100,18 @@ export function AttestationView({ a, compact = false }: { a: Attestation; compac
           )}
         </>
       )}
+      {a.tilt && (
+        <>
+          <dt>Held tilts</dt>
+          <dd
+            className={a.tilt.flag ? 'cc-attention' : ''}
+            title={a.tilt.holds.map((h) => `${h.ball !== null ? `ball ${h.ball}, ` : ''}${Math.round(h.at)} s into the game: held ${h.seconds.toFixed(1)} s, ${h.mean.toFixed(1)} times the pull of the slope`).join('\n')}
+          >
+            {a.tilt.state !== 'measured' ? `not checked: ${a.tilt.why ?? 'controller not read'}` : (a.tilt.flag ?? `none · ${a.tilt.nudges} nudge movement${a.tilt.nudges === 1 ? '' : 's'}`)}
+            {a.tilt.state === 'measured' && a.tilt.seen < 0.95 && <span className="cc-quiet"> · controller read for {Math.round(a.tilt.seen * 100)}% of the play</span>}
+          </dd>
+        </>
+      )}
       <dt>Adjustments</dt>
       <dd className={adj && adj.nonFactory.length > 0 ? 'cc-attention' : ''} title={adj ? adj.checked.map((c) => `${c.label}: ${c.text ?? c.shown ?? c.value}${c.factory !== null ? ` (factory ${c.factory})` : ''}`).join('\n') : ''}>
         {!adj

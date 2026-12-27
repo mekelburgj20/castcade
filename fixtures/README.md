@@ -182,3 +182,9 @@ the owner's three acceptance games (Monster Bash, Medieval Madness, Tales from t
 `rollstob` ROM, two same-name pairs (Deadpool 2014/2018, Black Belt Zaccaria/Bally 1986), and one game without ROMs
 (Sittin' Pretty). Regenerate with
 `npm run fetch-vps -w companion -- --from <vpsdb.json> --out fixtures/vps --subset <the ids in the file>`.
+
+## `nudge/`: a controller's accelerometer through a real game
+
+`congo-two-balls.json.gz` is the owner's probe run of 2026-12-26 (`tools/nudge-probe/`, Congo): ball 1 nudged as usual,
+ball 2 steered by holding the controller tilted. Raw XInput stick values and buttons with times from the game's start,
+the ball end and score changes from the journal, and the nudge keys of the VPX ini. Read by `nudge.test.ts`.

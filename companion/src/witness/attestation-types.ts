@@ -8,6 +8,7 @@
  */
 import type { VrObservation } from './vr-detect.js';
 import type { EngineSample } from './journal-detector.js';
+import type { NudgeEvidence } from './nudge.js';
 
 /** One of the eight global physics sets from `VPinballX.ini` (`TablePhysics*N`, 0-based in the file). */
 export interface PhysicsSetValues {
@@ -173,6 +174,8 @@ export interface Attestation {
   iniChanged: boolean;
   /** Live mode, hook 0.4.0: what VPX had in force during the game, read inside the table (F6). Null in basic mode. */
   engine: EngineAttestation | null;
+  /** Live mode (B7.3): tilts of the controller held during the game. Null when not checked at all (basic mode). */
+  tilt: NudgeEvidence | null;
   notes: string[];
 }
 
