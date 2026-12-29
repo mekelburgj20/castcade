@@ -72,6 +72,8 @@ import {
 } from './process-watch.js';
 import { adjustmentsReport, decodeAdjustments, describeAdjustments } from './adjustments.js';
 import { adjustmentsWire, buildWire, iniWire, type Attestation, describeEngine, engineWire } from './attestation-types.js';
+import { describeNudge, nudgeNotMeasured, nudgeSupport, NudgeTrack, nudgeWire, readNudgeSettings, type NudgeEvidence } from './nudge.js';
+import type { PadReader, StartPadReader } from './pad-reader.js';
 import { describeScorePlausibility, ROM_SCORE_STEP, ScoreTrack, scorePlausibilityWire, type ScorePlausibility } from './score-plausibility.js';
 import { createBuildAttester, describeBuild, vpmCheatFlag } from './build-attestation.js';
 import { NO_VR_PROBE, createPowershellVrProbe, describeVr, describeVrEvidence, playDeviceFor, vrRuntimeOf, type VrObservation, type VrProbe } from './vr-detect.js';
@@ -79,7 +81,7 @@ import { askToTurnOnWarning, describeAskToTurnOn, readAskToTurnOn, type OpenVrDl
 import { createIdentityResolver } from './identity-resolver.js';
 import { createIdentityStore } from './identity-store.js';
 import { attemptKey, createPostedGames, postedGameKey } from './posted-games.js';
-import { describeIni, readIniAttestation } from './ini-attestation.js';
+import { defaultTableIni, describeIni, locateMainIni, readIniAttestation } from './ini-attestation.js';
 import type { TableIdentity, VpsIndex } from './identity-types.js';
 import { PostQueue, type PostResult, type QueuedPost } from './queue.js';
 import { findTableFile, tableBaseName, tableRootsFor } from './table-locator.js';
@@ -99,6 +101,8 @@ export interface WitnessDeps {
   hideProcess?: (p: ProcessInfo) => boolean;
   /** Headset-or-monitor probe (0.2.10). Omitted = the PowerShell probe; `null` = never sample (tests). */
   vrProbe?: VrProbe | null;
+  /** B7.3: reads the controller while a live table runs (`startPadReader`). Omitted = held tilts are not checked. */
+  padReader?: StartPadReader;
   registry?: RegistryReader;
   fs?: WitnessFs;
   fetch?: FetchLike;
@@ -376,6 +380,12 @@ interface LiveSession {
   engineGame: EngineSample[];
   /** B6.1: player 1's score moves in the game in progress (flag only, never a gate). */
   scoreTrack: ScoreTrack;
+  /** B7.3: the controller since this table loaded; null when it is not followed, and then `tiltNot` says why. */
+  tilt: NudgeTrack | null;
+  tiltNot: NudgeEvidence | null;
+  pad: PadReader | null;
+  padFails: number;
+  padTimer: unknown;
   /**
    * B26.4: the ROM counted a Midnight Madness during the game in progress (the detector's `midnight_madness`): set
    * when its audit goes up, cleared at the next game start. The capture of that game says so.
@@ -543,6 +553,10 @@ const SOURCE_TEXT: Record<TableSource, string> = {
   rom: 'table name is the ROM id (no better name known)',
   journal: "table from the hook's journal",
 };
+
+/** B7.3: how often a controller reader that stopped is started again for one table, and how long after. */
+const PAD_TRIES = 3;
+const PAD_RETRY_MS = 5000;
 
 export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {}): Witness {
   const clock = deps.clock ?? realClock;
@@ -1046,6 +1060,7 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
       vpmCheat: session.attestation?.vpmCheat ?? null,
       iniChanged: false,
       engine: null,
+      tilt: session.live?.tiltNot ?? null,
       notes,
     };
   };
@@ -1212,6 +1227,8 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     engine?: EngineAttestation | null;
     /** B6.1: how the score moved during this game (live mode); a flag, never a gate. */
     plausibility?: ScorePlausibility | null;
+    /** B7.3: held tilts during this game (live mode); a flag, never a gate. */
+    tilt?: NudgeEvidence | null;
     /** C11: why this score was read only at close (`<reason>: <rung detail>`); leads the detail. */
     lead?: string | null;
     /** B26.4: the ROM counted a Midnight Madness during this game (live mode, a ROM with such an audit). */
@@ -1240,12 +1257,14 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     const vpmCheat = rom ? await vpmCheatFlag(registry, rom).catch(() => null) : null;
     const iniChanged = launchIni !== null && measured.ini !== null && iniWire(launchIni) !== iniWire(measured.ini);
     const engine = p.engine ?? null;
-    const attestation: Attestation = { ...measured, adjustments, vpmCheat, iniChanged, engine };
+    const tilt = p.tilt ?? null;
+    const attestation: Attestation = { ...measured, adjustments, vpmCheat, iniChanged, engine, tilt };
     session.attestation = attestation;
     if (attestation.ini) details.push(describeIni(attestation.ini));
     if (iniChanged) details.push('settings changed during the session');
     if (live) details.push(describeEngine(engine));
     if (live) details.push(describeScorePlausibility(p.plausibility ?? null));
+    if (tilt) details.push(describeNudge(tilt));
     if (rom) details.push(describeAdjustments(adjustments));
     details.push(describeBuild(attestation.build));
     if (attestation.vr) details.push(describeVr(attestation.vr));
@@ -1340,6 +1359,7 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
           ...(p.attemptKey ? { attempt: p.attemptKey } : {}),
           ...(engineWire(engine) ? { engine: engineWire(engine) } : {}),
           ...(scorePlausibilityWire(p.plausibility ?? null) ? { score_plausibility: scorePlausibilityWire(p.plausibility ?? null) } : {}),
+          ...(nudgeWire(tilt) ? { nudge: nudgeWire(tilt) } : {}),
           utc_offset: utcOffsetMinutes(started),
           ...(midnightParam ? { midnight: midnightParam } : {}),
         },
@@ -1650,6 +1670,11 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
       engineLast: null,
       engineGame: [],
       scoreTrack: new ScoreTrack(),
+      tilt: null,
+      tiltNot: null,
+      pad: null,
+      padFails: 0,
+      padTimer: null,
       midnightRan: false,
       unreadable: null,
       ballEnds: early.ballEnds,
@@ -1859,6 +1884,51 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
    * already delivered is dropped here, after the journal's replay rebuilt everything else from it (the detector, the
    * game on screen, the attempt, the game count).
    */
+  // ---------------------------------------------------------------------------- held tilts --
+
+  /** B7.3: follow the controller of the table that just loaded, when VPX takes its nudge from one this can read. */
+  const startTilt = async (session: OpenSession, live: LiveSession): Promise<void> => {
+    if (!deps.padReader) return;
+    const { launch } = session;
+    let text = '';
+    try {
+      const main = await locateMainIni({ fs, exe: launch.exe, override: launch.iniPath, env });
+      for (const path of [main, launch.tableIniPath ?? (session.identity?.filePath ? defaultTableIni(session.identity.filePath) : null)]) {
+        if (path) text += `${new TextDecoder().decode(await fs.readFile(path).catch(() => new Uint8Array()))}\n`;
+      }
+    } catch (err) {
+      log(`witness: ${live.tableId}: VPX's nudge settings could not be read (${errText(err)}); taking its defaults`);
+    }
+    const settings = readNudgeSettings(text);
+    const support = nudgeSupport(settings, session.attestation?.build?.vpx?.version?.fileVersion ?? null);
+    live.tilt = support.state === 'measured' ? new NudgeTrack(settings) : null;
+    live.tiltNot = support.state === 'measured' ? null : nudgeNotMeasured(support.state, support.why);
+    log(`witness: ${live.tableId}: ${live.tilt ? 'the controller is read for held tilts' : `held tilts are not checked (${support.why ?? support.state})`}`);
+    if (live.tilt) startPad(live);
+    else stopPad(live);
+  };
+
+  const startPad = (live: LiveSession): void => {
+    if (!deps.padReader || !status.running || !live.tilt || live.pad || live.stopped || live.exited) return;
+    live.pad = deps.padReader(
+      (batch) => live.tilt?.pad(batch),
+      (why) => {
+        live.pad = null;
+        live.padFails++;
+        live.tilt?.fail('the controller reader stopped');
+        log(`witness: ${live.tableId}: the controller reader stopped (${why})${live.padFails < PAD_TRIES ? '; starting it again' : '; not started again'}`);
+        if (live.padFails < PAD_TRIES) live.padTimer = clock.setTimeout(() => startPad(live), PAD_RETRY_MS);
+      },
+    );
+  };
+
+  const stopPad = (live: LiveSession): void => {
+    if (live.padTimer !== null) clock.clearTimeout(live.padTimer as Parameters<typeof clock.clearTimeout>[0]);
+    live.padTimer = null;
+    live.pad?.stop();
+    live.pad = null;
+  };
+
   const deliver = (live: LiveSession, ev: GameEvent): void => {
     // B28: a start is news by the line it happened on, not by the later line (or the timer) that settled it, which the
     // replaced witness may have reached sooner. Nothing else is delivered between the two.
@@ -1964,6 +2034,8 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
         live.noBallEnds = be.reason;
       }
       await resampleVrAtLoad(session);
+      await startTilt(session, live);
+      if (ev.locked !== null) live.tilt?.lock(live.loadedAtMs, ev.locked);
       setGame({ table: live.tableId, inGame: false, scores: [], player: null, ball: null });
       refreshTableStatus();
       emitStatus();
@@ -1995,6 +2067,7 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
       // gone a moment later. While this journal is being let go of (`stopLive`: the process ended, or the editor loaded
       // another table) nothing more is said.
       live.exited = true;
+      stopPad(live);
       if (live.stopped) return;
       log(`witness: ${live.tableId}: the game window closed (table_exit); while this VPX stays open, the table is in its editor and no game can be played on it`);
       refreshTableStatus();
@@ -2013,6 +2086,13 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
       return;
     }
     const at = (live.loadedAtMs ?? clock.now()) + ev.t * 1000;
+    // B7.3: kept by time, whatever the game state; the capture asks for its own game.
+    if (ev.kind === 'current_scores') live.tilt?.scoreMoved(at);
+    else if (ev.kind === 'ball_end') live.tilt?.ballEnd(at, ev.ball);
+    else if (ev.kind === 'engine') live.tilt?.engine(ev.sample.nudge);
+    else if (ev.kind === 'lock') {
+      if (ev.locked !== null) live.tilt?.lock(at, ev.locked);
+    }
     if (live.skipGame) {
       // B17: a game an earlier run posted, replayed after a restart. Follow it to its end and post nothing;
       // only the engine values carry over (the next game's `atStart` needs them).
@@ -2124,7 +2204,7 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     const engine: EngineAttestation | null = live.engineGame.length > 0 || live.engineLast
       ? { atStart: live.engineGame[0] ?? live.engineLast, changes: live.engineGame.slice(1) }
       : null;
-    await publish({ session, rom, map, nvBytes: live.detector.shadow, started, ended: endedAt, decision, details, live: true, attemptKey: live.attempt?.key ?? null, engine, plausibility: live.scoreTrack.result(), midnightRan: live.midnightRan, midnightMonitored: live.detector.midnightCounter !== null });
+    await publish({ session, rom, map, nvBytes: live.detector.shadow, started, ended: endedAt, decision, details, live: true, attemptKey: live.attempt?.key ?? null, engine, plausibility: live.scoreTrack.result(), tilt: live.tilt?.result(started, endedAt, ball) ?? live.tiltNot, midnightRan: live.midnightRan, midnightMonitored: live.detector.midnightCounter !== null });
     // B17: whatever the outcome (the persisted queue owns delivery retries), this game is done: a restart must not replay it.
     if (live.gameKey) await postedGames.add(live.gameKey).catch((err: unknown) => fail(`posted games: ${err instanceof Error ? err.message : String(err)}`));
     live.gameKey = null;
@@ -2194,6 +2274,7 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
     const live = session.live;
     if (!live) return;
     live.stopped = true;
+    stopPad(live);
     clearStartSettle(live);
     await readToEnd(session, live, !drained);
     live.tail.stop();
@@ -2423,7 +2504,11 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
       offJournalOpened = deps.journalOpened?.((path) => serial(() => onJournalOpened(path))) ?? null;
       watch.start();
       // A table that was being followed when `stop()` paused the watching: its journal continues where it stopped.
-      for (const s of sessions.values()) s.live?.tail.start();
+      for (const s of sessions.values()) {
+        if (!s.live) continue;
+        s.live.tail.start();
+        startPad(s.live);
+      }
       emitStatus();
     },
 
@@ -2451,6 +2536,7 @@ export function createWitness(store: WitnessSettingsStore, deps: WitnessDeps = {
         await s.live.tail.idle();
       }
       await chain;
+      for (const s of sessions.values()) if (s.live) stopPad(s.live);
       emitStatus();
     },
 

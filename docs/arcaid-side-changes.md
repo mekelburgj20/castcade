@@ -862,6 +862,30 @@ ArcAid's own item A11 "Duels" is the same storage question).
    unpairing the device deletes the bucket object; the Throwdown page says a voice track is inside.
 7. **Later (Castcade A19.9, A19.10):** the challenger's reply is itself a package (Rally), attached to the rematch.
 
+## 29. Held controller tilts: `nudge` on the score call (Castcade B7.3)
+
+**Built in Castcade, not released; not built in ArcAid.** Until ArcAid reads it, the parameter is ignored.
+
+**What arrives.** Live-mode scores carry `nudge`, compact JSON, always with `v` (1) and `state`:
+
+- `measured`: the controller was read during the game. `play` (seconds of play, a match's waiting time left out), `seen`
+  (0-1, the share of it the controller was read), `holds` and `held` (how many tilts were held for 0.5 s or more, and
+  their seconds in all), `top` (the five longest: `ball` or null, `t` seconds into the game, `s` seconds held, `x` mean
+  push as a multiple of the pull of a 6.5 degree slope, `up` its part up the table), `idle` (holds with no score change
+  and no button press in them: a controller put down), `nudges` and `hardest` (the shorter pushes), `flag` (one sentence,
+  or null).
+- `off`: VPX takes no nudge from an accelerometer. `unsupported`: VPX reads the controller in a way Castcade does not
+  follow (`InputApi` other than XInput, or a VPX that is not 10.8.0). `no_pad`: no controller answered. `failed`: the
+  reader did not run. Each with `why`.
+
+Absent: basic mode, an older companion, a cabinet. Read it like the other evidence (`parseWitnessEvidence`: optional,
+malformed = dropped, never a 400). **Only `measured` with a `seen` near 1 and no `holds` means "no held tilt"**; every
+other state, and an absent parameter, means "not checked" and must be shown as that.
+
+**Flag only, never a gate**, as `score_plausibility` (§15): store it on `witness_evidence`, show it on the Integrity
+panel. A Sanctioned-play limit (WORK B7.4) waits for probe runs from other players and controllers: the cutoff comes
+from one player, one controller and one table. Pushes shorter than 0.5 s, repeated, are not caught.
+
 ## Not asked of ArcAid
 
 - No media, TURN or SFU on the ArcAid server (peer-hosted by ruling). A ghost package (§28) is stored in a bucket and

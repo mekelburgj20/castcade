@@ -97,6 +97,7 @@ import { createVrOverlay, resolveVrOverlay } from '../media/vr-overlay.js';
 import { watchFocus } from '../media/focus-watch.js';
 import { probeWindows } from '../media/window-geometry.js';
 import { createVpxForeground } from './vpx-foreground.js';
+import { startPadReader } from '../witness/pad-reader.js';
 
 const here = dirname(fileURLToPath(import.meta.url)); // <companion>/dist/main
 const companionDir = resolve(here, '..', '..');
@@ -953,6 +954,7 @@ async function main(): Promise<void> {
   const hiddenVpx = new HiddenVpx();
   const host = createWitnessHost(store, logger, {
     hideProcess: (p) => hiddenVpx.hides(p),
+    padReader: startPadReader,
     // C16.2: before the witness acts on a VPX exit, the lines that table sent through the pipe are in its journal file.
     journalDrain: (path) => journalPipe?.drain(path) ?? Promise.resolve(true),
     // B36: a table loaded in a VPX whose title names none is named from the journal its hook opened.

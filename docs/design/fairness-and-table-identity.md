@@ -294,6 +294,36 @@ and to us (smaller payoff, not zero); a synthetic joystick (vJoy) is the same ce
 Castcade; live video stays the backstop. The owner's rig has an accelerometer configured and is the
 calibration bed for the impulse-versus-hold classifier.
 
+**Measured (2026-12-26), from a game the owner recorded with the fork on 2026-11-16** (Congo, 18.5 minutes, four
+games; `tools/nudge-probe/`, the rig's ini of 2026-12-26: gain 115, dead zone 10). 34 one-way pushes were nudge
+strokes, the longest 0.19 s and the strongest 9.7 times the slope's pull. Three were held tilts of 0.94, 2.52 and
+4.12 s, on 2 of the 12 balls, at a mean of only 1.2 to 2.6 times the slope; the longest took a ball from the drain
+back up the right side. So **duration separates them and strength does not**: the cheat is weaker than a nudge.
+An axis reading of about 0.07 cancels the slope, while the tilt bob at sensitivity 300 needs about 0.7 held, so it
+never trips. The nudge filter, simulated, lets about a third of the push through.
+
+**The probe's own run (2026-12-26, B7.2):** the owner, Congo, ball 1 normal and ball 2 cheating on purpose. Normal play
+and every guided nudge: one-way pushes of 0.25 s at most, a hard shove at 14 times the slope included. Cheating: holds
+of up to 19.5 s, 31 of ball 2's 47 seconds. The stick read from outside VPX gave the same verdict and matched what VPX
+kept to 0.011 of the axis with 2 ms of delay, so **the detector needs no VPX change**. A push counts from 0.5 times the
+slope, and **0.5 s one way is a held tilt**: twice the longest normal push. The detector reads the stick with a dead
+zone of at least 5 % whatever the player's own is: replayed at VPX's defaults (gain 150, dead zone 0), the controller's
+resting offset made a false hold of 0.60 s on the normal ball, and with 5 % the longest push there is 0.15 s. Known gaps: repeated tilts under 0.5 s pass as nudges, and all of this is one player
+with one controller on one table.
+
+**In Castcade (B7.3).** `witness/pad-reader.ts` reads the pad, `witness/nudge.ts` decides. A hold counts only with a
+score change or a button press inside it, so a controller put down tilted is not one (every hold of the probe game had
+both), and never while a match table is locked. What was not read is reported as not checked, never as clean.
+
+**On an AtGames cabinet (read 2026-12-26 from Legends Unchained's shipped `Default_VPinballX.ini`, not tried on a
+cabinet).** Their VPX reads the cabinet's own sensor (`4kpAccel*`), removes gravity and slow tilt with a 1 s time
+constant (`4kpAccelDcTau`) and turns each nudge into one impulse of about 25 ms (`4kpAccelIntent = 1`), so with those
+settings a held tilt should not steer the ball. The settings can be edited, and a joystick assigned to `LRAxis` /
+`UDAxis` does not go through that path. Upstream VPX 10.9 treats a gamepad the same way (`GamepadNudge`: high-pass and
+impulse). The Witness app would have to share the sensor with VPX, and Linux gives a sensor's sample buffer to one
+program at a time, so the evidence has to come from inside their VPX. A 10.9 plugin sees the nudge only after that
+filter (`GetInputState`), which is what reached the ball.
+
 ## 6. Build hashes
 
 The companion already knows the VPX exe path; it adds SHA-256 of the exe and of `VPinMAME64.dll` /
